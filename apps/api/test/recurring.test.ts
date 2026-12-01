@@ -111,6 +111,39 @@ describe('despesas fixas mensais (VR/VA)', () => {
     expect(t.map((x) => [x.competence, x.amount])).toEqual([['2031-01-01', '850.00'], ['2031-02-01', '850.00'], ['2031-03-01', '900.00']]);
   });
 
+  it('fixa → variável (VT pela escala): a edição funciona e o mês já lançado é corrigido (cancela a conta em aberto e lança a certa)', async () => {
+    const r = await call(owner.cookie, { method: 'POST', url: '/api/finance/recurring', payload: { description: 'Vale-transporte escala', categoryId: cat['Vale-refeição'], amount: '500.00', dueDay: 10, startMonth: '2031-06', endMonth: '2031-06' } });
+    expect(r.statusCode, r.body).toBe(201);
+    const id = r.json().id;
+    await generate('2031-06');
+    // a tela envia amount: null junto com variableAmount: true (antes: erro interno por atribuir "amount" duas vezes)
+    const e = await call(owner.cookie, { method: 'PATCH', url: `/api/finance/recurring/${id}`, payload: { amount: null, variableAmount: true, reason: 'varia pela escala de cada funcionário' } });
+    expect(e.statusCode, e.body).toBe(200);
+    expect(e.json()).toMatchObject({ variable_amount: true, amount: null });
+    // mês ainda não lançado não se corrige; mês lançado sim, com motivo
+    expect((await call(owner.cookie, { method: 'POST', url: `/api/finance/recurring/${id}/month/correct`, payload: { month: '2031-07', amount: '1.00', reason: 'x escala' } })).statusCode).toBe(422);
+    const c1 = await call(owner.cookie, { method: 'POST', url: `/api/finance/recurring/${id}/month/correct`, payload: { month: '2031-06', amount: '430.00', reason: 'escala de junho' } });
+    expect(c1.statusCode, c1.body).toBe(200);
+    const c2 = await call(owner.cookie, { method: 'POST', url: `/api/finance/recurring/${id}/month/correct`, payload: { month: '2031-06', amount: '410.50', reason: 'faltou um dia' } });
+    expect(c2.statusCode, c2.body).toBe(200);
+    const all = (await getPool().query(`SELECT total_amount::text AS amount, status FROM financial_titles WHERE source_id = $1 ORDER BY created_at`, [id])).rows;
+    expect(all.map((t) => [t.amount, t.status])).toEqual([['500.00', 'cancelado'], ['430.00', 'cancelado'], ['410.50', 'aberto']]);
+    const hist = (await getPool().query(`SELECT old_amount::text, amount::text FROM recurring_expense_corrections WHERE recurring_id = $1 ORDER BY created_at`, [id])).rows;
+    expect(hist).toEqual([{ old_amount: '500.00', amount: '430.00' }, { old_amount: '430.00', amount: '410.50' }]);
+    // conta paga não é corrigida (estorne antes)
+    const inst = (await getPool().query(`SELECT i.id FROM financial_installments i WHERE i.title_id = $1`, [c2.json().titleId])).rows[0].id;
+    const accR = await call(owner.cookie, { method: 'POST', url: '/api/finance/accounts', payload: { kind: 'banco', name: `Banco VT ${id.slice(0, 6)}`, bankName: 'Banco', openingBalance: '1000.00', openingDate: '2026-01-01' } });
+    expect(accR.statusCode, accR.body).toBe(201);
+    const acc = accR.json().id;
+    const pay = await call(owner.cookie, { method: 'POST', url: `/api/finance/installments/${inst}/settle`, payload: { principal: '410.50', accountId: acc ?? null, occurredAt: null, idempotencyKey: `teste-vt-${id}` } });
+    expect(pay.statusCode, pay.body).toBeLessThan(300);
+    const c3 = await call(owner.cookie, { method: 'POST', url: `/api/finance/recurring/${id}/month/correct`, payload: { month: '2031-06', amount: '400.00', reason: 'mais um ajuste' } });
+    expect(c3.statusCode).toBe(422);
+    expect(c3.json().error.message).toMatch(/já foi paga/);
+    // funcionário não corrige
+    expect((await call(funcionario.cookie, { method: 'POST', url: `/api/finance/recurring/${id}/month/correct`, payload: { month: '2031-06', amount: '1.00', reason: 'teste' } })).statusCode).toBe(403);
+  });
+
   it('respeita mês inicial, mês final e modelo inativo', async () => {
     const r = await call(owner.cookie, {
       method: 'POST',

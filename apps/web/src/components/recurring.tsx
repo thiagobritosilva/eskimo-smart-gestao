@@ -27,6 +27,7 @@ export interface RecurringExpense {
   generated_count: number;
   variable_amount: boolean;
   current_month_amount: string | null;
+  current_month_open: boolean;
 }
 
 interface GenerationResult {
@@ -100,7 +101,7 @@ function RecurringForm({ item, onDone }: { item?: RecurringExpense; onDone: () =
         <Field label="A partir do mês *" hint="Se o benefício deste mês já foi pago e lançado, comece no mês seguinte para não duplicar."><input className="input" type="month" required value={f.startMonth} onChange={set('startMonth')} /></Field>
         <Field label="Até o mês" hint="Em branco = sem prazo."><input className="input" type="month" value={f.endMonth} onChange={set('endMonth')} /></Field>
       </div>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.variableAmount} onChange={(e) => setF({ ...f, variableAmount: e.target.checked })} /> O valor muda todo mês (ex.: impostos, FGTS/INSS, energia) — informar o valor a cada mês</label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.variableAmount} onChange={(e) => setF({ ...f, variableAmount: e.target.checked })} /> O valor muda todo mês (ex.: VR/VT pela escala dos funcionários, impostos, FGTS/INSS, energia) — informar o valor a cada mês</label>
       <Field label="Observações"><textarea className="input" rows={2} maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
       {item && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.isActive} onChange={(e) => setF({ ...f, isActive: e.target.checked })} /> Ativa (gera a conta todo mês)</label>}
       {item && <Alert kind="info">Mudanças valem para os meses ainda não gerados. Contas já lançadas não são alteradas — se precisar, corrija ou cancele a conta em “Contas a pagar”.</Alert>}
@@ -190,11 +191,11 @@ export function RecurringTab() {
               <tr key={i.id} className={clsx(!i.is_active && 'opacity-50')}>
                 <td className="td"><div className="font-medium">{i.description}</div>{i.counterparty && <div className="text-xs text-slate-500">{i.counterparty}</div>}</td>
                 <td className="td text-slate-600">{i.category_name}</td>
-                <td className="td text-right tabular-nums">{i.variable_amount ? <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-medium text-sky-800">variável</span> : i.amount ? formatMoney(i.amount) : <span className="rounded bg-accent-100 px-1.5 py-0.5 text-xs font-medium text-ink-900">a definir</span>}{i.current_month_amount && !i.amount && <div className="text-xs text-slate-500">{monthLabel(currentMonth)}: {formatMoney(i.current_month_amount)}</div>}</td>
+                <td className="td text-right tabular-nums">{i.variable_amount ? <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-medium text-sky-800">variável</span> : i.amount ? formatMoney(i.amount) : <span className="rounded bg-accent-100 px-1.5 py-0.5 text-xs font-medium text-ink-900">a definir</span>}{i.current_month_amount && (!i.amount || i.current_month_amount !== i.amount) && <div className="text-xs text-slate-500">{monthLabel(currentMonth)}: {formatMoney(i.current_month_amount)}</div>}</td>
                 <td className="td">{i.due_day}</td>
                 <td className="td text-slate-600">{monthLabel(i.start_month)} {i.end_month ? `a ${monthLabel(i.end_month)}` : 'em diante'}{!i.is_active && ' · inativa'}</td>
                 <td className="td text-slate-600">{monthLabel(i.last_generated_month)}{i.generated_count > 0 && <span className="text-xs text-slate-400"> ({i.generated_count})</span>}</td>
-                <td className="td whitespace-nowrap text-right">{manage && i.is_active && !i.amount && !i.current_month_amount && i.start_month <= currentMonth && <button className="btn-secondary py-1 text-xs" onClick={() => setMonthFor(i)}>Informar valor</button>}{owner && <button className="btn-ghost py-1 text-xs" onClick={() => setEditing(i)}>Editar</button>}</td>
+                <td className="td whitespace-nowrap text-right">{manage && i.is_active && !i.amount && !i.current_month_amount && i.start_month <= currentMonth && <button className="btn-secondary py-1 text-xs" onClick={() => setMonthFor(i)}>Informar valor</button>}{manage && i.is_active && i.current_month_amount && i.current_month_open && <button className="btn-ghost py-1 text-xs" title="Corrigir o valor da conta deste mês (ainda não paga)" onClick={() => setMonthFor(i)}>Corrigir valor do mês</button>}{owner && <button className="btn-ghost py-1 text-xs" onClick={() => setEditing(i)}>Editar</button>}</td>
               </tr>
             ))}
             {!items.length && (
@@ -209,8 +210,8 @@ export function RecurringTab() {
       <Modal open={importing} size="xl" title="Importar planilha de despesas fixas" onClose={() => setImporting(false)}>
         {importing && <RecurringImport onDone={() => setImporting(false)} />}
       </Modal>
-      <Modal open={!!monthFor} title="Informar valor do mês" onClose={() => setMonthFor(null)}>
-        {monthFor && <MonthAmountForm id={monthFor.id} description={monthFor.description} month={currentMonth} onDone={() => setMonthFor(null)} />}
+      <Modal open={!!monthFor} title={monthFor?.current_month_amount ? 'Corrigir valor do mês' : 'Informar valor do mês'} onClose={() => setMonthFor(null)}>
+        {monthFor && <MonthAmountForm id={monthFor.id} description={monthFor.description} month={currentMonth} current={monthFor.current_month_amount} onDone={() => setMonthFor(null)} />}
       </Modal>
       <Modal open={!!editing} title={editing === 'new' ? 'Nova despesa fixa mensal' : 'Editar despesa fixa'} onClose={() => setEditing(null)}>
         {editing && <RecurringForm item={editing === 'new' ? undefined : editing} onDone={() => setEditing(null)} />}

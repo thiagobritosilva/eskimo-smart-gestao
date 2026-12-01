@@ -177,21 +177,28 @@ export function RecurringImport({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function MonthAmountForm({ id, description, month, onDone }: { id: string; description: string; month: string; onDone: () => void }) {
+export function MonthAmountForm({ id, description, month, onDone, current }: { id: string; description: string; month: string; onDone: () => void; current?: string | null }) {
   const qc = useQueryClient();
   const [amount, setAmount] = useState('');
+  const [reason, setReason] = useState('');
+  const correcting = !!current;
   const m = useMutation({
-    mutationFn: () => api.post(`/finance/recurring/${id}/month`, { month, amount: toDecimal(amount) }),
+    mutationFn: () => correcting
+      ? api.post(`/finance/recurring/${id}/month/correct`, { month, amount: toDecimal(amount), reason: reason.trim() })
+      : api.post(`/finance/recurring/${id}/month`, { month, amount: toDecimal(amount) }),
     onSuccess: () => { invalidateFinance(qc); onDone(); },
   });
   return (
     <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
-      <p className="text-sm text-slate-600">Valor de <strong>{description}</strong> em <strong>{month.slice(5, 7)}/{month.slice(0, 4)}</strong>. Lança a conta a pagar deste mês; o cadastro da despesa fixa não muda.</p>
-      <Field label="Valor (R$) *"><input className="input" inputMode="decimal" required autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+      {correcting
+        ? <p className="text-sm text-slate-600">A conta de <strong>{description}</strong> em <strong>{month.slice(5, 7)}/{month.slice(0, 4)}</strong> foi lançada com <strong>R$ {current!.replace('.', ',')}</strong>. A correção cancela essa conta (ainda não paga) e lança outra com o valor certo — fica tudo registrado.</p>
+        : <p className="text-sm text-slate-600">Valor de <strong>{description}</strong> em <strong>{month.slice(5, 7)}/{month.slice(0, 4)}</strong>. Lança a conta a pagar deste mês; o cadastro da despesa fixa não muda.</p>}
+      <Field label={correcting ? 'Valor correto (R$) *' : 'Valor (R$) *'}><input className="input" inputMode="decimal" required autoFocus value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+      {correcting && <Field label="Motivo *" hint="Ex.: escala do mês, faltas, férias"><input className="input" required minLength={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>}
       <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
         <button type="button" className="btn-secondary" onClick={onDone}>Cancelar</button>
-        <button className="btn-primary" disabled={m.isPending}>Lançar conta do mês</button>
+        <button className="btn-primary" disabled={m.isPending}>{correcting ? 'Corrigir conta do mês' : 'Lançar conta do mês'}</button>
       </div>
     </form>
   );

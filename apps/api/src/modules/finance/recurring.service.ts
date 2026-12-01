@@ -38,16 +38,27 @@ export interface RecurringInput {
   variableAmount?: boolean;
 }
 
+/** Conta vigente de um modelo num mês: a última correção, senão a gerada. $month: mês (date); r.id do modelo. */
+const MONTH_CURRENT = `
+  SELECT coalesce(k.amount, x.amount)::text AS amount, coalesce(k.new_title_id, x.title_id) AS title_id
+  FROM recurring_expense_runs x
+  LEFT JOIN LATERAL (SELECT amount, new_title_id FROM recurring_expense_corrections k
+                     WHERE k.recurring_id = x.recurring_id AND k.month = x.month ORDER BY k.created_at DESC LIMIT 1) k ON true
+  WHERE x.recurring_id = r.id AND x.month = date_trunc('month', (now() AT TIME ZONE 'America/Sao_Paulo'))::date`;
+
 export async function listRecurring() {
   const { rows } = await getPool().query(
     `SELECT r.id, r.description, r.category_id, c.name AS category_name, r.counterparty, r.payment_method_code,
             pm.name AS payment_method_name, r.amount::text, r.due_day, to_char(r.start_month, 'YYYY-MM') AS start_month,
             to_char(r.end_month, 'YYYY-MM') AS end_month, r.is_active, r.notes, r.variable_amount,
-            (SELECT x.amount::text FROM recurring_expense_runs x WHERE x.recurring_id = r.id AND x.month = date_trunc('month', (now() AT TIME ZONE 'America/Sao_Paulo'))::date) AS current_month_amount,
+            cm.amount AS current_month_amount, cm.title_id AS current_month_title_id,
+            (cm.title_id IS NOT NULL AND EXISTS (SELECT 1 FROM financial_titles t WHERE t.id = cm.title_id AND t.status <> 'cancelado')
+              AND NOT EXISTS (SELECT 1 FROM financial_installments i WHERE i.title_id = cm.title_id AND i.settled > 0)) AS current_month_open,
             (SELECT to_char(max(x.month), 'YYYY-MM') FROM recurring_expense_runs x WHERE x.recurring_id = r.id) AS last_generated_month,
             (SELECT count(*)::int FROM recurring_expense_runs x WHERE x.recurring_id = r.id) AS generated_count
      FROM recurring_expenses r JOIN financial_categories c ON c.id = r.category_id
      LEFT JOIN payment_methods pm ON pm.code = r.payment_method_code
+     LEFT JOIN LATERAL (${MONTH_CURRENT}) cm ON true
      WHERE r.deleted_at IS NULL
      ORDER BY r.is_active DESC, c.name, r.description`,
   );
@@ -110,16 +121,15 @@ export async function updateRecurring(actor: Actor, id: string, input: Partial<R
     if (input.categoryId !== undefined) set('category_id', input.categoryId);
     if (input.counterparty !== undefined) set('counterparty', norm(input.counterparty));
     if (input.paymentMethodCode !== undefined) set('payment_method_code', norm(input.paymentMethodCode));
-    if (input.amount !== undefined) set('amount', input.amount ? fromCents(toCents(input.amount)) : null);
+    // valor: atribuído uma única vez (com "valor variável" marcado, fica sempre sem valor fixo)
+    if (input.variableAmount === true) set('amount', null);
+    else if (input.amount !== undefined) set('amount', input.amount ? fromCents(toCents(input.amount)) : null);
     if (input.dueDay !== undefined) set('due_day', input.dueDay);
     if (input.startMonth !== undefined) set('start_month', `${input.startMonth}-01`, '::date');
     if (input.endMonth !== undefined) set('end_month', input.endMonth ? `${input.endMonth}-01` : null, '::date');
     if (input.notes !== undefined) set('notes', norm(input.notes));
     if (input.isActive !== undefined) set('is_active', input.isActive);
-    if (input.variableAmount !== undefined) {
-      set('variable_amount', input.variableAmount);
-      if (input.variableAmount) set('amount', null);
-    }
+    if (input.variableAmount !== undefined) set('variable_amount', input.variableAmount);
     if (sets.length) await db.query(`UPDATE recurring_expenses SET ${sets.join(', ')} WHERE id = $1`, values);
     const after = (await db.query('SELECT * FROM recurring_expenses WHERE id = $1', [id])).rows[0];
     await writeAudit(db, actor.audit, { action: 'finance.recurring_updated', entity: 'recurring_expense', entityId: id, before, after, metadata: { reason: reason ?? null } });
@@ -180,7 +190,7 @@ export interface TemplateRow {
  * Lança a conta a pagar de UM modelo em UM mês (competência dia 1º; vencimento no dia do modelo).
  * Idempotente: repetir devolve o título existente (duplicate = true) e não cria outro registro do mês.
  */
-export async function createMonthTitle(db: Queryable, actor: Actor, r: TemplateRow, month: string, amount: string) {
+export async function createMonthTitle(db: Queryable, actor: Actor, r: TemplateRow, month: string, amount: string, correction?: { key: string; reason: string }) {
   const first = `${month}-01`;
   const dueDate = `${month}-${String(r.due_day).padStart(2, '0')}`;
   const label = `${month.slice(5, 7)}/${month.slice(0, 4)}`;
@@ -194,12 +204,12 @@ export async function createMonthTitle(db: Queryable, actor: Actor, r: TemplateR
     issueDate: first,
     totalAmount: amount,
     plan: { count: 1, firstDueDate: dueDate },
-    idempotencyKey: `recorrente:${r.id}:${month}`,
+    idempotencyKey: correction ? correction.key : `recorrente:${r.id}:${month}`,
     sourceType: 'recorrente',
     sourceId: r.id,
-    notes: r.variable_amount ? 'Despesa fixa de valor variável: valor informado para o mês.' : 'Gerado automaticamente a partir das despesas fixas mensais.',
+    notes: correction ? `Valor do mês corrigido: ${correction.reason}` : r.variable_amount ? 'Despesa fixa de valor variável: valor informado para o mês.' : 'Gerado automaticamente a partir das despesas fixas mensais.',
   });
-  if (!t.duplicate) {
+  if (!t.duplicate && !correction) {
     await db.query('INSERT INTO recurring_expense_runs (recurring_id, month, title_id, amount) VALUES ($1, $2::date, $3, $4)', [r.id, first, t.id, amount]);
   }
   const inst = (await db.query<{ id: string }>('SELECT id FROM financial_installments WHERE title_id = $1 ORDER BY number LIMIT 1', [t.id])).rows[0]!;
@@ -251,10 +261,49 @@ export async function setMonthAmount(actor: Actor, id: string, month: string, am
     if (!r.is_active) throw Errors.businessRule('Despesa fixa inativa.');
     if (month < r.start_month || (r.end_month && month > r.end_month)) throw Errors.businessRule('Mês fora do período da despesa fixa.');
     const exists = await db.query('SELECT 1 FROM recurring_expense_runs WHERE recurring_id = $1 AND month = $2::date', [id, `${month}-01`]);
-    if (exists.rowCount) throw Errors.businessRule('A conta deste mês já foi lançada. Para corrigir, ajuste ou cancele a conta em Contas a pagar.');
+    if (exists.rowCount) throw Errors.businessRule('A conta deste mês já foi lançada. Use "Corrigir valor do mês" (enquanto a conta não estiver paga).');
     const value = fromCents(toCents(amount));
     const t = await createMonthTitle(db, actor, r, month, value);
     await writeAudit(db, actor.audit, { action: 'finance.recurring_month_amount', entity: 'recurring_expense', entityId: id, after: { month, amount: value, titleId: t.titleId } });
+    return { ...t, amount: value };
+  });
+}
+
+/**
+ * Corrige o valor de um mês já lançado (ex.: VR/VT que passou a variar pela escala): cancela a conta do mês ainda
+ * em aberto, com o motivo, e lança outra com o valor certo. Conta já paga (total ou parcial): estorne o pagamento antes.
+ */
+export async function correctMonthAmount(actor: Actor, id: string, month: string, amount: string, reason: string) {
+  need(actor, 'finance.manage');
+  return withTransaction(async (db) => {
+    const r = (await db.query<TemplateRow & { deleted_at: string | null }>(
+      `SELECT id, description, category_id, counterparty, payment_method_code, amount::text, due_day, variable_amount, deleted_at
+       FROM recurring_expenses WHERE id = $1 FOR UPDATE`, [id],
+    )).rows[0];
+    if (!r || r.deleted_at) throw Errors.notFound('Despesa fixa não encontrada.');
+    const first = `${month}-01`;
+    const cur = (await db.query<{ amount: string; title_id: string; n: number }>(
+      `SELECT coalesce(k.amount, x.amount)::text AS amount, coalesce(k.new_title_id, x.title_id) AS title_id,
+              (SELECT count(*)::int FROM recurring_expense_corrections c WHERE c.recurring_id = x.recurring_id AND c.month = x.month) AS n
+       FROM recurring_expense_runs x
+       LEFT JOIN LATERAL (SELECT amount, new_title_id FROM recurring_expense_corrections k WHERE k.recurring_id = x.recurring_id AND k.month = x.month
+                          ORDER BY k.created_at DESC LIMIT 1) k ON true
+       WHERE x.recurring_id = $1 AND x.month = $2::date`, [id, first],
+    )).rows[0];
+    if (!cur) throw Errors.businessRule('A conta deste mês ainda não foi lançada: use "Informar valor".');
+    const value = fromCents(toCents(amount));
+    if (toCents(value) === toCents(cur.amount)) throw Errors.businessRule('O valor informado é igual ao já lançado.');
+    const paid = await db.query('SELECT 1 FROM financial_installments WHERE title_id = $1 AND settled > 0', [cur.title_id]);
+    if (paid.rowCount) throw Errors.businessRule('A conta deste mês já foi paga (total ou parcialmente). Estorne o pagamento em Contas a pagar antes de corrigir o valor.');
+    const why = `Valor do mês corrigido de R$ ${cur.amount.replace('.', ',')} para R$ ${value.replace('.', ',')}: ${reason}`;
+    const st = (await db.query<{ status: string }>('SELECT status FROM financial_titles WHERE id = $1', [cur.title_id])).rows[0]!;
+    if (st.status !== 'cancelado') await cancelTitleInDb(db as never, actor, cur.title_id, why);
+    const t = await createMonthTitle(db, actor, r, month, value, { key: `recorrente:${id}:${month}:correcao:${cur.n + 1}`, reason });
+    await db.query(
+      `INSERT INTO recurring_expense_corrections (recurring_id, month, old_title_id, new_title_id, old_amount, amount, reason, created_by)
+       VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8)`, [id, first, cur.title_id, t.titleId, cur.amount, value, reason, actor.userId],
+    );
+    await writeAudit(db, actor.audit, { action: 'finance.recurring_month_corrected', entity: 'recurring_expense', entityId: id, before: { month, amount: cur.amount, titleId: cur.title_id }, after: { month, amount: value, titleId: t.titleId }, metadata: { reason } });
     return { ...t, amount: value };
   });
 }

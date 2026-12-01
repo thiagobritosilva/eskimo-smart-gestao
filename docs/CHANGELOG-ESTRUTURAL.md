@@ -584,3 +584,11 @@ com impacto e estratégia de preservação de dados.
   cancela a NFC-e na SEFAZ por último.
 - **Outros ajustes:** consumo médio (sugestão de compras) passa a considerar retiradas e brindes; conciliação rotula o
   canal e não o mistura com "Outro sistema".
+
+## 0041_correcao_despesa_fixa_mes — Correção do valor de um mês de despesa fixa (2026-12-01)
+- **Correção de erro:** ao editar uma despesa fixa marcando "O valor muda todo mês", o servidor atribuía a coluna `amount`
+  duas vezes no mesmo UPDATE e a alteração falhava (erro interno). Agora o valor é atribuído uma única vez.
+- **Tabela `recurring_expense_corrections`** (imutável): mês, conta anterior e nova, valor anterior e novo, motivo, autor.
+- **"Corrigir valor do mês"** (Financeiro › Despesas fixas): quando a conta do mês já foi gerada (ex.: com o valor fixo
+  antigo do VR/VT, que passou a variar pela escala), cancela essa conta ainda **não paga** com o motivo e lança outra com
+  o valor certo. Conta já paga: estorne o pagamento antes. O valor do mês exibido passa a ser o da última correção.

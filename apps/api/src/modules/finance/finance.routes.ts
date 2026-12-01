@@ -283,6 +283,11 @@ export async function financeRoutes(app: FastifyInstance) {
     reply.code(201);
     return recurring.setMonthAmount(actorOf(req), id, body.month, body.amount);
   });
+  app.post('/finance/recurring/:id/month/correct', { preHandler: manage }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    const body = parse(z.object({ month, amount: money, reason: z.string().trim().min(3, 'Informe o motivo da correção.').max(300) }), req.body);
+    return recurring.correctMonthAmount(actorOf(req), id, body.month, body.amount, body.reason);
+  });
   app.post('/finance/recurring/import/preview', { preHandler: manage, bodyLimit: 8 * 1024 * 1024 }, async (req) => {
     const body = parse(z.object({ fileName: z.string().max(200), base64: z.string().max(7 * 1024 * 1024) }), req.body);
     return recurringImport.previewImport({ name: body.fileName, base64: body.base64 });
