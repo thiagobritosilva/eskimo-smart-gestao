@@ -264,7 +264,7 @@ export async function cancelCostOut(actor: Actor, id: string, reason: string) {
 export async function costOutOptions() {
   const db = getPool();
   const [products, locations, accounts, methods, terminals] = await Promise.all([
-    db.query(`SELECT id, internal_code, name, unit_code, round(avg_cost, 2)::text AS avg_cost, sale_price::text FROM products WHERE is_active ORDER BY name`),
+    db.query(`SELECT id, internal_code, barcode, brand, name, unit_code, round(avg_cost, 2)::text AS avg_cost, sale_price::text FROM products WHERE is_active ORDER BY name`),
     db.query(`SELECT l.id, l.code, l.name, l.kind, coalesce(json_object_agg(b.product_id, b.q) FILTER (WHERE b.product_id IS NOT NULL), '{}') AS stock
               FROM locations l LEFT JOIN (SELECT location_id, product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances GROUP BY 1, 2) b ON b.location_id = l.id
               GROUP BY l.id ORDER BY (l.kind = 'central') DESC, l.sort_order, l.code`),

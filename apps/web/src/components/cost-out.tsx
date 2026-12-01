@@ -2,6 +2,8 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gift, Plus, ShoppingBag, Trash2, User, XCircle } from 'lucide-react';
 import clsx from 'clsx';
+import { ProductPicker } from './stock';
+import type { Product } from '../lib/types';
 import { api, errorMessage, qs } from '../lib/api';
 import { firstDayOfMonthYMD, formatDateTime, formatMoney, todayYMD, toDecimal } from '../lib/format';
 import { Alert, Field, Modal, Spinner } from './ui';
@@ -107,10 +109,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
           return (
             <div key={i} className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 p-2">
               <Field label="Produto">
-                <select className="input min-w-[14rem]" value={l.productId} onChange={(e) => set({ productId: e.target.value })}>
-                  <option value="">Selecione…</option>
-                  {o.products.map((x) => <option key={x.id} value={x.id}>{x.internal_code} — {x.name}</option>)}
-                </select>
+<div className="min-w-[16rem] sm:min-w-[22rem]"><ProductPicker products={o.products as unknown as Product[]} value={l.productId} onChange={(id) => set({ productId: id })} placeholder="Pesquisar produto (nome, código ou código de barras)" /></div>
               </Field>
               <Field label={`Qtd${p ? ` (${p.unit_code})` : ''}`}><input className="input w-24" inputMode="decimal" value={l.quantity} onChange={(e) => set({ quantity: e.target.value })} /></Field>
               <div className="pb-2 text-right">

@@ -261,7 +261,7 @@ export async function cancelWholesaleSale(actor: Actor, saleId: string, reason: 
 export async function wholesaleOptions() {
   const db = getPool();
   const [products, locations, accounts, methods] = await Promise.all([
-    db.query(`SELECT p.id, p.internal_code, p.name, p.unit_code, p.sale_price::text, (p.ncm IS NOT NULL AND p.cfop IS NOT NULL AND p.tax_code IS NOT NULL) AS fiscal_ok
+    db.query(`SELECT p.id, p.internal_code, p.barcode, p.brand, p.name, p.unit_code, p.sale_price::text, (p.ncm IS NOT NULL AND p.cfop IS NOT NULL AND p.tax_code IS NOT NULL) AS fiscal_ok
               FROM products p WHERE p.is_active ORDER BY p.name`),
     db.query(`SELECT l.id, l.code, l.name, l.kind, coalesce(json_object_agg(b.product_id, b.q) FILTER (WHERE b.product_id IS NOT NULL), '{}') AS stock
               FROM locations l LEFT JOIN (SELECT location_id, product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances GROUP BY 1, 2) b ON b.location_id = l.id

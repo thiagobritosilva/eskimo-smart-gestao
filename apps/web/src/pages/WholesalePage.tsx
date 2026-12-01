@@ -3,6 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Pencil, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
 import clsx from 'clsx';
+import { ProductPicker } from '../components/stock';
+import type { Product } from '../lib/types';
 import { api, errorMessage, qs } from '../lib/api';
 import { useIsOwner } from '../lib/auth';
 import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, todayYMD, toDecimal } from '../lib/format';
@@ -254,16 +256,14 @@ function SaleForm({ onDone }: { onDone: (id: string) => void }) {
             return (
               <div key={i} className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 p-2">
                 <Field label="Produto">
-                  <select className="input min-w-[14rem]" value={l.productId} onChange={(e) => set({ productId: e.target.value, unitPrice: '' })}>
-                    <option value="">Selecione…</option>
-                    {o.products.map((x) => <option key={x.id} value={x.id}>{x.internal_code} — {x.name}{!x.fiscal_ok ? ' (sem dados fiscais)' : ''}</option>)}
-                  </select>
+<div className="min-w-[16rem] sm:min-w-[22rem]"><ProductPicker products={o.products as unknown as Product[]} value={l.productId} onChange={(id) => set({ productId: id, unitPrice: '' })} placeholder="Pesquisar produto (nome, código ou código de barras)" /></div>
                 </Field>
                 <Field label={`Qtd${p ? ` (${p.unit_code})` : ''}`}><input className="input w-24" inputMode="decimal" value={l.quantity} onChange={(e) => set({ quantity: e.target.value })} /></Field>
                 <Field label="Preço unit."><input className="input w-28" inputMode="decimal" placeholder={p?.sale_price ? p.sale_price.replace('.', ',') : ''} value={l.unitPrice} onChange={(e) => set({ unitPrice: e.target.value })} /></Field>
                 <div className="pb-2 text-right">
                   <div className="font-medium">{formatMoney(lineCents(l) / 100)}</div>
                   {avail !== null && <div className={clsx('text-xs', avail < Number(toDecimal(l.quantity) || 0) ? 'text-red-700' : 'text-slate-500')}>saldo em {loc!.code}: {avail}</div>}
+                  {p && !p.fiscal_ok && <div className="text-xs text-amber-700">sem dados fiscais</div>}
                 </div>
                 {lines.length > 1 && <button type="button" className="btn-ghost mb-1 px-2" title="Remover" onClick={() => setLines(lines.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>}
               </div>
