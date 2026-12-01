@@ -18,17 +18,18 @@ const G_BOX = gtin(`789${tag}00033`);
 const CNPJ = '11444777000161'; // CNPJ fictício válido
 const keyOf = (n: number) => `5326110${CNPJ}55001${String(n).padStart(9, '0')}1${String(n).padStart(8, '0')}`.slice(0, 44).padEnd(44, '0');
 
-interface It { code: string; ean: string; desc: string; u: string; q: string; v: string; tot: string; uTrib?: string; qTrib?: string }
+interface It { code: string; ean: string; desc: string; u: string; q: string; v: string; tot: string; uTrib?: string; qTrib?: string; desc$?: string }
 function nfe(n: number, items: It[], o: { frete?: string; dups?: [string, string][]; vNF: string; cStat?: string }) {
   const det = items.map((i, k) => `<det nItem="${k + 1}"><prod><cProd>${i.code}</cProd><cEAN>${i.ean}</cEAN><xProd>${i.desc}</xProd><NCM>21050010</NCM><CFOP>5102</CFOP>
-    <uCom>${i.u}</uCom><qCom>${i.q}</qCom><vUnCom>${i.v}</vUnCom><vProd>${i.tot}</vProd><cEANTrib>${i.ean}</cEANTrib><uTrib>${i.uTrib ?? i.u}</uTrib><qTrib>${i.qTrib ?? i.q}</qTrib></prod></det>`).join('');
+    <uCom>${i.u}</uCom><qCom>${i.q}</qCom><vUnCom>${i.v}</vUnCom><vProd>${i.tot}</vProd>${i.desc$ ? `<vDesc>${i.desc$}</vDesc>` : ''}<cEANTrib>${i.ean}</cEANTrib><uTrib>${i.uTrib ?? i.u}</uTrib><qTrib>${i.qTrib ?? i.q}</qTrib></prod></det>`).join('');
   const vProd = items.reduce((s, i) => s + Number(i.tot), 0).toFixed(2);
+  const vDesc = items.reduce((s, i) => s + Number(i.desc$ ?? 0), 0).toFixed(2);
   const dups = (o.dups ?? []).map(([d, v], k) => `<dup><nDup>00${k + 1}</nDup><dVenc>${d}</dVenc><vDup>${v}</vDup></dup>`).join('');
   return `<?xml version="1.0" encoding="UTF-8"?><nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00"><NFe><infNFe Id="NFe${keyOf(n)}" versao="4.00">
     <ide><mod>55</mod><serie>1</serie><nNF>${n}</nNF><dhEmi>2026-11-03T10:00:00-03:00</dhEmi><tpNF>1</tpNF><natOp>VENDA</natOp></ide>
     <emit><CNPJ>${CNPJ}</CNPJ><xNome>DISTRIBUIDORA TESTE ${tag} LTDA</xNome><xFant>Distri Teste</xFant><enderEmit><xLgr>Rua A</xLgr><nro>1</nro><xBairro>Centro</xBairro><xMun>Brasilia</xMun><UF>DF</UF><CEP>70000000</CEP></enderEmit><IE>0700000000000</IE></emit>
     <dest><CNPJ>11222333000181</CNPJ></dest>${det}
-    <total><ICMSTot><vProd>${vProd}</vProd><vFrete>${o.frete ?? '0.00'}</vFrete><vSeg>0.00</vSeg><vDesc>0.00</vDesc><vOutro>0.00</vOutro><vST>0.00</vST><vIPI>0.00</vIPI><vII>0.00</vII><vNF>${o.vNF}</vNF></ICMSTot></total>
+    <total><ICMSTot><vProd>${vProd}</vProd><vFrete>${o.frete ?? '0.00'}</vFrete><vSeg>0.00</vSeg><vDesc>${vDesc}</vDesc><vOutro>0.00</vOutro><vST>0.00</vST><vIPI>0.00</vIPI><vII>0.00</vII><vNF>${o.vNF}</vNF></ICMSTot></total>
     ${dups ? `<cobr>${dups}</cobr>` : ''}</infNFe></NFe>
     <protNFe><infProt><chNFe>${keyOf(n)}</chNFe><cStat>${o.cStat ?? '100'}</cStat></infProt></protNFe></nfeProc>`;
 }
@@ -109,6 +110,25 @@ describe('entrada de mercadoria pelo XML da NF-e', () => {
     expect(upd.statusCode, upd.body).toBe(200);
     const g2 = (await alerts()).groups.find((x: { key: string }) => x.key === 'products_need_gtin');
     expect(g2?.rows.some((x: { id: string }) => x.id === noGtin.id) ?? false).toBe(false);
+  });
+
+  it('desconto por item: cada item tem o custo unitário com o próprio desconto (não rateia para os outros)', async () => {
+    const gA = gtin(`789${tag}00055`); const gB = gtin(`789${tag}00066`);
+    // item A: 10 un × 5,00 = 50,00 com desconto de 10,00 → 4,00/un; item B: 10 un × 5,00 = 50,00 sem desconto → 5,00/un
+    const xml = nfe(n1 + 7, [
+      { code: `DA-${tag}`, ean: gA, desc: `POTE COM DESCONTO ${tag}`, u: 'UN', q: '10.0000', v: '5.0000', tot: '50.00', desc$: '10.00' },
+      { code: `DB-${tag}`, ean: gB, desc: `POTE SEM DESCONTO ${tag}`, u: 'UN', q: '10.0000', v: '5.0000', tot: '50.00' },
+    ], { vNF: '90.00' });
+    const pv = (await post(owner.cookie, '/purchases/nfe/preview', { xml })).json();
+    expect(pv.lines[0]).toMatchObject({ discount: '10.00', net: '40.00' });
+    expect(pv.lines[1]).toMatchObject({ discount: '0.00', net: '50.00' });
+    const c = await post(owner.cookie, '/purchases/nfe/commit', { xml, lines: [], payable: { generate: true } });
+    expect(c.statusCode, c.body).toBe(201);
+    const cost = async (g: string) => (await getPool().query(`SELECT avg_cost::text AS c FROM products WHERE barcode = $1`, [g])).rows[0].c;
+    expect(Number(await cost(gA))).toBeCloseTo(4, 4);
+    expect(Number(await cost(gB))).toBeCloseTo(5, 4);
+    const total = (await getPool().query(`SELECT t.total_amount::text AS t FROM financial_titles t WHERE t.id = $1`, [c.json().titleId])).rows[0].t;
+    expect(total).toBe('90.00');
   });
 
   it('recusa nota não autorizada, arquivo que não é NF-e e usuário sem permissão', async () => {

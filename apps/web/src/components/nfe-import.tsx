@@ -11,7 +11,7 @@ import { Alert, Field, Spinner } from './ui';
 interface Prod { id: string; name: string; internal_code: string; barcode: string | null; unit_code: string; sale_price: string | null }
 interface Line {
   line: number; supplierCode: string; gtin: string | null; gtinRaw: string | null; description: string; unit: string; quantity: string;
-  unitPrice: string; total: string; factor: number; action: 'existente' | 'criar' | 'criar_sem_gtin';
+  unitPrice: string; total: string; discount: string; net: string; factor: number; action: 'existente' | 'criar' | 'criar_sem_gtin';
   match: { by: 'gtin' | 'codigo_fornecedor' | 'codigo_interno'; product: Prod } | null; warnings: string[];
 }
 interface Preview {
@@ -136,7 +136,7 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
               const d = dec[l.line]!;
               const factor = Number(toDecimal(d.factor) || '1') || 1;
               const stockQty = Number(l.quantity) * factor;
-              const cost = stockQty ? Number(l.total) / stockQty : 0;
+              const cost = stockQty ? Number(l.net) / stockQty : 0; // já com o desconto do item
               const linked = d.mode === 'vincular' ? products.data?.find((x) => x.id === d.productId) : null;
               return (
                 <tr key={l.line} className="align-top">
@@ -163,7 +163,7 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
                       </div>
                     )}
                   </td>
-                  <td className="td whitespace-nowrap text-right">{qtyBR(Number(l.quantity))} {l.unit}<div className="text-xs text-slate-500">{formatMoney(l.total)}</div></td>
+                  <td className="td whitespace-nowrap text-right">{qtyBR(Number(l.quantity))} {l.unit}<div className="text-xs text-slate-500">{formatMoney(l.total)}</div>{Number(l.discount) > 0 && <div className="text-xs text-emerald-700">− desc. {formatMoney(l.discount)} = {formatMoney(l.net)}</div>}</td>
                   <td className="td"><input className="input w-20 py-1 text-sm" inputMode="decimal" value={d.factor} onChange={(e) => set(l.line, { factor: e.target.value })} title="Quantas unidades vêm em cada embalagem da nota (caixa com 12 = 12)" /></td>
                   <td className="td whitespace-nowrap text-right font-medium">{qtyBR(stockQty)}</td>
                   <td className="td whitespace-nowrap text-right">{formatMoney(cost.toFixed(2))}</td>

@@ -57,6 +57,8 @@ function defaultFactor(i: NfeItem, p: MatchedProduct | null): number {
 }
 
 const qty3 = (q: number) => q.toFixed(3);
+/** valor do item da nota com o desconto do próprio item (vProd − vDesc), em centavos */
+const lineNetCents = (i: NfeItem) => toCents(i.total) - toCents(i.discount);
 /** custo por unidade de estoque (4 casas) que reproduz o valor do item */
 const unitCost = (totalCents: number, stockQty: number) => (stockQty > 0 ? (totalCents / 100 / stockQty).toFixed(4) : '0.0000');
 
@@ -116,8 +118,9 @@ export async function previewNfe(actor: Actor, xml: string) {
     const nfUnit = mapUnit(i.unit);
     if (m.product && nfUnit && nfUnit !== m.product.unit_code && factor === 1) w.push(`Nota em ${i.unit}, cadastro em ${m.product.unit_code}: confira a conversão (unidades por embalagem).`);
     if (!nfUnit) w.push(`Unidade "${i.unit}" desconhecida: será usada UN.`);
+    if (toCents(i.discount) > 0) w.push(`Desconto de R$ ${i.discount.replace('.', ',')} neste item: já abatido do custo unitário.`);
     return {
-      ...i, factor,
+      ...i, factor, net: fromCents(lineNetCents(i)),
       match: m.product ? { by: m.by, product: m.product } : null,
       action: m.product ? 'existente' : i.gtin ? 'criar' : 'criar_sem_gtin',
       warnings: w,
@@ -185,7 +188,7 @@ export async function commitNfe(actor: Actor, input: NfeCommitInput) {
       let productId = d?.productId ?? matches[idx]!.product?.id ?? null;
       const factor = d?.factor && d.factor > 0 ? d.factor : defaultFactor(it, matches[idx]!.product);
       const stockQty = Number(it.quantity) * factor;
-      const cents = toCents(it.total);
+      const cents = lineNetCents(it); // valor do item já com o desconto do próprio item (vProd − vDesc)
       if (productId) {
         const p = (await db.query<{ is_active: boolean; name: string; unit_code: string }>('SELECT is_active, name, unit_code FROM products WHERE id = $1', [productId])).rows[0];
         if (!p) throw Errors.badRequest(`Item ${it.line}: produto escolhido não existe.`);
@@ -238,9 +241,12 @@ export async function commitNfe(actor: Actor, input: NfeCommitInput) {
     const t = totalsOf(doc);
     const goods = finalLines.reduce((s, l) => s + mulToCents(l.quantity, l.unitCost), 0);
     // arredondamento (custo em 4 casas) e impostos não destacados entram como outros custos/desconto para fechar com o total da nota
-    const diff = t.invoice - (goods + t.freight + t.other - t.discount);
+    // descontos dos itens já estão no custo de cada item; só um eventual desconto além deles é rateado
+    const itemDiscounts = doc.items.reduce((s, it) => s + toCents(it.discount), 0);
+    const headerDiscount = Math.max(t.discount - itemDiscounts, 0);
+    const diff = t.invoice - (goods + t.freight + t.other - headerDiscount);
     const other = t.other + Math.max(diff, 0);
-    const discount = t.discount + Math.max(-diff, 0);
+    const discount = headerDiscount + Math.max(-diff, 0);
     const plan = payablePlan(doc);
     const r = await receiveInDb(db as pg.PoolClient, actor, orderId, {
       invoiceNumber: doc.number, invoiceSeries: doc.series, invoiceKey: doc.accessKey, invoiceDate: issueDate,
