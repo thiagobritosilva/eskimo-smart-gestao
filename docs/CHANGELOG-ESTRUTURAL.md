@@ -592,3 +592,10 @@ com impacto e estratégia de preservação de dados.
 - **"Corrigir valor do mês"** (Financeiro › Despesas fixas): quando a conta do mês já foi gerada (ex.: com o valor fixo
   antigo do VR/VT, que passou a variar pela escala), cancela essa conta ainda **não paga** com o motivo e lança outra com
   o valor certo. Conta já paga: estorne o pagamento antes. O valor do mês exibido passa a ser o da última correção.
+
+## Venda a preço de custo no caixa aberto (2026-12-01) — sem migration
+- A venda a preço de custo pode **entrar num caixa aberto** (como uma venda do caixa): vincula à sessão do caixa
+  (`sales.pos_terminal_id`/`cash_session_id`), aceita vários pagamentos (crédito, débito, Pix, dinheiro) e troco.
+  Dinheiro entra na gaveta (quitado na conta do caixa); cartão/Pix ficam para a consolidação diária (Contas a receber
+  com prazo e taxa da forma de pagamento). Aparece no resumo e no fechamento do caixa e na NFC-e com troco.
+- Continua existindo "Direto numa conta". Cancelamento: se o cartão/Pix já foi consolidado, ajustar o recebível antes.

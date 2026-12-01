@@ -513,7 +513,7 @@ export async function getSaleReceipt(saleId: string) {
     `SELECT s.id, s.document_number AS number, s.document_series AS terminal, s.sold_at, s.gross_amount::text, s.discount_amount::text,
             s.net_amount::text, s.status, s.stock_status, s.stock_pending_reason, s.operator_name, s.cancel_reason, s.cancelled_at,
             s.customer_name, s.customer_document
-     FROM sales s WHERE s.id = $1 AND s.document_model = 'CAIXA'`, [saleId],
+     FROM sales s WHERE s.id = $1 AND s.document_model IN ('CAIXA', 'CUSTO')`, [saleId],
   )).rows[0];
   if (!s) throw Errors.notFound('Venda não encontrada.');
   const items = (await db.query(
@@ -542,7 +542,8 @@ export async function listSessionSales(terminalId: string) {
   const { session } = await terminalWithSession(db, terminalId);
   if (!session) return [];
   const { rows } = await db.query(
-    `SELECT s.id, s.document_number AS number, s.sold_at, s.net_amount::text, s.status, s.stock_status, s.operator_name,
+    `SELECT s.id, s.document_number AS number, s.sold_at, s.net_amount::text, s.status, s.stock_status,
+            CASE WHEN s.document_model = 'CUSTO' THEN coalesce(s.operator_name, '') || ' (venda a preço de custo)' ELSE s.operator_name END AS operator_name,
             (SELECT string_agg(pm.name, ' + ') FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = s.id) AS payments,
             coalesce((SELECT json_agg(json_build_object('id', n.id, 'note', n.note, 'at', n.created_at, 'resolvedAt', n.resolved_at, 'resolution', n.resolution) ORDER BY n.created_at)
                       FROM sale_notes n WHERE n.sale_id = s.id), '[]') AS notes

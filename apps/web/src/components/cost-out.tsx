@@ -14,10 +14,11 @@ interface Options {
   locations: { id: string; code: string; name: string; kind: string; stock: Record<string, string> }[];
   accounts: { id: string; name: string }[];
   methods: { code: string; name: string }[];
+  openTerminals: { id: string; code: string; name: string; session_number: string; opened_by_name: string | null }[];
 }
 interface CostOut {
   id: string; number: string; kind: Kind; purpose: Purpose | null; beneficiary: string | null; total_cost: string; notes: string | null; created_at: string;
-  created_by_name: string; location_code: string; location_name: string; sale_number: string | null; payment: string | null;
+  created_by_name: string; location_code: string; location_name: string; sale_number: string | null; payment: string | null; terminal_code: string | null;
   cancelled: boolean; cancel_reason: string | null; fiscal_status: string | null; fiscal_error: string | null;
   items: { product: string; code: string; unit: string; quantity: string; unitCost: string; total: string }[];
 }
@@ -41,24 +42,36 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const [notes, setNotes] = useState('');
   const [methodCode, setMethodCode] = useState('pix');
   const [accountId, setAccountId] = useState('');
+  const [dest, setDest] = useState<'caixa' | 'conta'>('caixa');
+  const [terminalId, setTerminalId] = useState('');
+  const [pays, setPays] = useState<{ methodCode: string; amount: string }[]>([]);
   const o = opts.data;
   const byId = useMemo(() => new Map((o?.products ?? []).map((p) => [p.id, p])), [o]);
   const loc = o?.locations.find((l) => l.id === (locationId || o.locations[0]?.id));
   const lineCents = (l: { productId: string; quantity: string }) => Math.round(Number(toDecimal(l.quantity) || 0) * Math.round(Number(byId.get(l.productId)?.avg_cost ?? 0) * 100));
   const total = lines.reduce((t, l) => t + lineCents(l), 0);
+  const terminal = o?.openTerminals.find((t) => t.id === (terminalId || o.openTerminals[0]?.id));
+  const useCaixa = dest === 'caixa' && !!terminal;
+  const paid = pays.reduce((t, p) => t + Math.round(Number(toDecimal(p.amount) || 0) * 100), 0);
+  const paidCash = pays.filter((p) => p.methodCode === 'dinheiro').reduce((t, p) => t + Math.round(Number(toDecimal(p.amount) || 0) * 100), 0);
+  const change = Math.max(paid - total, 0);
+  const payOk = paid >= total && paid - paidCash <= total;
+  const addPay = (code: string) => setPays([...pays, { methodCode: code, amount: (Math.max(total - paid, 0) / 100).toFixed(2).replace('.', ',') }]);
   const save = useMutation({
     mutationFn: () => api.post('/cost-outs', {
       idempotencyKey: key, kind, purpose: kind === 'brinde' ? purpose : null, locationId: loc!.id,
       items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity) })),
       beneficiary: who.trim() || null, customerDocument: kind === 'venda_custo' && doc.trim() ? doc : null, notes: notes.trim() || null,
-      payment: kind === 'venda_custo' ? { methodCode, accountId } : null,
+      payment: kind !== 'venda_custo' ? null : useCaixa
+        ? { destination: 'caixa', terminalId: terminal!.id, payments: pays.filter((p) => Number(toDecimal(p.amount)) > 0).map((p) => ({ methodCode: p.methodCode, amount: toDecimal(p.amount) })) }
+        : { destination: 'conta', methodCode, accountId },
     }),
     onSuccess: () => { void qc.invalidateQueries(); onDone(); },
   });
   if (opts.isLoading || !o) return <Spinner />;
   const noCost = lines.some((l) => l.productId && !Number(byId.get(l.productId)?.avg_cost));
   const canSave = loc && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && !noCost && !save.isPending
-    && (kind !== 'venda_custo' ? (who.trim() || notes.trim()) : who.trim().length >= 2 && accountId);
+    && (kind !== 'venda_custo' ? (who.trim() || notes.trim()) : who.trim().length >= 2 && (useCaixa ? payOk : !!accountId));
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <form onSubmit={submit} className="space-y-4 text-sm">
@@ -115,15 +128,57 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
         {kind === 'venda_custo' && <Field label="CPF do comprador (opcional, sai na nota)"><input className="input" inputMode="numeric" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>}
       </div>
       {kind === 'venda_custo' && (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Forma de pagamento">
-            <select className="input" value={methodCode} onChange={(e) => setMethodCode(e.target.value)}>{o.methods.map((m) => <option key={m.code} value={m.code}>{m.name}</option>)}</select>
-          </Field>
-          <Field label="Entra na conta">
-            <select className="input" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
-              <option value="">Selecione…</option>{o.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-          </Field>
+        <div className="space-y-3 rounded-lg border border-slate-200 p-3">
+          <div className="flex flex-wrap gap-2">
+            {([['caixa', 'Entrar no caixa aberto'], ['conta', 'Direto numa conta']] as const).map(([k, l]) => (
+              <button type="button" key={k} onClick={() => setDest(k)} className={clsx('rounded-lg border px-3 py-1.5', dest === k ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-200')}>{l}</button>
+            ))}
+          </div>
+          {dest === 'caixa' && !o.openTerminals.length && <Alert kind="warning">Nenhum caixa aberto agora. Abra um caixa ou use "Direto numa conta".</Alert>}
+          {useCaixa && (
+            <>
+              <Field label="Caixa">
+                <select className="input" value={terminal!.id} onChange={(e) => setTerminalId(e.target.value)}>
+                  {o.openTerminals.map((t) => <option key={t.id} value={t.id}>{t.code} — {t.name} (aberto por {t.opened_by_name ?? '—'})</option>)}
+                </select>
+              </Field>
+              <div>
+                <div className="mb-1 text-xs font-semibold uppercase text-slate-500">Pagamento</div>
+                <div className="flex flex-wrap gap-2">
+                  {[['credito', 'Crédito'], ['debito', 'Débito'], ['pix', 'Pix'], ['dinheiro', 'Dinheiro']].filter(([c]) => o.methods.some((m) => m.code === c)).map(([c, l]) => (
+                    <button type="button" key={c} className="btn-secondary" disabled={paid >= total && c !== 'dinheiro'} onClick={() => addPay(c)}><Plus className="h-4 w-4" /> {l}</button>
+                  ))}
+                </div>
+                <div className="mt-2 space-y-1">
+                  {pays.map((p, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <span className="w-24">{o.methods.find((m) => m.code === p.methodCode)?.name}</span>
+                      <input className="input w-32" inputMode="decimal" value={p.amount} onChange={(e) => setPays(pays.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} />
+                      <button type="button" className="btn-ghost px-2" onClick={() => setPays(pays.filter((_, j) => j !== i))}><Trash2 className="h-4 w-4" /></button>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-1 text-xs">
+                  {paid < total ? <span className="text-red-700">Falta receber {formatMoney((total - paid) / 100)}</span>
+                    : paid - paidCash > total ? <span className="text-red-700">Cartão/Pix maior que o total</span>
+                    : change > 0 ? <span className="font-medium text-emerald-700">Troco: {formatMoney(change / 100)}</span> : <span className="text-emerald-700">Pagamento completo</span>}
+                </div>
+                <p className="mt-1 text-xs text-slate-500">Dinheiro entra na gaveta do caixa; cartão e Pix vão para Contas a receber na consolidação do dia (com o prazo e a taxa de cada forma), como nas vendas do caixa.</p>
+              </div>
+            </>
+          )}
+          {dest === 'conta' && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Forma de pagamento">
+                <select className="input" value={methodCode} onChange={(e) => setMethodCode(e.target.value)}>{o.methods.map((m) => <option key={m.code} value={m.code}>{m.name}</option>)}</select>
+              </Field>
+              <Field label="Entra na conta">
+                <select className="input" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+                  <option value="">Selecione…</option>{o.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+              </Field>
+            </div>
+          )}
         </div>
       )}
       <Field label="Observação"><input className="input" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} /></Field>
@@ -172,7 +227,7 @@ export function CostOutList() {
                 <strong className={clsx(c.cancelled && 'line-through')}>{KIND[c.kind].label}{c.purpose ? ` · ${PURPOSE[c.purpose]}` : ''}</strong>
                 {c.beneficiary && <span>— {c.beneficiary}</span>}
                 <span className="text-xs text-slate-500">{formatDateTime(c.created_at)} · {c.location_code} · por {c.created_by_name}</span>
-                {c.kind === 'venda_custo' && <span className="text-xs text-slate-500">· venda nº {c.sale_number} · {c.payment}</span>}
+                {c.kind === 'venda_custo' && <span className="text-xs text-slate-500">· venda nº {c.sale_number} · {c.payment}{c.terminal_code ? ` · caixa ${c.terminal_code}` : ''}</span>}
                 {c.fiscal_status && <span className={clsx('rounded-full px-2 py-0.5 text-xs', c.fiscal_status === 'autorizada' ? 'bg-emerald-100 text-emerald-800' : c.fiscal_status === 'cancelada' ? 'bg-slate-200' : 'bg-amber-100 text-amber-900')}>NFC-e {c.fiscal_status}</span>}
                 {c.cancelled && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-700">Cancelada: {c.cancel_reason}</span>}
                 <span className="ml-auto font-semibold">{formatMoney(c.total_cost)}</span>
@@ -187,7 +242,7 @@ export function CostOutList() {
       <Modal open={!!cancel} title="Cancelar baixa a preço de custo" onClose={() => setCancel(null)}>
         {cancel && (
           <div className="space-y-3 text-sm">
-            <p>O estoque volta ao local de origem{cancel.kind === 'venda_custo' ? ', o recebimento é estornado e a NFC-e é cancelada na SEFAZ (motivo com 15+ caracteres)' : ''}. O registro original é mantido.</p>
+            <p>O estoque volta ao local de origem{cancel.kind === 'venda_custo' ? ', o recebimento é estornado (dinheiro sai da gaveta do caixa) e a NFC-e é cancelada na SEFAZ (motivo com 15+ caracteres)' : ''}. O registro original é mantido.</p>
             <Field label="Motivo"><input className="input" value={reason} maxLength={255} onChange={(e) => setReason(e.target.value)} /></Field>
             {doCancel.isError && <Alert>{errorMessage(doCancel.error)}</Alert>}
             <div className="flex justify-end gap-2">

@@ -25,7 +25,9 @@ export interface CostOutInput {
   items: { productId: string; quantity: string }[];
   beneficiary?: string | null;
   customerDocument?: string | null;
-  payment?: { methodCode: string; accountId: string } | null;
+  /** venda a custo: no caixa aberto (como uma venda do caixa) ou direto numa conta */
+  payment?: { destination?: 'conta'; methodCode: string; accountId: string }
+    | { destination: 'caixa'; terminalId: string; payments: { methodCode: string; amount: string }[] } | null;
   notes?: string | null;
 }
 export const KIND_LABEL: Record<CostOutKind, string> = { retirada_socio: 'Retirada/consumo dos sócios', brinde: 'Brinde/degustação/doação', venda_custo: 'Venda a preço de custo' };
@@ -80,14 +82,37 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     }
 
     // ---------------- venda a preço de custo: venda comum (estoque, recebimento quitado, NFC-e)
-    if (!input.payment) throw Errors.badRequest('Informe a forma de pagamento e a conta que recebe.');
+    const pay = input.payment;
+    if (!pay) throw Errors.badRequest('Informe a forma de pagamento.');
     if (!who || who.length < 2) throw Errors.badRequest('Informe o nome de quem está comprando.');
     const methods = new Set((await db.query<{ code: string }>('SELECT code FROM payment_methods WHERE is_active')).rows.map((r) => r.code));
-    if (!methods.has(input.payment.methodCode)) throw Errors.badRequest('Forma de pagamento inválida.');
     const doc = digits(input.customerDocument);
     if (doc && doc.length !== 11 && doc.length !== 14) throw Errors.badRequest('CPF/CNPJ do comprador inválido.');
     const total = lines.reduce((t, l) => t + l.lineCents, 0);
     if (total <= 0) throw Errors.badRequest('Total da venda zerado.');
+
+    // caixa aberto: a venda entra na sessão do caixa (dinheiro na gaveta; cartão/Pix na consolidação diária)
+    let terminal: { id: string; code: string; cash_account_id: string } | null = null;
+    let sessionId: string | null = null;
+    let cash = 0; let nonCash = 0;
+    if (pay.destination === 'caixa') {
+      terminal = (await db.query<{ id: string; code: string; cash_account_id: string; is_active: boolean }>(
+        'SELECT id, code, cash_account_id, is_active FROM pos_terminals WHERE id = $1 FOR SHARE', [pay.terminalId],
+      )).rows[0] ?? null;
+      if (!terminal) throw Errors.notFound('Caixa não encontrado.');
+      sessionId = (await db.query<{ id: string }>(`SELECT id FROM cash_sessions WHERE account_id = $1 AND status = 'aberta' FOR SHARE`, [terminal.cash_account_id])).rows[0]?.id ?? null;
+      if (!sessionId) throw Errors.businessRule(`O caixa ${terminal.code} não está aberto. Abra o caixa ou lance direto numa conta.`);
+      if (!pay.payments.length) throw Errors.badRequest('Informe a forma de pagamento.');
+      for (const p of pay.payments) {
+        if (!methods.has(p.methodCode)) throw Errors.badRequest(`Forma de pagamento inválida: ${p.methodCode}.`);
+        const v = toCents(p.amount);
+        if (v <= 0) throw Errors.badRequest('Valor de pagamento deve ser positivo.');
+        if (p.methodCode === 'dinheiro') cash += v; else nonCash += v;
+      }
+      if (nonCash > total) throw Errors.businessRule('Pagamentos em cartão/Pix maiores que o total da venda.');
+      if (nonCash + cash < total) throw Errors.businessRule(`Falta receber R$ ${fromCents(total - nonCash - cash).replace('.', ',')}.`);
+    } else if (!methods.has(pay.methodCode)) throw Errors.badRequest('Forma de pagamento inválida.');
+
     const conn = (await db.query<{ id: string; is_enabled: boolean }>(`SELECT id, is_enabled FROM pdv_connectors WHERE provider = 'eskimo' AND mode = 'custo'`)).rows[0];
     if (!conn) throw Errors.businessRule('Canal de vendas a preço de custo não encontrado.');
     if (!conn.is_enabled) await db.query('UPDATE pdv_connectors SET is_enabled = true WHERE id = $1', [conn.id]);
@@ -95,9 +120,9 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     const operator = (await db.query<{ name: string }>('SELECT name FROM users WHERE id = $1', [actor.userId])).rows[0]?.name ?? null;
     const saleId = (await db.query<{ id: string }>(
       `INSERT INTO sales (connector_id, external_id, document_model, document_number, document_series, sold_at, gross_amount, discount_amount, other_amount,
-                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, stock_location_id)
-       VALUES ($1, $2, 'CUSTO', $3, 'CT', now(), $4, 0, 0, $4, 'concluida', $5, 'pendente', $6, $7, $8, $9) RETURNING id`,
-      [conn.id, `custo:${input.idempotencyKey}`, number, fromCents(total), operator, actor.userId, who, doc || null, loc.id],
+                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, stock_location_id, pos_terminal_id, cash_session_id)
+       VALUES ($1, $2, 'CUSTO', $3, 'CT', now(), $4, 0, 0, $4, 'concluida', $5, 'pendente', $6, $7, $8, $9, $10, $11) RETURNING id`,
+      [conn.id, `custo:${input.idempotencyKey}`, number, fromCents(total), operator, actor.userId, who, doc || null, loc.id, terminal?.id ?? null, sessionId],
     )).rows[0]!.id;
     for (const l of lines) {
       await db.query(
@@ -110,17 +135,34 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
       `SELECT id FROM financial_categories WHERE kind = 'receita' AND dre_group = 'receita_vendas' AND is_active ORDER BY (name = 'Vendas') DESC, created_at LIMIT 1`,
     )).rows[0];
     if (!cat) throw Errors.businessRule('Cadastre uma categoria de receita de vendas no Financeiro.');
-    const t = await createTitleInDb(db, owner, {
-      direction: 'receber', description: `Venda a preço de custo nº ${number}${who ? ` — ${who}` : ''}`, categoryId: cat.id, counterparty: who,
-      document: `Venda custo ${number}`, paymentMethodCode: input.payment.methodCode, competenceDate: todaySP(), totalAmount: fromCents(total),
-      idempotencyKey: `custo:${saleId}`, sourceType: 'pdv', sourceId: saleId, notes,
-      plan: { count: 1, firstDueDate: todaySP() }, settleNow: { accountId: input.payment.accountId },
+    const receive = (amountCents: number, methodCode: string, accountId: string, keySuffix: string) => createTitleInDb(db, owner, {
+      direction: 'receber', description: `Venda a preço de custo nº ${number} — ${who}${terminal ? ` (caixa ${terminal.code})` : ''}`, categoryId: cat.id, counterparty: who,
+      document: `Venda custo ${number}`, paymentMethodCode: methodCode, competenceDate: todaySP(), totalAmount: fromCents(amountCents),
+      idempotencyKey: `custo:${saleId}${keySuffix}`, sourceType: 'pdv', sourceId: saleId, notes,
+      plan: { count: 1, firstDueDate: todaySP() }, settleNow: { accountId },
     });
-    await db.query(
-      `INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount, change_amount, settled_title_id) VALUES ($1, $2, $3, $4, 0, $5)`,
-      [saleId, NFCE[input.payment.methodCode] ?? '99', input.payment.methodCode, fromCents(total), t.id],
-    );
-    await db.query('UPDATE sales SET consolidated_at = now() WHERE id = $1', [saleId]); // recebível já criado aqui
+    if (pay.destination === 'caixa') {
+      for (const p of pay.payments.filter((x) => x.methodCode !== 'dinheiro')) {
+        await db.query(`INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount) VALUES ($1, $2, $3, $4)`,
+          [saleId, NFCE[p.methodCode] ?? '99', p.methodCode, fromCents(toCents(p.amount))]);
+      }
+      const change = nonCash + cash - total;
+      const cashKept = cash - change;
+      if (cashKept > 0) {
+        const t = await receive(cashKept, 'dinheiro', terminal!.cash_account_id, ':dinheiro');
+        await db.query(`INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount, change_amount, settled_title_id) VALUES ($1, '01', 'dinheiro', $2, $3, $4)`,
+          [saleId, fromCents(cashKept), fromCents(change), t.id]);
+      }
+      // cartão/Pix: entram na consolidação diária (contas a receber com prazo e taxa da forma de pagamento)
+      if (nonCash === 0) await db.query('UPDATE sales SET consolidated_at = now() WHERE id = $1', [saleId]);
+    } else {
+      const t = await receive(total, pay.methodCode, pay.accountId, '');
+      await db.query(
+        `INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount, change_amount, settled_title_id) VALUES ($1, $2, $3, $4, 0, $5)`,
+        [saleId, NFCE[pay.methodCode] ?? '99', pay.methodCode, fromCents(total), t.id],
+      );
+      await db.query('UPDATE sales SET consolidated_at = now() WHERE id = $1', [saleId]); // recebível já criado aqui
+    }
     const stock = await allocateSale(db, owner, saleId);
     if (stock !== 'alocada') {
       const why = (await db.query<{ r: string | null }>('SELECT stock_pending_reason AS r FROM sales WHERE id = $1', [saleId])).rows[0]?.r;
@@ -132,7 +174,7 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
        VALUES ('venda_custo', $1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
       [who, loc.id, fromCents(total), mvId, saleId, notes, input.idempotencyKey, actor.userId],
     )).rows[0]!.id;
-    await writeAudit(db, actor.audit, { action: 'costout.venda_custo', entity: 'cost_out', entityId: id, metadata: { number, total: fromCents(total), buyer: who, location: loc.code, payment: input.payment } });
+    await writeAudit(db, actor.audit, { action: 'costout.venda_custo', entity: 'cost_out', entityId: id, metadata: { number, total: fromCents(total), buyer: who, location: loc.code, payment: pay, terminal: terminal?.code ?? null } });
     return { id, saleId, duplicate: false };
   });
   if (result.saleId) await emitForSale(result.saleId).catch(() => null);
@@ -147,7 +189,8 @@ const SELECT = `
               ELSE EXISTS (SELECT 1 FROM stock_movements r WHERE r.reverses_movement_id = c.movement_id) END AS cancelled,
          coalesce(s.cancel_reason, (SELECT r.reason FROM stock_movements r WHERE r.reverses_movement_id = c.movement_id)) AS cancel_reason,
          d.status AS fiscal_status, d.id AS fiscal_id, d.last_error AS fiscal_error,
-         (SELECT pm.name FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = c.sale_id LIMIT 1) AS payment,
+         (SELECT string_agg(pm.name || ' ' || replace(p.amount::text, '.', ','), ' + ' ORDER BY pm.name) FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = c.sale_id) AS payment,
+         (SELECT pt.code FROM pos_terminals pt WHERE pt.id = s.pos_terminal_id) AS terminal_code,
          coalesce((SELECT json_agg(json_build_object('product', p.name, 'code', p.internal_code, 'unit', p.unit_code, 'quantity', x.quantity::text,
                                                      'unitCost', round(x.unit_cost, 2)::text, 'total', round(x.quantity * x.unit_cost, 2)::text) ORDER BY p.name)
                    FROM stock_movement_lines x JOIN products p ON p.id = x.product_id WHERE x.movement_id = c.movement_id), '[]') AS items
@@ -189,6 +232,10 @@ export async function cancelCostOut(actor: Actor, id: string, reason: string) {
         'SELECT status, stock_status, stock_movement_id FROM sales WHERE id = $1 FOR UPDATE', [c.sale_id],
       )).rows[0]!;
       if (s.status === 'cancelada') throw Errors.conflict('Baixa já cancelada.');
+      const consolidated = (await db.query(
+        `SELECT 1 FROM sales v JOIN sale_payments p ON p.sale_id = v.id WHERE v.id = $1 AND v.consolidated_at IS NOT NULL AND p.settled_title_id IS NULL`, [c.sale_id],
+      )).rowCount;
+      if (consolidated) throw Errors.businessRule('O cartão/Pix desta venda já entrou em Contas a receber (consolidação diária). Ajuste o recebível no Financeiro antes de cancelar.');
       for (const p of (await db.query<{ settled_title_id: string }>('SELECT settled_title_id FROM sale_payments WHERE sale_id = $1 AND settled_title_id IS NOT NULL', [c.sale_id])).rows) {
         const tx = (await db.query<{ transaction_id: string }>(
           `SELECT st.transaction_id FROM installment_settlements st JOIN financial_installments i ON i.id = st.installment_id
@@ -213,13 +260,16 @@ export async function cancelCostOut(actor: Actor, id: string, reason: string) {
 /** O que a tela precisa: produtos com custo, locais com saldo, contas e formas de pagamento. */
 export async function costOutOptions() {
   const db = getPool();
-  const [products, locations, accounts, methods] = await Promise.all([
+  const [products, locations, accounts, methods, terminals] = await Promise.all([
     db.query(`SELECT id, internal_code, name, unit_code, round(avg_cost, 2)::text AS avg_cost, sale_price::text FROM products WHERE is_active ORDER BY name`),
     db.query(`SELECT l.id, l.code, l.name, l.kind, coalesce(json_object_agg(b.product_id, b.q) FILTER (WHERE b.product_id IS NOT NULL), '{}') AS stock
               FROM locations l LEFT JOIN (SELECT location_id, product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances GROUP BY 1, 2) b ON b.location_id = l.id
               GROUP BY l.id ORDER BY (l.kind = 'central') DESC, l.sort_order, l.code`),
     db.query(`SELECT id, name FROM financial_accounts WHERE is_active ORDER BY name`),
     db.query(`SELECT code, name FROM payment_methods WHERE is_active ORDER BY name`),
+    db.query(`SELECT t.id, t.code, t.name, s.number::text AS session_number, u.name AS opened_by_name
+              FROM pos_terminals t JOIN cash_sessions s ON s.account_id = t.cash_account_id AND s.status = 'aberta' LEFT JOIN users u ON u.id = s.opened_by
+              WHERE t.is_active ORDER BY t.code`),
   ]);
-  return { products: products.rows, locations: locations.rows, accounts: accounts.rows, methods: methods.rows };
+  return { products: products.rows, locations: locations.rows, accounts: accounts.rows, methods: methods.rows, openTerminals: terminals.rows };
 }

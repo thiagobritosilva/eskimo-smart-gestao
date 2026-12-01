@@ -22,7 +22,10 @@ export async function costOutRoutes(app: FastifyInstance) {
       items: z.array(z.object({ productId: uuidSchema, quantity: z.string().regex(/^\d{1,7}(\.\d{1,3})?$/, 'Quantidade inválida.') })).min(1).max(200),
       beneficiary: z.string().trim().max(120).nullable().optional(),
       customerDocument: z.string().max(20).nullable().optional(),
-      payment: z.object({ methodCode: z.string().min(1).max(30), accountId: uuidSchema }).nullable().optional(),
+      payment: z.union([
+        z.object({ destination: z.literal('caixa'), terminalId: uuidSchema, payments: z.array(z.object({ methodCode: z.string().min(1).max(30), amount: z.string().regex(/^\d{1,9}(\.\d{1,2})?$/, 'Valor inválido.') })).min(1).max(10) }),
+        z.object({ destination: z.literal('conta').optional(), methodCode: z.string().min(1).max(30), accountId: uuidSchema }),
+      ]).nullable().optional(),
       notes: z.string().max(500).nullable().optional(),
     }), req.body);
     return svc.createCostOut(actorOf(req), b);

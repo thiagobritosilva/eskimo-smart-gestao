@@ -128,7 +128,7 @@ describe('Baixa a preço de custo', () => {
     });
     expect(r.statusCode, r.body).toBe(200);
     const v = r.json();
-    expect(v).toMatchObject({ kind: 'venda_custo', total_cost: '19.50', payment: 'Pix', sale_number: expect.any(String) });
+    expect(v).toMatchObject({ kind: 'venda_custo', total_cost: '19.50', payment: 'Pix 19,50', sale_number: expect.any(String) });
     expect(v.fiscal.status).toBe('autorizada');
     expect(await stockAt(central)).toBe(before - 6);
     const post = calls.find((c) => c.method === 'POST')!;
@@ -147,6 +147,43 @@ describe('Baixa a preço de custo', () => {
     expect(c.json()).toMatchObject({ cancelled: true, fiscal: { status: 'cancelada' } });
     expect(await stockAt(central)).toBe(before);
     expect((await getPool().query(`SELECT t.status FROM sale_payments p JOIN financial_titles t ON t.id = p.settled_title_id WHERE p.sale_id = $1`, [v.sale_id])).rows[0].status).toBe('cancelado');
+  });
+
+  it('venda a custo no caixa aberto: dinheiro com troco na gaveta, cartão para a consolidação, aparece no caixa', async () => {
+    const term = (await call(owner.cookie, 'POST', '/pos/terminals', {})).json();
+    // caixa fechado: recusa
+    const closed = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'venda_custo', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: 'Comprador Ficticio', payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'dinheiro', amount: '5.00' }] } });
+    expect(closed.statusCode).toBe(422);
+    expect((await call(owner.cookie, 'POST', `/pos/terminals/${term.id}/open`, { counted: '100.00' })).statusCode).toBe(201);
+    expect((await call(owner.cookie, 'GET', '/cost-outs/options')).json().openTerminals.some((t: { id: string }) => t.id === term.id)).toBe(true);
+    // 4 × 3,25 = 13,00: crédito 5,00 + dinheiro 10,00 (troco 2,00)
+    const base = { kind: 'venda_custo', locationId: central, items: [{ productId: prod, quantity: '4' }], beneficiary: 'Funcionário Ficticio' };
+    const falta = await call(owner.cookie, 'POST', '/cost-outs', { ...base, idempotencyKey: randomUUID(), payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'credito', amount: '5.00' }] } });
+    expect(falta.statusCode).toBe(422);
+    expect(falta.json().error.message).toMatch(/Falta receber R\$ 8,00/);
+    const r = await call(owner.cookie, 'POST', '/cost-outs', { ...base, idempotencyKey: randomUUID(), payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'credito', amount: '5.00' }, { methodCode: 'dinheiro', amount: '10.00' }] } });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ total_cost: '13.00', terminal_code: term.code });
+    const pays = (await getPool().query(`SELECT method_code, amount::text, change_amount::text, settled_title_id IS NOT NULL AS settled FROM sale_payments WHERE sale_id = $1 ORDER BY method_code`, [r.json().sale_id])).rows;
+    expect(pays).toEqual([
+      { method_code: 'credito', amount: '5.00', change_amount: '0.00', settled: false },
+      { method_code: 'dinheiro', amount: '8.00', change_amount: '2.00', settled: true },
+    ]);
+    const sale = (await getPool().query(`SELECT cash_session_id IS NOT NULL AS in_session, consolidated_at FROM sales WHERE id = $1`, [r.json().sale_id])).rows[0];
+    expect(sale).toMatchObject({ in_session: true, consolidated_at: null }); // cartão vai para a consolidação diária
+    // NFC-e com pagamento misto e troco
+    const post = calls.filter((c) => c.method === 'POST').at(-1)!;
+    expect(post.body.formas_pagamento).toEqual(expect.arrayContaining([{ forma_pagamento: '03', valor_pagamento: '5.00', tipo_integracao: '2' }, { forma_pagamento: '01', valor_pagamento: '10.00' }]));
+    expect(post.body.valor_troco).toBe('2.00');
+    // aparece no caixa
+    const st = (await call(owner.cookie, 'GET', `/pos/terminals/${term.id}/state`)).json();
+    expect(JSON.stringify(st)).toContain('13.00');
+    const sales = (await call(owner.cookie, 'GET', `/pos/terminals/${term.id}/sales`)).json();
+    expect(sales.some((x: { id: string; operator_name: string }) => x.id === r.json().sale_id && /preço de custo/.test(x.operator_name))).toBe(true);
+    // cancelamento antes da consolidação: estorna o dinheiro da gaveta e a venda sai do caixa
+    const c = await call(owner.cookie, 'POST', `/cost-outs/${r.json().id}/cancel`, { reason: 'Lançado no caixa errado' });
+    expect(c.statusCode, c.body).toBe(200);
+    expect(c.json().cancelled).toBe(true);
   });
 
   it('saldo insuficiente no local: nada é gravado', async () => {
