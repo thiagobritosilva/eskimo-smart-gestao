@@ -8,6 +8,7 @@ import { useAlerts } from '../lib/alerts';
 import { UpdateBanner, useVersionWatcher } from '../lib/version';
 import { Logo, Modal } from '../components/ui';
 import { GlobalSearch } from '../components/global-search';
+import { ReminderNotifier } from '../components/reminders';
 
 function useVisibleNav(): NavItem[] {
   const { can } = useAuth();
@@ -92,6 +93,7 @@ export function AppLayout() {
   return (
     <>
     <UpdateBanner show={outdated} />
+    <ReminderNotifier />
     <div className="min-h-screen lg:pl-64 print:pl-0">
       {/* Sidebar desktop */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col bg-brand-600 lg:flex print:!hidden">

@@ -67,7 +67,7 @@ export async function timeclockRoutes(app: FastifyInstance) {
     // local da loja é obrigatório (cerca virtual do ponto): não pode ser apagado, só alterado
     const b = parse(z.object({
       storeLatitude: z.number({ message: 'Informe a latitude.' }).min(-90).max(90), storeLongitude: z.number({ message: 'Informe a longitude.' }).min(-180).max(180),
-      radiusMeters: z.number({ message: 'Informe o raio.' }).int().min(20).max(5000),
+      radiusMeters: z.number({ message: 'Informe o raio.' }).int().min(5, 'Raio mínimo: 5 m.').max(5000),
     }), req.body);
     return svc.setTimeclockParams(actorOf(req), b);
   });

@@ -599,3 +599,15 @@ com impacto e estratégia de preservação de dados.
   Dinheiro entra na gaveta (quitado na conta do caixa); cartão/Pix ficam para a consolidação diária (Contas a receber
   com prazo e taxa da forma de pagamento). Aparece no resumo e no fechamento do caixa e na NFC-e com troco.
 - Continua existindo "Direto numa conta". Cancelamento: se o cartão/Pix já foi consolidado, ajustar o recebível antes.
+
+## 0042_agenda — Agenda com lembretes; raio do ponto até 5 m (2026-12-01)
+- **Tabelas:** `calendar_events` (título, descrição, início/fim, dia inteiro, visibilidade só eu/Proprietários/equipe,
+  repetição semanal/mensal/anual com "repetir até", lembrete em minutos; sem exclusão — cancelamento com motivo) e
+  `calendar_reminder_dismissals` (lembrete dispensado por usuário e ocorrência).
+- **Regras:** todo usuário tem a própria agenda; eventos para a equipe só Proprietário/Gerente; para os Proprietários só
+  Proprietário. Quem criou edita; o Proprietário edita os compartilhados. Vencimentos de contas a pagar/receber em
+  aberto aparecem para quem vê o Financeiro. Fuso de Brasília; dia inteiro lembra às 8h.
+- **Notificações:** aviso no canto da tela (consulta a cada minuto, todos os perfis), notificação do navegador (com
+  permissão) e grupo "Lembretes da agenda" em Notificações.
+- **Ponto:** raio mínimo da loja passa de 20 m para **5 m** (configurado pelo Proprietário em Ponto); a tolerância pela
+  precisão do GPS passa de até 100 m para **até 20 m**, para que o raio pequeno tenha efeito.

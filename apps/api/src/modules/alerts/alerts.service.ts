@@ -1,6 +1,8 @@
 import type { Queryable } from '../../db/pool.js';
 import { todaySP } from '../../lib/money.js';
 import { getStockParams } from '../stock/stock.queries.js';
+import type { Actor } from '../stock/stock.service.js';
+import { dueReminders } from '../calendar/calendar.service.js';
 
 /**
  * Central de alertas — calculada NA HORA a partir dos dados reais (nada é gravado nem estimado).
@@ -349,10 +351,22 @@ async function pdvIssues(db: Queryable): Promise<AlertGroup[]> {
 
 const ORDER: Record<Severity, number> = { critico: 0, atencao: 1, info: 2 };
 
-export async function listAlerts(db: Queryable, permissions: string[], isOwner = false) {
+async function calendarReminders(db: Queryable, actor: Actor): Promise<AlertGroup[]> {
+  const rows = await dueReminders(db, actor);
+  if (!rows.length) return [];
+  const fmt = (iso: string, allDay: boolean) => new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', ...(allDay ? {} : { timeStyle: 'short' }) }).format(new Date(iso));
+  return [{
+    key: 'calendar_reminders', title: 'Lembretes da agenda', description: 'Eventos da agenda com lembrete para agora.',
+    severity: 'atencao', count: rows.length, link: '/agenda',
+    rows: rows.slice(0, LIMIT).map((r) => ({ id: r.id, label: r.title, detail: `${fmt(r.start, r.allDay)}${r.allDay ? ' (dia inteiro)' : ''}${r.description ? ` — ${r.description}` : ''}`, date: r.start.slice(0, 10), link: '/agenda', severity: 'atencao' as const })),
+  }];
+}
+
+export async function listAlerts(db: Queryable, permissions: string[], isOwner = false, actor?: Actor) {
   const can = (p: string) => permissions.includes(p);
   const params = await getAlertParams(db);
   const groups: AlertGroup[] = [];
+  if (actor) groups.push(...(await calendarReminders(db, actor)));
   if (can('finance.view')) {
     groups.push(...(await payables(db, params)), ...(await receivablesOverdue(db)), ...(await recurringPending(db)));
   }

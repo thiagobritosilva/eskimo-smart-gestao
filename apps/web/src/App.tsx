@@ -8,6 +8,7 @@ import { ForcePasswordChangePage } from './pages/ForcePasswordChangePage';
 import { DashboardPage } from './pages/DashboardPage';
 import { IfoodPage } from './pages/IfoodPage';
 import { WholesalePage } from './pages/WholesalePage';
+import { CalendarPage } from './pages/CalendarPage';
 import { ExternalPage } from './pages/ExternalPage';
 import { TimeclockPage } from './pages/TimeclockPage';
 import { SignupPage } from './pages/SignupPage';
@@ -78,6 +79,7 @@ export function App() {
         <Route path="relatorios" element={<RequirePermission permission="reports.view"><ReportsPage /></RequirePermission>} />
         <Route path="relatorios/:key" element={<RequirePermission permission="reports.view"><ReportViewPage /></RequirePermission>} />
         <Route path="notificacoes" element={<RequirePermission permission="alerts.view"><NotificationsPage /></RequirePermission>} />
+        <Route path="agenda" element={<CalendarPage />} />
         <Route path="ponto" element={<RequirePermission permission="timeclock.punch"><TimeclockPage /></RequirePermission>} />
         <Route path="vendas-externas" element={<RequirePermission permission="external.operate"><ExternalPage /></RequirePermission>} />
         <Route path="vendas-clientes" element={<RequirePermission permission="wholesale.manage"><WholesalePage /></RequirePermission>} />

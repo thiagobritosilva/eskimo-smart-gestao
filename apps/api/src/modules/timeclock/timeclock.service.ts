@@ -363,8 +363,11 @@ export function distanceToStore(p: TimeclockParams, g: GeoPoint): number | null 
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
-/** Tolerância do GPS: considera a precisão informada pelo aparelho, limitada a 100 m. */
-export const GPS_TOLERANCE_MAX = 100;
+/**
+ * Tolerância do GPS: considera a precisão informada pelo aparelho, limitada a 20 m (antes 100 m), para que um raio
+ * pequeno (ex.: 5 m) tenha efeito. Dentro de prédios o GPS costuma errar 10–30 m: se não aceitar, aguarde o sinal melhorar.
+ */
+export const GPS_TOLERANCE_MAX = 20;
 export function insideStore(p: TimeclockParams, g: GeoPoint, dist = distanceToStore(p, g)): boolean {
   if (dist == null) return false;
   const tol = Math.min(Math.max(g.accuracy ?? 0, 0), GPS_TOLERANCE_MAX);

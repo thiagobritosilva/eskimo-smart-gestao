@@ -1,6 +1,6 @@
 import {
   BarChart3, Bell, Bike, Bot, Boxes, ClipboardCheck, FileText, LayoutDashboard, Package, Plug, Settings, ShieldCheck,
-  Clock, Home, Receipt, IceCreamCone, Route, ScanBarcode, ShoppingCart, Snowflake, Users, Wallet, type LucideIcon,
+  CalendarDays, Clock, Home, Receipt, IceCreamCone, Route, ScanBarcode, ShoppingCart, Snowflake, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 
 export interface NavItem {
@@ -19,6 +19,7 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Início', icon: Home, hideWhen: 'dashboard.view', section: 'Visão geral' },
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, permission: 'dashboard.view', section: 'Visão geral' },
   { to: '/notificacoes', label: 'Notificações', icon: Bell, permission: 'alerts.view', section: 'Visão geral' },
+  { to: '/agenda', label: 'Agenda', icon: CalendarDays, section: 'Visão geral' },
   { to: '/ponto', label: 'Ponto', icon: Clock, permission: 'timeclock.punch', section: 'Visão geral' },
   { to: '/caixa', label: 'Caixa (PDV)', icon: ScanBarcode, permission: 'pos.operate', section: 'Operação' },
   { to: '/freezers', label: 'Freezers', icon: Snowflake, permission: 'stock.view', section: 'Operação' },

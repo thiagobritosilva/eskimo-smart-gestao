@@ -75,14 +75,22 @@ describe('ponto', () => {
       expect(r.body).toMatch(/1,1 km da loja .*só pode ser batido na loja/);
     }
     expect((await getPool().query('SELECT count(*)::int AS n FROM time_punches WHERE user_id = $1', [vendedor.id])).rows[0].n).toBe(0);
-    // ~250 m da loja, mas GPS com precisão de ±80 m: dentro da tolerância
-    const tolerancia = await call(vendedor.cookie, 'POST', '/timeclock/punch', { kind: 'entrada', location: { latitude: -23.548272, longitude: -46.633308, accuracy: 80 } });
+    // ~250 m da loja com GPS de ±80 m: a tolerância agora é limitada a 20 m → fora
+    expect((await call(vendedor.cookie, 'POST', '/timeclock/punch', { kind: 'entrada', location: { latitude: -23.548272, longitude: -46.633308, accuracy: 80 } })).statusCode).toBe(422);
+    // ~215 m com GPS de ±80 m: 215 − 20 (tolerância máxima) = 195 ≤ 200 → dentro
+    const tolerancia = await call(vendedor.cookie, 'POST', '/timeclock/punch', { kind: 'entrada', location: { latitude: -23.548586, longitude: -46.633308, accuracy: 80 } });
     expect(tolerancia.statusCode, tolerancia.body).toBe(201);
     // a mesma distância com GPS preciso (±10 m): fora
     const fora = await call(outro.cookie, 'POST', '/timeclock/punch', { kind: 'entrada', location: { latitude: -23.548272, longitude: -46.633308, accuracy: 10 } });
     expect(fora.statusCode).toBe(422);
-    // na loja: aceito
+    // raio de 5 m: a ~30 m (GPS ±15 m) fica fora; na loja é aceito
+    expect((await call(owner.cookie, 'PUT', '/timeclock/params', { storeLatitude: LOJA.latitude, storeLongitude: LOJA.longitude, radiusMeters: 5 })).statusCode).toBe(200);
+    const perto = await call(outro.cookie, 'POST', '/timeclock/punch', { kind: 'entrada', location: { latitude: -23.55025, longitude: -46.633308, accuracy: 15 } });
+    expect(perto.statusCode).toBe(422);
+    expect(perto.body).toMatch(/raio permitido: 5 m/);
     expect((await call(outro.cookie, 'POST', '/timeclock/punch', { kind: 'entrada', location: LOJA })).statusCode).toBe(201);
+    expect((await call(owner.cookie, 'PUT', '/timeclock/params', { storeLatitude: LOJA.latitude, storeLongitude: LOJA.longitude, radiusMeters: 4 })).statusCode).toBe(400);
+    expect((await call(owner.cookie, 'PUT', '/timeclock/params', { storeLatitude: LOJA.latitude, storeLongitude: LOJA.longitude, radiusMeters: 200 })).statusCode).toBe(200);
     // banco continua exigindo localização na marcação do app
     await expect(getPool().query(`INSERT INTO time_punches (user_id, kind, work_date, origin, hash) VALUES ($1, 'saida', current_date, 'app', 'x')`, [outro.id])).rejects.toThrow(/time_punches_app_location/);
     // fora da loja só por ajuste aprovado pelo Proprietário (ex.: vendedor que começou na rua)

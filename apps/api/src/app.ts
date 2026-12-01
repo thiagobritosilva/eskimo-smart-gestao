@@ -33,6 +33,7 @@ import { signupRoutes } from './modules/users/signup.routes.js';
 import { fiscalRoutes } from './modules/fiscal/fiscal.routes.js';
 import { wholesaleRoutes } from './modules/wholesale/wholesale.routes.js';
 import { costOutRoutes } from './modules/costout/costout.routes.js';
+import { calendarRoutes } from './modules/calendar/calendar.routes.js';
 import './types.js';
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -141,6 +142,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       await api.register(fiscalRoutes);
       await api.register(wholesaleRoutes);
       await api.register(costOutRoutes);
+      await api.register(calendarRoutes);
       await api.register(productsRoutes);
       await api.register(stockRoutes);
       await api.register(financeRoutes);

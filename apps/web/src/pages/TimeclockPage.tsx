@@ -530,7 +530,7 @@ function StoreLocation() {
   const num = (v: string) => (v.trim() === '' ? null : Number(v.replace(',', '.')));
   return (
     <section className="card max-w-xl space-y-3 p-5 text-sm">
-      <p className="text-slate-600"><b>Obrigatório.</b> O ponto pelo app só é aceito <b>dentro do raio da loja</b>, para todos (inclusive vendedor externo). Sem o local configurado, ninguém consegue bater o ponto. A precisão do GPS do aparelho é considerada como tolerância (até 100 m).</p>
+      <p className="text-slate-600"><b>Obrigatório.</b> O ponto pelo app só é aceito <b>dentro do raio da loja</b>, para todos (inclusive vendedor externo). Sem o local configurado, ninguém consegue bater o ponto. A precisão do GPS do aparelho é considerada como tolerância (até 20 m). Raio mínimo: 5 m — com raio pequeno, dentro da loja o GPS pode demorar a aceitar; se não aceitar, o funcionário aguarda o sinal melhorar ou pede ajuste.</p>
       <p className="text-xs text-slate-500">Fora da loja (ex.: rota externa, GPS sem sinal), o empregado pede ajuste com motivo e você aprova ou recusa em “Ajustes”.</p>
       {q.data && q.data.storeLatitude == null && <Alert kind="warning">Local da loja não configurado: o ponto está bloqueado para todos até você salvar.</Alert>}
       {(m.error || err) && <Alert>{err ?? errorMessage(m.error)}</Alert>}
@@ -540,7 +540,7 @@ function StoreLocation() {
         <Field label="Latitude"><input className="input" inputMode="decimal" value={lat} onChange={(e) => setLat(e.target.value)} /></Field>
         <Field label="Longitude"><input className="input" inputMode="decimal" value={lng} onChange={(e) => setLng(e.target.value)} /></Field>
       </div>
-      <Field label="Raio permitido (metros)"><input className="input" inputMode="numeric" value={radius} onChange={(e) => setRadius(e.target.value.replace(/\D/g, ''))} placeholder="ex.: 200" /></Field>
+      <Field label="Raio permitido (metros)"><input className="input" inputMode="numeric" value={radius} onChange={(e) => setRadius(e.target.value.replace(/\D/g, ''))} placeholder="ex.: 5" /></Field>
       {lat && lng && <a className="text-brand-700 underline" href={mapUrl(Number(lat), Number(lng))} target="_blank" rel="noreferrer">Conferir no mapa</a>}
       <div className="flex justify-end gap-2">
         <button className="btn-primary" disabled={m.isPending} onClick={() => m.mutate({ storeLatitude: num(lat), storeLongitude: num(lng), radiusMeters: num(radius) })}>Salvar</button>
