@@ -16,7 +16,8 @@ export async function costOutRoutes(app: FastifyInstance) {
   app.post('/cost-outs', { preHandler: owner }, async (req) => {
     const b = parse(z.object({
       idempotencyKey: z.string().min(8).max(100),
-      kind: z.enum(['retirada_socio', 'brinde', 'venda_custo']),
+      // "venda a preço de custo" foi retirada das opções (registros antigos continuam no histórico)
+      kind: z.enum(['retirada_socio', 'brinde'], { message: 'Escolha retirada dos sócios, degustação ou brinde/doação.' }),
       purpose: z.enum(['brinde', 'degustacao', 'doacao']).nullable().optional(),
       locationId: uuidSchema,
       items: z.array(z.object({ productId: uuidSchema, quantity: z.string().regex(/^\d{1,7}(\.\d{1,3})?$/, 'Quantidade inválida.') })).min(1).max(200),

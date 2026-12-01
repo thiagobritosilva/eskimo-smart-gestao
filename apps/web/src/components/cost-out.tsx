@@ -27,16 +27,15 @@ interface CostOut {
 export const KIND: Record<Kind, { label: string; hint: string; icon: typeof User }> = {
   retirada_socio: { label: 'Retirada dos sócios', hint: 'Consumo próprio/família. Sem pagamento: fora do resultado no DRE. Com pagamento: vira venda ao custo.', icon: User },
   brinde: { label: 'Brinde / degustação / doação', hint: 'Sem pagamento: despesa comercial no DRE. Com pagamento: vira venda ao custo.', icon: Gift },
-  venda_custo: { label: 'Venda a preço de custo', hint: 'Alguém paga o custo: entra no caixa ou numa conta, com NFC-e.', icon: ShoppingBag },
+  venda_custo: { label: 'Venda a preço de custo (opção antiga)', hint: '', icon: ShoppingBag }, // só para exibir registros antigos
 };
 const PURPOSE: Record<Purpose, string> = { brinde: 'Brinde', degustacao: 'Degustação para clientes', doacao: 'Doação' };
 /** Opções da tela: degustação para clientes tem botão próprio (internamente: brinde com finalidade "degustação"). */
-type Tile = 'retirada_socio' | 'degustacao' | 'brinde' | 'venda_custo';
+type Tile = 'retirada_socio' | 'degustacao' | 'brinde';
 const TILES: Record<Tile, { label: string; hint: string; icon: typeof User; kind: Kind; purpose?: Purpose }> = {
   retirada_socio: { ...KIND.retirada_socio, kind: 'retirada_socio' },
   degustacao: { label: 'Degustação para clientes', hint: 'Produto aberto para clientes provarem na loja. Sai ao custo como despesa comercial no DRE.', icon: IceCream, kind: 'brinde', purpose: 'degustacao' },
   brinde: { label: 'Brinde / doação', hint: 'Sem pagamento: despesa comercial no DRE. Com pagamento: vira venda ao custo.', icon: Gift, kind: 'brinde' },
-  venda_custo: { ...KIND.venda_custo, kind: 'venda_custo' },
 };
 
 export function CostOutForm({ onDone }: { onDone: () => void }) {
@@ -64,7 +63,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const total = lines.reduce((t, l) => t + lineCents(l), 0);
   const terminal = o?.openTerminals.find((t) => t.id === (terminalId || o.openTerminals[0]?.id));
   // venda sempre tem pagamento; retirada/brinde: opcional
-  const destination = kind === 'venda_custo' && dest === 'nenhum' ? 'caixa' : dest;
+  const destination = dest;
   const paying = destination !== 'nenhum';
   const useCaixa = destination === 'caixa' && !!terminal;
   const paid = pays.reduce((t, p) => t + Math.round(Number(toDecimal(p.amount) || 0) * 100), 0);
@@ -90,7 +89,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <form onSubmit={submit} className="space-y-4 text-sm">
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-2 sm:grid-cols-3">
         {(Object.keys(TILES) as Tile[]).map((k) => {
           const K = TILES[k]; const Icon = K.icon;
           return (
@@ -143,7 +142,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
         <div className="space-y-3 rounded-lg border border-slate-200 p-3">
           <div className="text-xs font-semibold uppercase text-slate-500">Pagamento</div>
           <div className="flex flex-wrap gap-2">
-            {([...(kind === 'venda_custo' ? [] : [['nenhum', 'Sem pagamento']]), ['caixa', 'Entrar no caixa aberto'], ['conta', 'Direto numa conta']] as ['nenhum' | 'caixa' | 'conta', string][]).map(([k, l]) => (
+            {([['nenhum', 'Sem pagamento'], ['caixa', 'Entrar no caixa aberto'], ['conta', 'Direto numa conta']] as ['nenhum' | 'caixa' | 'conta', string][]).map(([k, l]) => (
               <button type="button" key={k} onClick={() => setDest(k)} className={clsx('rounded-lg border px-3 py-1.5', destination === k ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-200')}>{l}</button>
             ))}
           </div>
@@ -224,13 +223,13 @@ export function CostOutList() {
         <Field label="Até"><input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
         <Field label="Tipo">
           <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
-            <option value="">Todos</option>{(Object.keys(KIND) as Kind[]).map((k) => <option key={k} value={k}>{KIND[k].label}</option>)}
+            <option value="">Todos</option>{(Object.keys(KIND) as Kind[]).filter((k) => k !== 'venda_custo').map((k) => <option key={k} value={k}>{KIND[k].label}</option>)}
           </select>
         </Field>
       </div>
       {q.data && (
         <div className="grid gap-2 sm:grid-cols-3">
-          {(Object.keys(KIND) as Kind[]).map((k) => <div key={k} className="card p-3"><div className="text-xs text-slate-500">{KIND[k].label}</div><div className="text-lg font-semibold">{formatMoney(q.data.totals[k])}</div></div>)}
+          {(Object.keys(KIND) as Kind[]).filter((k) => k !== 'venda_custo' || Number(q.data.totals[k]) > 0).map((k) => <div key={k} className="card p-3"><div className="text-xs text-slate-500">{KIND[k].label}</div><div className="text-lg font-semibold">{formatMoney(q.data.totals[k])}</div></div>)}
         </div>
       )}
       {q.isLoading ? <Spinner /> : !q.data?.rows.length ? <div className="card p-6 text-center text-sm text-slate-500">Nenhuma baixa a preço de custo no período.</div> : (
