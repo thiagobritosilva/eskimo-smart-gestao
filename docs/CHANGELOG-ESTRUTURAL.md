@@ -611,3 +611,12 @@ com impacto e estratégia de preservação de dados.
   permissão) e grupo "Lembretes da agenda" em Notificações.
 - **Ponto:** raio mínimo da loja passa de 20 m para **5 m** (configurado pelo Proprietário em Ponto); a tolerância pela
   precisão do GPS passa de até 100 m para **até 20 m**, para que o raio pequeno tenha efeito.
+
+## 0043_baixa_custo_unificada — Baixa a preço de custo unificada (2026-12-01)
+- Um único formulário para os três motivos (retirada dos sócios, brinde/degustação/doação, venda a preço de custo),
+  com os mesmos campos: local, produtos, quem, CPF e **pagamento**.
+- **Pagamento** opcional na retirada e no brinde ("sem pagamento", "entrar no caixa aberto" ou "direto numa conta");
+  obrigatório na venda. Com pagamento, a baixa vira venda ao custo (caixa/financeiro/NFC-e) e mantém o motivo; sem
+  pagamento, é só a saída do estoque ao custo (retirada fora do resultado no DRE; brinde como despesa).
+- **Banco:** restrições de `cost_outs` trocadas: `cost_outs_venda_tem_venda` (venda exige venda vinculada) e
+  `cost_outs_tem_movimento` (toda baixa tem movimento de estoque ou venda). Nenhum dado alterado.

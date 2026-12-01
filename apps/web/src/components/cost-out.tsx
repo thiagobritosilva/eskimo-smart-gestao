@@ -23,9 +23,9 @@ interface CostOut {
   items: { product: string; code: string; unit: string; quantity: string; unitCost: string; total: string }[];
 }
 export const KIND: Record<Kind, { label: string; hint: string; icon: typeof User }> = {
-  retirada_socio: { label: 'Retirada dos sócios', hint: 'Consumo próprio/família. Sai ao custo; não é venda nem despesa (fica fora do resultado no DRE).', icon: User },
-  brinde: { label: 'Brinde / degustação / doação', hint: 'Sai ao custo e entra como despesa comercial no DRE.', icon: Gift },
-  venda_custo: { label: 'Venda a preço de custo', hint: 'Alguém paga o custo: recebimento no financeiro e NFC-e emitida.', icon: ShoppingBag },
+  retirada_socio: { label: 'Retirada dos sócios', hint: 'Consumo próprio/família. Sem pagamento: fora do resultado no DRE. Com pagamento: vira venda ao custo.', icon: User },
+  brinde: { label: 'Brinde / degustação / doação', hint: 'Sem pagamento: despesa comercial no DRE. Com pagamento: vira venda ao custo.', icon: Gift },
+  venda_custo: { label: 'Venda a preço de custo', hint: 'Alguém paga o custo: entra no caixa ou numa conta, com NFC-e.', icon: ShoppingBag },
 };
 const PURPOSE: Record<Purpose, string> = { brinde: 'Brinde', degustacao: 'Degustação', doacao: 'Doação' };
 
@@ -42,7 +42,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const [notes, setNotes] = useState('');
   const [methodCode, setMethodCode] = useState('pix');
   const [accountId, setAccountId] = useState('');
-  const [dest, setDest] = useState<'caixa' | 'conta'>('caixa');
+  const [dest, setDest] = useState<'nenhum' | 'caixa' | 'conta'>('nenhum');
   const [terminalId, setTerminalId] = useState('');
   const [pays, setPays] = useState<{ methodCode: string; amount: string }[]>([]);
   const o = opts.data;
@@ -51,7 +51,10 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const lineCents = (l: { productId: string; quantity: string }) => Math.round(Number(toDecimal(l.quantity) || 0) * Math.round(Number(byId.get(l.productId)?.avg_cost ?? 0) * 100));
   const total = lines.reduce((t, l) => t + lineCents(l), 0);
   const terminal = o?.openTerminals.find((t) => t.id === (terminalId || o.openTerminals[0]?.id));
-  const useCaixa = dest === 'caixa' && !!terminal;
+  // venda sempre tem pagamento; retirada/brinde: opcional
+  const destination = kind === 'venda_custo' && dest === 'nenhum' ? 'caixa' : dest;
+  const paying = destination !== 'nenhum';
+  const useCaixa = destination === 'caixa' && !!terminal;
   const paid = pays.reduce((t, p) => t + Math.round(Number(toDecimal(p.amount) || 0) * 100), 0);
   const paidCash = pays.filter((p) => p.methodCode === 'dinheiro').reduce((t, p) => t + Math.round(Number(toDecimal(p.amount) || 0) * 100), 0);
   const change = Math.max(paid - total, 0);
@@ -61,8 +64,8 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
     mutationFn: () => api.post('/cost-outs', {
       idempotencyKey: key, kind, purpose: kind === 'brinde' ? purpose : null, locationId: loc!.id,
       items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity) })),
-      beneficiary: who.trim() || null, customerDocument: kind === 'venda_custo' && doc.trim() ? doc : null, notes: notes.trim() || null,
-      payment: kind !== 'venda_custo' ? null : useCaixa
+      beneficiary: who.trim() || null, customerDocument: paying && doc.trim() ? doc : null, notes: notes.trim() || null,
+      payment: !paying ? null : useCaixa
         ? { destination: 'caixa', terminalId: terminal!.id, payments: pays.filter((p) => Number(toDecimal(p.amount)) > 0).map((p) => ({ methodCode: p.methodCode, amount: toDecimal(p.amount) })) }
         : { destination: 'conta', methodCode, accountId },
     }),
@@ -71,7 +74,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   if (opts.isLoading || !o) return <Spinner />;
   const noCost = lines.some((l) => l.productId && !Number(byId.get(l.productId)?.avg_cost));
   const canSave = loc && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && !noCost && !save.isPending
-    && (kind !== 'venda_custo' ? (who.trim() || notes.trim()) : who.trim().length >= 2 && (useCaixa ? payOk : !!accountId));
+    && (!paying ? (who.trim() || notes.trim()) : who.trim().length >= 2 && (useCaixa ? payOk : destination === 'conta' && !!accountId));
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <form onSubmit={submit} className="space-y-4 text-sm">
@@ -125,16 +128,18 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
         <Field label={kind === 'retirada_socio' ? 'Sócio que retirou' : kind === 'brinde' ? 'Para quem / evento / instituição' : 'Comprador (nome)'}>
           <input className="input" value={who} maxLength={120} onChange={(e) => setWho(e.target.value)} />
         </Field>
-        {kind === 'venda_custo' && <Field label="CPF do comprador (opcional, sai na nota)"><input className="input" inputMode="numeric" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>}
+        {paying && <Field label="CPF de quem paga (opcional, sai na nota)"><input className="input" inputMode="numeric" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>}
       </div>
-      {kind === 'venda_custo' && (
+      {(
         <div className="space-y-3 rounded-lg border border-slate-200 p-3">
+          <div className="text-xs font-semibold uppercase text-slate-500">Pagamento</div>
           <div className="flex flex-wrap gap-2">
-            {([['caixa', 'Entrar no caixa aberto'], ['conta', 'Direto numa conta']] as const).map(([k, l]) => (
-              <button type="button" key={k} onClick={() => setDest(k)} className={clsx('rounded-lg border px-3 py-1.5', dest === k ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-200')}>{l}</button>
+            {([...(kind === 'venda_custo' ? [] : [['nenhum', 'Sem pagamento']]), ['caixa', 'Entrar no caixa aberto'], ['conta', 'Direto numa conta']] as ['nenhum' | 'caixa' | 'conta', string][]).map(([k, l]) => (
+              <button type="button" key={k} onClick={() => setDest(k)} className={clsx('rounded-lg border px-3 py-1.5', destination === k ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-200')}>{l}</button>
             ))}
           </div>
-          {dest === 'caixa' && !o.openTerminals.length && <Alert kind="warning">Nenhum caixa aberto agora. Abra um caixa ou use "Direto numa conta".</Alert>}
+          {!paying && <p className="text-xs text-slate-500">Só sai do estoque ao custo, sem entrada de dinheiro e sem nota.</p>}
+          {destination === 'caixa' && !o.openTerminals.length && <Alert kind="warning">Nenhum caixa aberto agora. Abra um caixa ou use "Direto numa conta".</Alert>}
           {useCaixa && (
             <>
               <Field label="Caixa">
@@ -143,7 +148,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
                 </select>
               </Field>
               <div>
-                <div className="mb-1 text-xs font-semibold uppercase text-slate-500">Pagamento</div>
+                <div className="mb-1 text-xs text-slate-500">Formas de pagamento (pode dividir):</div>
                 <div className="flex flex-wrap gap-2">
                   {[['credito', 'Crédito'], ['debito', 'Débito'], ['pix', 'Pix'], ['dinheiro', 'Dinheiro']].filter(([c]) => o.methods.some((m) => m.code === c)).map(([c, l]) => (
                     <button type="button" key={c} className="btn-secondary" disabled={paid >= total && c !== 'dinheiro'} onClick={() => addPay(c)}><Plus className="h-4 w-4" /> {l}</button>
@@ -167,7 +172,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
               </div>
             </>
           )}
-          {dest === 'conta' && (
+          {destination === 'conta' && (
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Forma de pagamento">
                 <select className="input" value={methodCode} onChange={(e) => setMethodCode(e.target.value)}>{o.methods.map((m) => <option key={m.code} value={m.code}>{m.name}</option>)}</select>
@@ -185,7 +190,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
       {save.isError && <Alert>{errorMessage(save.error)}</Alert>}
       <div className="flex items-center justify-between border-t border-slate-200 pt-3">
         <div className="text-base">Total ao custo: <strong>{formatMoney(total / 100)}</strong></div>
-        <button className="btn-primary" disabled={!canSave}>{save.isPending ? 'Registrando…' : kind === 'venda_custo' ? 'Registrar venda e emitir NFC-e' : 'Registrar baixa'}</button>
+        <button className="btn-primary" disabled={!canSave}>{save.isPending ? 'Registrando…' : paying ? 'Registrar e emitir NFC-e' : 'Registrar baixa'}</button>
       </div>
     </form>
   );
@@ -227,7 +232,7 @@ export function CostOutList() {
                 <strong className={clsx(c.cancelled && 'line-through')}>{KIND[c.kind].label}{c.purpose ? ` · ${PURPOSE[c.purpose]}` : ''}</strong>
                 {c.beneficiary && <span>— {c.beneficiary}</span>}
                 <span className="text-xs text-slate-500">{formatDateTime(c.created_at)} · {c.location_code} · por {c.created_by_name}</span>
-                {c.kind === 'venda_custo' && <span className="text-xs text-slate-500">· venda nº {c.sale_number} · {c.payment}{c.terminal_code ? ` · caixa ${c.terminal_code}` : ''}</span>}
+                {c.sale_number && <span className="text-xs text-slate-500">· pago · venda nº {c.sale_number} · {c.payment}{c.terminal_code ? ` · caixa ${c.terminal_code}` : ''}</span>}
                 {c.fiscal_status && <span className={clsx('rounded-full px-2 py-0.5 text-xs', c.fiscal_status === 'autorizada' ? 'bg-emerald-100 text-emerald-800' : c.fiscal_status === 'cancelada' ? 'bg-slate-200' : 'bg-amber-100 text-amber-900')}>NFC-e {c.fiscal_status}</span>}
                 {c.cancelled && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-700">Cancelada: {c.cancel_reason}</span>}
                 <span className="ml-auto font-semibold">{formatMoney(c.total_cost)}</span>
@@ -242,7 +247,7 @@ export function CostOutList() {
       <Modal open={!!cancel} title="Cancelar baixa a preço de custo" onClose={() => setCancel(null)}>
         {cancel && (
           <div className="space-y-3 text-sm">
-            <p>O estoque volta ao local de origem{cancel.kind === 'venda_custo' ? ', o recebimento é estornado (dinheiro sai da gaveta do caixa) e a NFC-e é cancelada na SEFAZ (motivo com 15+ caracteres)' : ''}. O registro original é mantido.</p>
+            <p>O estoque volta ao local de origem{cancel.sale_number ? ', o recebimento é estornado (dinheiro sai da gaveta do caixa) e a NFC-e é cancelada na SEFAZ (motivo com 15+ caracteres)' : ''}. O registro original é mantido.</p>
             <Field label="Motivo"><input className="input" value={reason} maxLength={255} onChange={(e) => setReason(e.target.value)} /></Field>
             {doCancel.isError && <Alert>{errorMessage(doCancel.error)}</Alert>}
             <div className="flex justify-end gap-2">

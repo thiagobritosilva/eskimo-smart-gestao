@@ -44,7 +44,7 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     if (dup) return { id: dup.id, saleId: null as string | null, duplicate: true };
     if (!input.items.length) throw Errors.badRequest('Inclua ao menos um produto.');
     if (input.kind === 'brinde' && !input.purpose) throw Errors.badRequest('Informe se é brinde, degustação ou doação.');
-    if (input.kind !== 'venda_custo' && !input.beneficiary?.trim() && !input.notes?.trim()) {
+    if (input.kind !== 'venda_custo' && !input.payment && !input.beneficiary?.trim() && !input.notes?.trim()) {
       throw Errors.badRequest(input.kind === 'retirada_socio' ? 'Informe qual sócio retirou.' : 'Informe para quem/para quê (ex.: evento, instituição).');
     }
     const loc = (await db.query<{ id: string; code: string; name: string }>('SELECT id, code, name FROM locations WHERE id = $1', [input.locationId])).rows[0];
@@ -65,7 +65,8 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     const notes = input.notes?.trim() || null;
     const owner = elevate(actor, 'stock.adjust', 'stock.move', 'finance.manage');
 
-    if (input.kind !== 'venda_custo') {
+    // sem pagamento (só retirada/brinde): apenas a saída do estoque ao custo
+    if (input.kind !== 'venda_custo' && !input.payment) {
       const reason = [input.kind === 'brinde' ? PURPOSE_LABEL[input.purpose!] : 'Retirada/consumo dos sócios', who, notes].filter(Boolean).join(' — ');
       const mv = await createMovement(db as never, owner, {
         type: input.kind, reason, referenceDoc: 'Baixa a preço de custo', idempotencyKey: `custo:${input.idempotencyKey}`,
@@ -81,10 +82,12 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
       return { id, saleId: null, duplicate: false };
     }
 
-    // ---------------- venda a preço de custo: venda comum (estoque, recebimento quitado, NFC-e)
+    // ---------------- com pagamento (venda, ou retirada/brinde pagos): venda ao custo (estoque, caixa/conta, NFC-e)
+    const label = input.kind === 'venda_custo' ? 'Venda a preço de custo'
+      : input.kind === 'retirada_socio' ? 'Retirada do sócio paga ao custo' : `${PURPOSE_LABEL[input.purpose!]} pago ao custo`;
     const pay = input.payment;
     if (!pay) throw Errors.badRequest('Informe a forma de pagamento.');
-    if (!who || who.length < 2) throw Errors.badRequest('Informe o nome de quem está comprando.');
+    if (!who || who.length < 2) throw Errors.badRequest('Informe o nome de quem está pagando.');
     const methods = new Set((await db.query<{ code: string }>('SELECT code FROM payment_methods WHERE is_active')).rows.map((r) => r.code));
     const doc = digits(input.customerDocument);
     if (doc && doc.length !== 11 && doc.length !== 14) throw Errors.badRequest('CPF/CNPJ do comprador inválido.');
@@ -136,7 +139,7 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     )).rows[0];
     if (!cat) throw Errors.businessRule('Cadastre uma categoria de receita de vendas no Financeiro.');
     const receive = (amountCents: number, methodCode: string, accountId: string, keySuffix: string) => createTitleInDb(db, owner, {
-      direction: 'receber', description: `Venda a preço de custo nº ${number} — ${who}${terminal ? ` (caixa ${terminal.code})` : ''}`, categoryId: cat.id, counterparty: who,
+      direction: 'receber', description: `${label} nº ${number} — ${who}${terminal ? ` (caixa ${terminal.code})` : ''}`, categoryId: cat.id, counterparty: who,
       document: `Venda custo ${number}`, paymentMethodCode: methodCode, competenceDate: todaySP(), totalAmount: fromCents(amountCents),
       idempotencyKey: `custo:${saleId}${keySuffix}`, sourceType: 'pdv', sourceId: saleId, notes,
       plan: { count: 1, firstDueDate: todaySP() }, settleNow: { accountId },
@@ -170,11 +173,11 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     }
     const mvId = (await db.query<{ m: string }>('SELECT stock_movement_id AS m FROM sales WHERE id = $1', [saleId])).rows[0]!.m;
     const id = (await db.query<{ id: string }>(
-      `INSERT INTO cost_outs (kind, beneficiary, location_id, total_cost, movement_id, sale_id, notes, idempotency_key, created_by)
-       VALUES ('venda_custo', $1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [who, loc.id, fromCents(total), mvId, saleId, notes, input.idempotencyKey, actor.userId],
+      `INSERT INTO cost_outs (kind, purpose, beneficiary, location_id, total_cost, movement_id, sale_id, notes, idempotency_key, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+      [input.kind, input.kind === 'brinde' ? input.purpose : null, who, loc.id, fromCents(total), mvId, saleId, notes, input.idempotencyKey, actor.userId],
     )).rows[0]!.id;
-    await writeAudit(db, actor.audit, { action: 'costout.venda_custo', entity: 'cost_out', entityId: id, metadata: { number, total: fromCents(total), buyer: who, location: loc.code, payment: pay, terminal: terminal?.code ?? null } });
+    await writeAudit(db, actor.audit, { action: `costout.${input.kind}`, entity: 'cost_out', entityId: id, metadata: { label, number, total: fromCents(total), buyer: who, location: loc.code, payment: pay, terminal: terminal?.code ?? null } });
     return { id, saleId, duplicate: false };
   });
   if (result.saleId) await emitForSale(result.saleId).catch(() => null);
