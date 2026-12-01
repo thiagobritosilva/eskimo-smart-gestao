@@ -186,7 +186,7 @@ describe('Baixa a preço de custo', () => {
     expect(c.json().cancelled).toBe(true);
   });
 
-  it('unificado: retirada do sócio e brinde também podem ter pagamento (caixa ou conta) e viram venda ao custo', async () => {
+  it('unificado: retirada do sócio pode ter pagamento (caixa ou conta) e vira venda ao custo; brinde/degustação/doação nunca', async () => {
     const term = (await call(owner.cookie, 'GET', '/cost-outs/options')).json().openTerminals[0]; // caixa aberto no teste anterior
     expect(term).toBeDefined();
     calls.length = 0;
@@ -199,10 +199,14 @@ describe('Baixa a preço de custo', () => {
     expect(pay).toEqual({ amount: '6.50', change_amount: '3.50' });
     const t = (await getPool().query(`SELECT t.description FROM sale_payments p JOIN financial_titles t ON t.id = p.settled_title_id WHERE p.sale_id = $1`, [r.json().sale_id])).rows[0];
     expect(t.description).toMatch(/^Retirada do sócio paga ao custo nº/);
-    // brinde (degustação) pago direto numa conta via Pix
+    // degustação/brinde/doação: sempre sem pagamento
     const b = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'brinde', purpose: 'degustacao', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: 'Parceiro Ficticio', payment: { destination: 'conta', methodCode: 'pix', accountId } });
-    expect(b.statusCode, b.body).toBe(200);
-    expect(b.json()).toMatchObject({ kind: 'brinde', purpose: 'degustacao', total_cost: '3.25', payment: 'Pix 3,25' });
+    expect(b.statusCode).toBe(400);
+    expect(b.json().error.message).toMatch(/sempre sem pagamento/);
+    // retirada paga direto numa conta via Pix
+    const b2 = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: 'Sócio Ficticio', payment: { destination: 'conta', methodCode: 'pix', accountId } });
+    expect(b2.statusCode, b2.body).toBe(200);
+    expect(b2.json()).toMatchObject({ kind: 'retirada_socio', total_cost: '3.25', payment: 'Pix 3,25' });
     expect(await stockAt(central)).toBe(before - 3);
     // com pagamento, nome de quem paga é obrigatório
     expect((await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], notes: 'sem nome', payment: { destination: 'conta', methodCode: 'pix', accountId } })).statusCode).toBe(400);

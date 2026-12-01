@@ -44,6 +44,7 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     if (dup) return { id: dup.id, saleId: null as string | null, duplicate: true };
     if (!input.items.length) throw Errors.badRequest('Inclua ao menos um produto.');
     if (input.kind === 'brinde' && !input.purpose) throw Errors.badRequest('Informe se é brinde, degustação ou doação.');
+    if (input.kind === 'brinde' && input.payment) throw Errors.badRequest('Degustação, brinde e doação são sempre sem pagamento. Pagamento só na retirada dos sócios.');
     if (input.kind !== 'venda_custo' && !input.payment && !input.beneficiary?.trim() && !input.notes?.trim()) {
       throw Errors.badRequest(input.kind === 'retirada_socio' ? 'Informe qual sócio retirou.' : 'Informe para quem/para quê (ex.: evento, instituição).');
     }

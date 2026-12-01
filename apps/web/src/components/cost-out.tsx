@@ -30,22 +30,26 @@ export const KIND: Record<Kind, { label: string; hint: string; icon: typeof User
   venda_custo: { label: 'Venda a preço de custo (opção antiga)', hint: '', icon: ShoppingBag }, // só para exibir registros antigos
 };
 const PURPOSE: Record<Purpose, string> = { brinde: 'Brinde', degustacao: 'Degustação para clientes', doacao: 'Doação' };
-/** Opções da tela: degustação para clientes tem botão próprio (internamente: brinde com finalidade "degustação"). */
-type Tile = 'retirada_socio' | 'degustacao' | 'brinde';
-const TILES: Record<Tile, { label: string; hint: string; icon: typeof User; kind: Kind; purpose?: Purpose }> = {
-  retirada_socio: { ...KIND.retirada_socio, kind: 'retirada_socio' },
-  degustacao: { label: 'Degustação para clientes', hint: 'Produto aberto para clientes provarem na loja. Sai ao custo como despesa comercial no DRE.', icon: IceCream, kind: 'brinde', purpose: 'degustacao' },
-  brinde: { label: 'Brinde / doação', hint: 'Sem pagamento: despesa comercial no DRE. Com pagamento: vira venda ao custo.', icon: Gift, kind: 'brinde' },
+/**
+ * Um só formulário: o motivo é escolhido dentro da janela.
+ * Retirada dos sócios: com formas de pagamento (ou sem pagamento). Degustação, brinde e doação: sempre sem pagamento.
+ */
+type Motive = 'retirada_socio' | 'degustacao' | 'brinde' | 'doacao';
+const MOTIVES: Record<Motive, { label: string; hint: string; icon: typeof User; kind: Kind; purpose?: Purpose }> = {
+  retirada_socio: { label: 'Retirada dos sócios', hint: 'Consumo próprio/família. Pode ter pagamento (caixa ou conta, com NFC-e); sem pagamento fica fora do resultado no DRE.', icon: User, kind: 'retirada_socio' },
+  degustacao: { label: 'Degustação para clientes', hint: 'Produto aberto para clientes provarem na loja. Sem pagamento; despesa comercial no DRE.', icon: IceCream, kind: 'brinde', purpose: 'degustacao' },
+  brinde: { label: 'Brinde', hint: 'Sem pagamento; despesa comercial no DRE.', icon: Gift, kind: 'brinde', purpose: 'brinde' },
+  doacao: { label: 'Doação', hint: 'Sem pagamento; despesa no DRE.', icon: Gift, kind: 'brinde', purpose: 'doacao' },
 };
 
 export function CostOutForm({ onDone }: { onDone: () => void }) {
   const qc = useQueryClient();
   const opts = useQuery({ queryKey: ['cost-outs', 'options'], queryFn: () => api.get<Options>('/cost-outs/options') });
   const [key] = useState(() => crypto.randomUUID());
-  const [tile, setTile] = useState<Tile>('retirada_socio');
-  const [brindePurpose, setPurpose] = useState<Purpose>('brinde');
-  const kind = TILES[tile].kind;
-  const purpose: Purpose = TILES[tile].purpose ?? brindePurpose;
+  const [motive, setMotive] = useState<Motive>('retirada_socio');
+  const kind = MOTIVES[motive].kind;
+  const purpose = MOTIVES[motive].purpose ?? null;
+  const tile = motive;
   const [locationId, setLocationId] = useState('');
   const [lines, setLines] = useState([{ productId: '', quantity: '' }]);
   const [who, setWho] = useState('');
@@ -63,7 +67,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const total = lines.reduce((t, l) => t + lineCents(l), 0);
   const terminal = o?.openTerminals.find((t) => t.id === (terminalId || o.openTerminals[0]?.id));
   // venda sempre tem pagamento; retirada/brinde: opcional
-  const destination = dest;
+  const destination = kind === 'retirada_socio' ? dest : 'nenhum'; // degustação/brinde/doação: sem pagamento
   const paying = destination !== 'nenhum';
   const useCaixa = destination === 'caixa' && !!terminal;
   const paid = pays.reduce((t, p) => t + Math.round(Number(toDecimal(p.amount) || 0) * 100), 0);
@@ -73,7 +77,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const addPay = (code: string) => setPays([...pays, { methodCode: code, amount: (Math.max(total - paid, 0) / 100).toFixed(2).replace('.', ',') }]);
   const save = useMutation({
     mutationFn: () => api.post('/cost-outs', {
-      idempotencyKey: key, kind, purpose: kind === 'brinde' ? purpose : null, locationId: loc!.id,
+      idempotencyKey: key, kind, purpose, locationId: loc!.id,
       items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity) })),
       beneficiary: who.trim() || (tile === 'degustacao' && !paying ? 'Clientes da loja' : null), customerDocument: paying && doc.trim() ? doc : null, notes: notes.trim() || null,
       payment: !paying ? null : useCaixa
@@ -89,22 +93,12 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <form onSubmit={submit} className="space-y-4 text-sm">
-      <div className="grid gap-2 sm:grid-cols-3">
-        {(Object.keys(TILES) as Tile[]).map((k) => {
-          const K = TILES[k]; const Icon = K.icon;
-          return (
-            <button type="button" key={k} onClick={() => setTile(k)} className={clsx('rounded-lg border p-3 text-left', tile === k ? 'border-brand-600 bg-brand-50' : 'border-slate-200 hover:bg-slate-50')}>
-              <div className="flex items-center gap-2 font-medium"><Icon className="h-4 w-4" /> {K.label}</div>
-              <div className="mt-1 text-xs text-slate-500">{K.hint}</div>
-            </button>
-          );
-        })}
-      </div>
-      {tile === 'brinde' && (
-        <div className="flex gap-2">{(['brinde', 'doacao'] as Purpose[]).map((p) => (
-          <button type="button" key={p} onClick={() => setPurpose(p)} className={clsx('rounded-lg border px-3 py-1.5', purpose === p ? 'border-brand-600 bg-brand-50 font-medium' : 'border-slate-200')}>{PURPOSE[p]}</button>
-        ))}</div>
-      )}
+      <Field label="Motivo da retirada">
+        <select className="input" value={motive} onChange={(e) => setMotive(e.target.value as Motive)}>
+          {(Object.keys(MOTIVES) as Motive[]).map((m) => <option key={m} value={m}>{MOTIVES[m].label}</option>)}
+        </select>
+      </Field>
+      <p className="-mt-2 text-xs text-slate-500">{MOTIVES[motive].hint}</p>
       <Field label="Sai do estoque de">
         <select className="input" value={loc?.id ?? ''} onChange={(e) => setLocationId(e.target.value)}>
           {o.locations.map((l) => <option key={l.id} value={l.id}>{l.code} — {l.name}</option>)}
@@ -133,12 +127,12 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
       </div>
       {noCost && <Alert kind="warning">Produto sem custo no estoque: lance a entrada com custo (compra ou estoque inicial) antes. O sistema não inventa o valor.</Alert>}
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={kind === 'retirada_socio' ? 'Sócio que retirou' : tile === 'degustacao' ? 'Ocasião (opcional — ex.: lançamento do sabor)' : kind === 'brinde' ? 'Para quem / evento / instituição' : 'Comprador (nome)'}>
+        <Field label={kind === 'retirada_socio' ? 'Sócio que retirou' : tile === 'degustacao' ? 'Ocasião (opcional — ex.: lançamento do sabor)' : tile === 'doacao' ? 'Instituição / para quem' : 'Para quem / evento'}>
           <input className="input" value={who} maxLength={120} onChange={(e) => setWho(e.target.value)} />
         </Field>
         {paying && <Field label="CPF de quem paga (opcional, sai na nota)"><input className="input" inputMode="numeric" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>}
       </div>
-      {(
+      {kind === 'retirada_socio' && (
         <div className="space-y-3 rounded-lg border border-slate-200 p-3">
           <div className="text-xs font-semibold uppercase text-slate-500">Pagamento</div>
           <div className="flex flex-wrap gap-2">
