@@ -17,7 +17,7 @@ import { Errors } from '../../lib/errors.js';
 
 export const MOVEMENT_TYPES = [
   'entrada_inicial', 'entrada_compra', 'saida_venda', 'transferencia', 'perda', 'avaria', 'vencido',
-  'devolucao_cliente', 'devolucao_fornecedor', 'ajuste_inventario', 'estorno',
+  'devolucao_cliente', 'devolucao_fornecedor', 'ajuste_inventario', 'estorno', 'retirada_socio', 'brinde',
 ] as const;
 export type MovementType = (typeof MOVEMENT_TYPES)[number];
 
@@ -45,6 +45,9 @@ export const TYPE_RULES: Record<MovementType, TypeRule> = {
   vencido: { label: 'Produto vencido', direction: 'out', permission: 'stock.loss', reasonRequired: true, manual: true },
   transferencia: { label: 'Transferência', direction: 'transfer', permission: 'stock.move', manual: true },
   ajuste_inventario: { label: 'Ajuste de inventário', direction: 'either', permission: 'stock.adjust', reasonRequired: true, manual: true },
+  // baixa a preço de custo (somente Proprietários, pela tela própria — não pela movimentação manual)
+  retirada_socio: { label: 'Retirada/consumo dos sócios (ao custo)', direction: 'out', permission: 'stock.adjust', reasonRequired: true, manual: false },
+  brinde: { label: 'Brinde, degustação ou doação (ao custo)', direction: 'out', permission: 'stock.adjust', reasonRequired: true, manual: false },
   estorno: { label: 'Estorno', direction: 'either', permission: 'stock.adjust', reasonRequired: true, manual: false },
 };
 

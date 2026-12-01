@@ -141,7 +141,7 @@ export async function emitForSale(saleId: string, opts: { userId?: string | null
   const env = config.environment;
   const db = getPool();
   const sale = (await db.query<{ document_model: string; status: string; document_number: string }>('SELECT document_model, status, document_number FROM sales WHERE id = $1', [saleId])).rows[0];
-  if (!sale || sale.document_model !== 'CAIXA') return null;
+  if (!sale || !['CAIXA', 'CUSTO'].includes(sale.document_model)) return null; // caixa e venda a preço de custo
   let doc = (await db.query<{ id: string; ref: string; status: string; environment: FiscalEnv }>('SELECT id, ref, status, environment FROM fiscal_documents WHERE sale_id = $1', [saleId])).rows[0];
   if (!doc) {
     const ref = `eskimo-${env === 'homologacao' ? 'h' : 'p'}-${saleId.replace(/-/g, '').slice(0, 20)}`;

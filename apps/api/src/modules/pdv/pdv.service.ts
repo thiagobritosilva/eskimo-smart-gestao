@@ -265,7 +265,7 @@ export async function allocateSale(db: Db, actor: Actor, saleId: string): Promis
     terminalRule ??
     rules.find((r) => r.scope === 'padrao') ??
     ifoodFallback;
-  const docLabel = sale.document_model === 'NFE' ? `Venda a cliente nº ${sale.document_number}` : sale.document_model === 'CAIXA' ? `Venda do caixa nº ${sale.document_number}` : sale.document_model === 'IFOOD' ? `Pedido iFood ${sale.document_number}` : `Venda NFC-e ${sale.document_number}`;
+  const docLabel = sale.document_model === 'CUSTO' ? `Venda a preço de custo nº ${sale.document_number}` : sale.document_model === 'NFE' ? `Venda a cliente nº ${sale.document_number}` : sale.document_model === 'CAIXA' ? `Venda do caixa nº ${sale.document_number}` : sale.document_model === 'IFOOD' ? `Pedido iFood ${sale.document_number}` : `Venda NFC-e ${sale.document_number}`;
 
   // Agrega quantidades por produto (a mesma venda pode ter o produto em várias linhas)
   const needByProduct = new Map<string, { qty: number; name: string; locations: string[] }>();
@@ -312,8 +312,8 @@ export async function allocateSale(db: Db, actor: Actor, saleId: string): Promis
     {
       type: 'saida_venda',
       occurredAt: new Date(sale.sold_at).toISOString(),
-      reason: sale.document_model === 'CAIXA' ? 'Venda no caixa da loja' : 'Venda importada do PDV',
-      referenceDoc: sale.document_model === 'CAIXA' ? `Caixa ${sale.document_series} nº ${sale.document_number}` : `NFC-e ${sale.document_number}/${sale.document_series}`,
+      reason: sale.document_model === 'CAIXA' ? 'Venda no caixa da loja' : sale.document_model === 'NFE' ? 'Venda a cliente (NF-e)' : sale.document_model === 'CUSTO' ? 'Venda a preço de custo' : 'Venda importada do PDV',
+      referenceDoc: sale.document_model === 'CAIXA' ? `Caixa ${sale.document_series} nº ${sale.document_number}` : sale.document_model === 'NFE' || sale.document_model === 'CUSTO' ? docLabel : `NFC-e ${sale.document_number}/${sale.document_series}`,
       sourceType: 'pdv',
       sourceId: saleId,
       idempotencyKey: `pdv:venda:${saleId}`,

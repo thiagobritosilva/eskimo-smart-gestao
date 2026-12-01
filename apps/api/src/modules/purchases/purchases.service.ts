@@ -629,7 +629,7 @@ export async function purchaseSuggestions() {
           pending AS (SELECT l.product_id, sum(l.quantity - l.received_qty) AS q FROM purchase_order_lines l
                       JOIN purchase_orders o ON o.id = l.order_id WHERE o.status IN ('rascunho', 'enviado', 'recebido_parcial') GROUP BY 1),
           out30 AS (SELECT x.product_id, sum(x.quantity) AS q FROM stock_movement_lines x JOIN stock_movements m ON m.id = x.movement_id
-                    WHERE m.movement_type IN ('saida_venda', 'perda', 'avaria', 'vencido') AND m.occurred_at >= now() - interval '30 days' GROUP BY 1),
+                    WHERE m.movement_type IN ('saida_venda', 'perda', 'avaria', 'vencido', 'retirada_socio', 'brinde') AND m.occurred_at >= now() - interval '30 days' GROUP BY 1),
           last AS (SELECT DISTINCT ON (rl.product_id) rl.product_id, r.supplier_id, s.name AS supplier_name, rl.unit_price, r.received_at
                    FROM purchase_receipt_lines rl JOIN purchase_receipts r ON r.id = rl.receipt_id JOIN suppliers s ON s.id = r.supplier_id
                    WHERE r.reversed_at IS NULL ORDER BY rl.product_id, r.received_at DESC)

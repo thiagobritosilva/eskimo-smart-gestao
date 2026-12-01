@@ -88,6 +88,8 @@ export const MOVEMENT_LABELS: Record<string, string> = {
   devolucao_fornecedor: 'Devolução ao fornecedor',
   ajuste_inventario: 'Ajuste de inventário',
   estorno: 'Estorno',
+  retirada_socio: 'Retirada dos sócios (ao custo)',
+  brinde: 'Brinde/degustação/doação (ao custo)',
 };
 
 Object.assign(ACTION_LABELS, {

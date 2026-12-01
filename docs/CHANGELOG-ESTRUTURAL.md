@@ -566,3 +566,21 @@ com impacto e estratégia de preservação de dados.
 - **Cancelamento:** devolve o estoque, estorna recebimentos e cancela o título, cancela a NF-e na SEFAZ por último
   (motivo ≥ 15 caracteres; se a SEFAZ recusar, nada é desfeito). Fora do prazo legal: nota de devolução (não automatizada).
 - **Tela:** Operação › Vendas a clientes (vendas, nova venda, clientes com dados fiscais).
+
+## 0040_baixa_a_custo — Baixa de produtos a preço de custo (somente Proprietários) (2026-12-01)
+- **Tipos de movimentação novos** (`stock_movements.movement_type`): `retirada_socio` e `brinde`. Não aparecem na
+  movimentação manual — só pela tela própria (Estoque › Baixa a preço de custo), restrita ao perfil Proprietário.
+- **Tabela `cost_outs`** (imutável): tipo (retirada dos sócios, brinde/degustação/doação, venda a preço de custo),
+  finalidade, sócio/beneficiário/comprador, local de origem, total ao custo, movimento de estoque e venda vinculados.
+  Idempotente pela chave do envio. Correção = cancelamento com motivo (estorno), nada é apagado.
+- **Valor:** custo médio do produto gravado no movimento. Produto sem custo é recusado (o sistema não inventa valor).
+- **Retirada dos sócios:** sai do estoque do local escolhido; no DRE fica **fora do resultado**, como
+  "Retiradas dos sócios em mercadoria (ao custo)" — não é venda nem despesa da empresa.
+- **Brinde/degustação/doação:** sai ao custo e entra no DRE em despesas operacionais
+  ("Brindes, degustação e doações").
+- **Venda a preço de custo:** venda comum (canal interno "Vendas a preço de custo", `pdv_connectors` modo `custo`,
+  `document_model = 'CUSTO'`, numeração própria) com preço = custo médio; recebimento quitado na conta escolhida,
+  baixa de estoque do local escolhido e **NFC-e** (CPF opcional). Cancelamento estorna estoque e recebimento e
+  cancela a NFC-e na SEFAZ por último.
+- **Outros ajustes:** consumo médio (sugestão de compras) passa a considerar retiradas e brindes; conciliação rotula o
+  canal e não o mistura com "Outro sistema".

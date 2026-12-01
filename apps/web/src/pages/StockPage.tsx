@@ -1,15 +1,16 @@
 import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileCode2, FileText, Plus, RotateCcw } from 'lucide-react';
+import { FileCode2, FileText, Plus, RotateCcw, Tag } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useAuth, useIsOwner } from '../lib/auth';
 import { formatDate, formatDateTime, formatMoneyOrDash, formatQty, MOVEMENT_LABELS } from '../lib/format';
 import type { Category, MovementDetail, MovementListItem, ProductStock } from '../lib/types';
 import { invalidateStock, MovementForm, useLocations } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { PdvInventoryImport } from '../components/pdv-inventory-import';
+import { CostOutForm, CostOutList } from '../components/cost-out';
 
 const IN_TYPES = new Set(['entrada_inicial', 'entrada_compra', 'devolucao_cliente']);
 const OUT_TYPES = new Set(['saida_venda', 'perda', 'avaria', 'vencido', 'devolucao_fornecedor']);
@@ -228,7 +229,9 @@ function ExpiringTable() {
 
 export function StockPage() {
   const { can } = useAuth();
-  const [tab, setTab] = useState<'produtos' | 'movimentacoes' | 'validades'>('produtos');
+  const isOwner = useIsOwner();
+  const [tab, setTab] = useState<'produtos' | 'movimentacoes' | 'validades' | 'custo'>('produtos');
+  const [costOut, setCostOut] = useState(false);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
   useLocations();
@@ -242,18 +245,23 @@ export function StockPage() {
           <>
             {can('purchases.manage') && <Link to="/compras?importar=nfe" className="btn-secondary"><FileCode2 className="h-4 w-4" /> Chegou mercadoria: NF-e (XML)</Link>}
             {can('products.manage') && can('stock.adjust') && <button className="btn-secondary" onClick={() => setImporting(true)}><FileText className="h-4 w-4" /> Importar inventário (PDF/planilha)</button>}
+            {isOwner && <button className="btn-secondary" onClick={() => setCostOut(true)}><Tag className="h-4 w-4" /> Baixa a preço de custo</button>}
             {canMove && <button className="btn-primary" onClick={() => setCreating(true)}><Plus className="h-4 w-4" /> Nova movimentação</button>}
           </>
         }
       />
       <div className="mb-4 flex gap-1 overflow-x-auto border-b border-slate-200">
-        {([['produtos', 'Por produto'], ['movimentacoes', 'Movimentações'], ['validades', 'Validades']] as const).map(([k, label]) => (
+        {([['produtos', 'Por produto'], ['movimentacoes', 'Movimentações'], ['validades', 'Validades'], ...(isOwner ? [['custo', 'Baixas a custo']] as const : [])] as const).map(([k, label]) => (
           <button key={k} onClick={() => setTab(k)} className={clsx('-mb-px whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium', tab === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700')}>{label}</button>
         ))}
       </div>
       {tab === 'produtos' && <ProductStockTable />}
       {tab === 'movimentacoes' && <MovementsTable />}
       {tab === 'validades' && <ExpiringTable />}
+      {tab === 'custo' && isOwner && <CostOutList />}
+      <Modal open={costOut} size="xl" title="Baixa a preço de custo" dismissible={false} onClose={() => setCostOut(false)}>
+        {costOut && <CostOutForm onDone={() => { setCostOut(false); setTab('custo'); }} />}
+      </Modal>
       <Modal open={importing} size="xl" title="Importar inventário (PDF ou planilha)" onClose={() => setImporting(false)}>
         {importing && <PdvInventoryImport onDone={() => setImporting(false)} />}
       </Modal>

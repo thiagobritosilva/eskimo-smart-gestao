@@ -327,7 +327,7 @@ export async function dre(db: Queryable, from: string, to: string) {
     [from, to],
   )).rows[0]!;
   // 4) Estoque: CMV, perdas e ajustes de inventário pelo custo histórico gravado no movimento
-  const stock = (await db.query<{ cmv: string; dev: string; loss: string; inv: string; no_cost: number; sales_lines: number }>(
+  const stock = (await db.query<{ cmv: string; dev: string; loss: string; inv: string; gift: string; owner: string; no_cost: number; sales_lines: number }>(
     `WITH lines AS (
        SELECT CASE WHEN m.movement_type = 'estorno' THEN o.movement_type ELSE m.movement_type END AS mtype,
               CASE WHEN m.movement_type = 'estorno' THEN -1 ELSE 1 END AS sgn,
@@ -341,9 +341,11 @@ export async function dre(db: Queryable, from: string, to: string) {
      SELECT round(coalesce(sum(sgn * quantity * unit_cost) FILTER (WHERE mtype = 'saida_venda'), 0), 2)::text AS cmv,
             round(coalesce(sum(sgn * quantity * unit_cost) FILTER (WHERE mtype = 'devolucao_cliente'), 0), 2)::text AS dev,
             round(coalesce(sum(sgn * quantity * unit_cost) FILTER (WHERE mtype IN ('perda', 'avaria', 'vencido')), 0), 2)::text AS loss,
+            round(coalesce(sum(sgn * quantity * unit_cost) FILTER (WHERE mtype = 'brinde'), 0), 2)::text AS gift,
+            round(coalesce(sum(sgn * quantity * unit_cost) FILTER (WHERE mtype = 'retirada_socio'), 0), 2)::text AS owner,
             round(coalesce(sum(quantity * unit_cost * CASE WHEN from_location_id IS NOT NULL THEN 1 ELSE -1 END)
                      FILTER (WHERE mtype = 'ajuste_inventario'), 0), 2)::text AS inv,
-            count(*) FILTER (WHERE unit_cost IS NULL AND mtype IN ('saida_venda', 'perda', 'avaria', 'vencido', 'ajuste_inventario'))::int AS no_cost,
+            count(*) FILTER (WHERE unit_cost IS NULL AND mtype IN ('saida_venda', 'perda', 'avaria', 'vencido', 'ajuste_inventario', 'brinde', 'retirada_socio'))::int AS no_cost,
             count(*) FILTER (WHERE mtype = 'saida_venda')::int AS sales_lines
      FROM lines`,
     [from, to],
@@ -375,8 +377,10 @@ export async function dre(db: Queryable, from: string, to: string) {
   const taxasMeios = toCents(settle.rf);
   const perdas = signed(stock.loss);
   const ajustesInv = signed(stock.inv);
+  const brindes = signed(stock.gift);
+  const retiradasMerc = signed(stock.owner);
   const opGroups = ['despesa_pessoal', 'despesa_ocupacao', 'despesa_comercial', 'despesa_administrativa', 'despesa_manutencao'];
-  const despesasOp = opGroups.reduce((s, k) => s + g(k), 0) + taxasMeios + perdas + ajustesInv;
+  const despesasOp = opGroups.reduce((s, k) => s + g(k), 0) + taxasMeios + perdas + ajustesInv + brindes;
   const resultadoOp = lucroBruto - despesasOp;
   const outras = g('outras_receitas');
   const recFin = g('receita_financeira') + toCents(settle.ri) + toCents(settle.pd);
@@ -396,6 +400,7 @@ export async function dre(db: Queryable, from: string, to: string) {
   }
   if (taxasMeios) push('taxas_meios', 'Taxas de cartão/meios descontadas nos recebimentos', taxasMeios, 'line', -1);
   if (perdas) push('perdas_estoque', 'Perdas, avarias e vencidos (estoque, ao custo)', perdas, 'line', -1);
+  if (brindes) push('brindes_estoque', 'Brindes, degustação e doações (estoque, ao custo)', brindes, 'line', -1);
   if (ajustesInv) push('ajustes_inventario', 'Diferenças de inventário (estoque, ao custo)', ajustesInv, 'line', -1);
   push('resultado_operacional', '= Resultado operacional', resultadoOp, 'total');
   push('outras_receitas', '(+) Outras receitas', outras, 'group', 1); details('outras_receitas', 1);
@@ -408,6 +413,8 @@ export async function dre(db: Queryable, from: string, to: string) {
   const outside = ['compras_mercadorias', 'investimentos', 'distribuicao_lucros']
     .filter((k) => g(k))
     .map((k) => ({ key: k, label: GROUP_LABEL[k]!, value: fromCents(g(k)) }));
+  // retirada de mercadoria pelos sócios: não é despesa da empresa (equivale a distribuição/retirada), fica fora do resultado
+  if (retiradasMerc) outside.push({ key: 'retiradas_socios_mercadoria', label: 'Retiradas dos sócios em mercadoria (ao custo)', value: fromCents(retiradasMerc) });
 
   // ---------- Ressalvas (transparência: nunca apresentar como definitivo sem dados completos) ----------
   const caveats: string[] = [
