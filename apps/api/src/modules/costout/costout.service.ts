@@ -31,7 +31,7 @@ export interface CostOutInput {
   notes?: string | null;
 }
 export const KIND_LABEL: Record<CostOutKind, string> = { retirada_socio: 'Retirada/consumo dos sócios', brinde: 'Brinde/degustação/doação', venda_custo: 'Venda a preço de custo' };
-const PURPOSE_LABEL = { brinde: 'Brinde', degustacao: 'Degustação', doacao: 'Doação' } as const;
+const PURPOSE_LABEL = { brinde: 'Brinde', degustacao: 'Degustação para clientes', doacao: 'Doação' } as const;
 const NFCE: Record<string, string> = { dinheiro: '01', credito: '03', debito: '04', pix: '17', transferencia: '18', boleto: '15' };
 const elevate = (a: Actor, ...p: string[]): Actor => ({ ...a, permissions: [...new Set([...a.permissions, ...p])] });
 const digits = (v: string | null | undefined) => (v ?? '').replace(/\D/g, '');

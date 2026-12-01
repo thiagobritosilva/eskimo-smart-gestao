@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Gift, Plus, ShoppingBag, Trash2, User, XCircle } from 'lucide-react';
+import { Gift, IceCream, Plus, ShoppingBag, Trash2, User, XCircle } from 'lucide-react';
 import clsx from 'clsx';
 import { ProductPicker } from './stock';
 import type { Product } from '../lib/types';
@@ -29,14 +29,24 @@ export const KIND: Record<Kind, { label: string; hint: string; icon: typeof User
   brinde: { label: 'Brinde / degustação / doação', hint: 'Sem pagamento: despesa comercial no DRE. Com pagamento: vira venda ao custo.', icon: Gift },
   venda_custo: { label: 'Venda a preço de custo', hint: 'Alguém paga o custo: entra no caixa ou numa conta, com NFC-e.', icon: ShoppingBag },
 };
-const PURPOSE: Record<Purpose, string> = { brinde: 'Brinde', degustacao: 'Degustação', doacao: 'Doação' };
+const PURPOSE: Record<Purpose, string> = { brinde: 'Brinde', degustacao: 'Degustação para clientes', doacao: 'Doação' };
+/** Opções da tela: degustação para clientes tem botão próprio (internamente: brinde com finalidade "degustação"). */
+type Tile = 'retirada_socio' | 'degustacao' | 'brinde' | 'venda_custo';
+const TILES: Record<Tile, { label: string; hint: string; icon: typeof User; kind: Kind; purpose?: Purpose }> = {
+  retirada_socio: { ...KIND.retirada_socio, kind: 'retirada_socio' },
+  degustacao: { label: 'Degustação para clientes', hint: 'Produto aberto para clientes provarem na loja. Sai ao custo como despesa comercial no DRE.', icon: IceCream, kind: 'brinde', purpose: 'degustacao' },
+  brinde: { label: 'Brinde / doação', hint: 'Sem pagamento: despesa comercial no DRE. Com pagamento: vira venda ao custo.', icon: Gift, kind: 'brinde' },
+  venda_custo: { ...KIND.venda_custo, kind: 'venda_custo' },
+};
 
 export function CostOutForm({ onDone }: { onDone: () => void }) {
   const qc = useQueryClient();
   const opts = useQuery({ queryKey: ['cost-outs', 'options'], queryFn: () => api.get<Options>('/cost-outs/options') });
   const [key] = useState(() => crypto.randomUUID());
-  const [kind, setKind] = useState<Kind>('retirada_socio');
-  const [purpose, setPurpose] = useState<Purpose>('brinde');
+  const [tile, setTile] = useState<Tile>('retirada_socio');
+  const [brindePurpose, setPurpose] = useState<Purpose>('brinde');
+  const kind = TILES[tile].kind;
+  const purpose: Purpose = TILES[tile].purpose ?? brindePurpose;
   const [locationId, setLocationId] = useState('');
   const [lines, setLines] = useState([{ productId: '', quantity: '' }]);
   const [who, setWho] = useState('');
@@ -66,7 +76,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
     mutationFn: () => api.post('/cost-outs', {
       idempotencyKey: key, kind, purpose: kind === 'brinde' ? purpose : null, locationId: loc!.id,
       items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity) })),
-      beneficiary: who.trim() || null, customerDocument: paying && doc.trim() ? doc : null, notes: notes.trim() || null,
+      beneficiary: who.trim() || (tile === 'degustacao' && !paying ? 'Clientes da loja' : null), customerDocument: paying && doc.trim() ? doc : null, notes: notes.trim() || null,
       payment: !paying ? null : useCaixa
         ? { destination: 'caixa', terminalId: terminal!.id, payments: pays.filter((p) => Number(toDecimal(p.amount)) > 0).map((p) => ({ methodCode: p.methodCode, amount: toDecimal(p.amount) })) }
         : { destination: 'conta', methodCode, accountId },
@@ -76,23 +86,23 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   if (opts.isLoading || !o) return <Spinner />;
   const noCost = lines.some((l) => l.productId && !Number(byId.get(l.productId)?.avg_cost));
   const canSave = loc && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && !noCost && !save.isPending
-    && (!paying ? (who.trim() || notes.trim()) : who.trim().length >= 2 && (useCaixa ? payOk : destination === 'conta' && !!accountId));
+    && (!paying ? (tile === 'degustacao' || who.trim() || notes.trim()) : who.trim().length >= 2 && (useCaixa ? payOk : destination === 'conta' && !!accountId));
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <form onSubmit={submit} className="space-y-4 text-sm">
-      <div className="grid gap-2 sm:grid-cols-3">
-        {(Object.keys(KIND) as Kind[]).map((k) => {
-          const K = KIND[k]; const Icon = K.icon;
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {(Object.keys(TILES) as Tile[]).map((k) => {
+          const K = TILES[k]; const Icon = K.icon;
           return (
-            <button type="button" key={k} onClick={() => setKind(k)} className={clsx('rounded-lg border p-3 text-left', kind === k ? 'border-brand-600 bg-brand-50' : 'border-slate-200 hover:bg-slate-50')}>
+            <button type="button" key={k} onClick={() => setTile(k)} className={clsx('rounded-lg border p-3 text-left', tile === k ? 'border-brand-600 bg-brand-50' : 'border-slate-200 hover:bg-slate-50')}>
               <div className="flex items-center gap-2 font-medium"><Icon className="h-4 w-4" /> {K.label}</div>
               <div className="mt-1 text-xs text-slate-500">{K.hint}</div>
             </button>
           );
         })}
       </div>
-      {kind === 'brinde' && (
-        <div className="flex gap-2">{(Object.keys(PURPOSE) as Purpose[]).map((p) => (
+      {tile === 'brinde' && (
+        <div className="flex gap-2">{(['brinde', 'doacao'] as Purpose[]).map((p) => (
           <button type="button" key={p} onClick={() => setPurpose(p)} className={clsx('rounded-lg border px-3 py-1.5', purpose === p ? 'border-brand-600 bg-brand-50 font-medium' : 'border-slate-200')}>{PURPOSE[p]}</button>
         ))}</div>
       )}
@@ -124,7 +134,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
       </div>
       {noCost && <Alert kind="warning">Produto sem custo no estoque: lance a entrada com custo (compra ou estoque inicial) antes. O sistema não inventa o valor.</Alert>}
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label={kind === 'retirada_socio' ? 'Sócio que retirou' : kind === 'brinde' ? 'Para quem / evento / instituição' : 'Comprador (nome)'}>
+        <Field label={kind === 'retirada_socio' ? 'Sócio que retirou' : tile === 'degustacao' ? 'Ocasião (opcional — ex.: lançamento do sabor)' : kind === 'brinde' ? 'Para quem / evento / instituição' : 'Comprador (nome)'}>
           <input className="input" value={who} maxLength={120} onChange={(e) => setWho(e.target.value)} />
         </Field>
         {paying && <Field label="CPF de quem paga (opcional, sai na nota)"><input className="input" inputMode="numeric" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>}
@@ -228,7 +238,7 @@ export function CostOutList() {
           {q.data.rows.map((c) => (
             <div key={c.id} className={clsx('px-4 py-3 text-sm', c.cancelled && 'opacity-60')}>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <strong className={clsx(c.cancelled && 'line-through')}>{KIND[c.kind].label}{c.purpose ? ` · ${PURPOSE[c.purpose]}` : ''}</strong>
+                <strong className={clsx(c.cancelled && 'line-through')}>{c.purpose === 'degustacao' ? 'Degustação para clientes' : `${KIND[c.kind].label}${c.purpose ? ` · ${PURPOSE[c.purpose]}` : ''}`}</strong>
                 {c.beneficiary && <span>— {c.beneficiary}</span>}
                 <span className="text-xs text-slate-500">{formatDateTime(c.created_at)} · {c.location_code} · por {c.created_by_name}</span>
                 {c.sale_number && <span className="text-xs text-slate-500">· pago · venda nº {c.sale_number} · {c.payment}{c.terminal_code ? ` · caixa ${c.terminal_code}` : ''}</span>}

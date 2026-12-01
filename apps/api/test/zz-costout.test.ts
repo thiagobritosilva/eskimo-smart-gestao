@@ -214,6 +214,21 @@ describe('Baixa a preço de custo', () => {
     expect(c.json()).toMatchObject({ cancelled: true, fiscal: { status: 'cancelada' } });
   });
 
+  it('degustação para clientes: só Proprietário; sai ao custo como despesa (brinde/degustação)', async () => {
+    const func = await asRole(app, 'FUNCIONARIO');
+    const body = () => ({ idempotencyKey: randomUUID(), kind: 'brinde', purpose: 'degustacao', locationId: freezer, items: [{ productId: prod, quantity: '2' }], beneficiary: 'Clientes da loja' });
+    expect((await call(func.cookie, 'POST', '/cost-outs', body())).statusCode).toBe(403);
+    expect((await call(gerente.cookie, 'POST', '/cost-outs', body())).statusCode).toBe(403);
+    const before = await stockAt(freezer);
+    const r = await call(owner.cookie, 'POST', '/cost-outs', body());
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ kind: 'brinde', purpose: 'degustacao', beneficiary: 'Clientes da loja', total_cost: '6.50', sale_id: null });
+    expect(await stockAt(freezer)).toBe(before - 2);
+    const mv = (await getPool().query(`SELECT movement_type, reason FROM stock_movements WHERE id = $1`, [r.json().movement_id])).rows[0];
+    expect(mv).toMatchObject({ movement_type: 'brinde' });
+    expect(mv.reason).toMatch(/^Degustação/);
+  });
+
   it('saldo insuficiente no local: nada é gravado', async () => {
     const n = Number((await getPool().query('SELECT count(*) FROM cost_outs')).rows[0].count);
     const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'venda_custo', locationId: freezer, items: [{ productId: prod, quantity: '999' }], beneficiary: 'Comprador Ficticio', payment: { methodCode: 'dinheiro', accountId } });
