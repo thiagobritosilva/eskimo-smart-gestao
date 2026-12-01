@@ -209,6 +209,17 @@ export async function setUserActive(
   });
 }
 
+/** Desbloqueia o acesso travado por tentativas erradas, sem trocar a senha. */
+export async function unlockUser(actor: AuthUser, id: string, ctx: AuditContext) {
+  return withTransaction(async (db) => {
+    const target = await getUser(id, db);
+    assertCanManageTarget(actor, target);
+    await db.query('UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = $1', [id]);
+    await writeAudit(db, ctx, { action: 'user.unlocked', entity: 'user', entityId: id, metadata: { wasLocked: target.isLocked } });
+    return getUser(id, db);
+  });
+}
+
 export async function resetUserPassword(
   actor: AuthUser,
   id: string,

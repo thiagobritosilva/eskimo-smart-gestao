@@ -63,6 +63,11 @@ export async function usersRoutes(app: FastifyInstance) {
     return svc.setUserActive(req.auth!, id, false, auditCtx(req));
   });
 
+  app.post('/users/:id/unlock', { preHandler: requirePermission('users.manage') }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    return svc.unlockUser(req.auth!, id, auditCtx(req));
+  });
+
   app.post('/users/:id/reset-password', { preHandler: requirePermission('users.manage') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
     const { password } = parse(z.object({ password: temporaryPasswordSchema }), req.body);

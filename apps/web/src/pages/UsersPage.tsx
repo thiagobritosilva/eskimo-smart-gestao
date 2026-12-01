@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { KeyRound, LogOut, Pencil, Plus, Power, ShieldPlus, Trash2 } from 'lucide-react';
+import { KeyRound, LockOpen, LogOut, Pencil, Plus, Power, ShieldPlus, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -177,7 +177,7 @@ export function UsersPage() {
   const pendingSignups = useQuery({ queryKey: ['signup', 'requests', 'pendente'], queryFn: () => api.get<unknown[]>('/signup-requests?status=pendente'), enabled: isOwner });
 
   const action = useMutation({
-    mutationFn: ({ id, op }: { id: string; op: 'activate' | 'deactivate' | 'revoke-sessions' }) => api.post(`/users/${id}/${op}`),
+    mutationFn: ({ id, op }: { id: string; op: 'activate' | 'deactivate' | 'revoke-sessions' | 'unlock' }) => api.post(`/users/${id}/${op}`),
     onSuccess: () => { setActionError(''); void qc.invalidateQueries({ queryKey: ['users'] }); },
     onError: (e) => setActionError(errorMessage(e)),
   });
@@ -222,7 +222,7 @@ export function UsersPage() {
                   <td className="td"><span className={clsx('badge', u.roleCode === 'PROPRIETARIO' ? 'bg-brand-100 text-brand-800' : 'bg-slate-100 text-slate-700')}>{u.roleName}</span></td>
                   <td className="td space-x-1">
                     {u.deletedAt ? <span className="badge bg-red-100 text-red-700">Excluído em {formatDateTime(u.deletedAt)}</span> : u.isActive ? <span className="badge bg-emerald-100 text-emerald-800">Ativo</span> : <span className="badge bg-slate-200 text-slate-600">Inativo</span>}
-                    {u.isLocked && <span className="badge bg-red-100 text-red-700">Bloqueado</span>}
+                    {u.isLocked && <span className="badge bg-red-100 text-red-700" title="Bloqueado por 15 minutos após 5 tentativas com senha errada">Bloqueado (tentativas)</span>}
                     {u.mustChangePassword && u.isActive && <span className="badge bg-amber-100 text-amber-800">Troca de senha pendente</span>}
                   </td>
                   <td className="td whitespace-nowrap text-slate-600">{formatDateTime(u.lastLoginAt)}<div className="text-xs text-slate-400">{u.activeSessions} sessão(ões) ativa(s)</div></td>
@@ -231,6 +231,7 @@ export function UsersPage() {
                       {u.deletedAt ? <div className="text-right text-xs text-slate-400">só histórico</div> : <div className="flex justify-end gap-1">
                         <button className="btn-ghost p-2" title="Editar" onClick={() => setDialog({ kind: 'edit', user: u })}><Pencil className="h-4 w-4" /></button>
                         {isOwner && u.roleCode !== 'PROPRIETARIO' && <button className="btn-ghost p-2" title="Permissões individuais" onClick={() => setDialog({ kind: 'perms', user: u })}><ShieldPlus className="h-4 w-4" /></button>}
+                        {u.isLocked && <button className="btn-secondary px-2 py-1 text-xs text-emerald-700" title="Desbloquear sem trocar a senha" onClick={() => action.mutate({ id: u.id, op: 'unlock' })}><LockOpen className="h-4 w-4" /> Desbloquear</button>}
                         {u.id !== me?.id && <button className="btn-ghost p-2" title="Redefinir senha" onClick={() => setDialog({ kind: 'reset', user: u })}><KeyRound className="h-4 w-4" /></button>}
                         {u.activeSessions > 0 && u.id !== me?.id && <button className="btn-ghost p-2" title="Encerrar sessões" onClick={() => action.mutate({ id: u.id, op: 'revoke-sessions' })}><LogOut className="h-4 w-4" /></button>}
                         {u.id !== me?.id && (
