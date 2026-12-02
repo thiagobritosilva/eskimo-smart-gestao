@@ -6,7 +6,7 @@ export function printHtml(html: string) {
   const clean = html.replace(/<script[\s\S]*?<\/script>/gi, '');
   const frame = document.createElement('iframe');
   frame.setAttribute('aria-hidden', 'true');
-  frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:80mm;height:200mm;border:0;opacity:0;pointer-events:none';
+  frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:210mm;height:297mm;border:0;opacity:0;pointer-events:none';
   document.body.appendChild(frame);
   const doc = frame.contentDocument!;
   doc.open(); doc.write(clean); doc.close();

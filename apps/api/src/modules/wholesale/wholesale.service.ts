@@ -233,7 +233,9 @@ export async function getWholesaleSale(id: string) {
   // dados da empresa (emitente) para o espelho impresso
   const company = (await db.query<{ value: Record<string, string | null> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
   const items = (await db.query(
-    `SELECT line_no, product_id, external_code, description, unit, quantity::text, unit_price::text, gross_amount::text, discount_amount::text, net_amount::text FROM sale_items WHERE sale_id = $1 ORDER BY line_no`, [id],
+    `SELECT i.line_no, i.product_id, i.external_code, i.description, i.unit, i.quantity::text, i.unit_price::text, i.gross_amount::text, i.discount_amount::text, i.net_amount::text,
+            p.ncm, p.cest, p.cfop, p.tax_code, p.tax_origin, coalesce(i.ean, p.barcode) AS ean
+     FROM sale_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.sale_id = $1 ORDER BY i.line_no`, [id],
   )).rows;
   const installments = (await db.query(
     `SELECT i.due_date::text, i.amount::text, i.settled::text, pm.name AS method_name, t.status AS title_status
@@ -244,6 +246,7 @@ export async function getWholesaleSale(id: string) {
     ...s, items, installments, fiscal: await documentForSale(id),
     company: { name: company.legalName || company.tradeName || null, tradeName: company.tradeName ?? null, document: company.document ?? null,
       stateRegistration: company.stateRegistration ?? null, address: company.address ?? null, city: company.city ?? null, phone: company.phone ?? null },
+    fiscalConfig: await (async () => { const { getFiscalConfig } = await import('../fiscal/fiscal.service.js'); const c = await getFiscalConfig(); return { series: c.series, regime: c.regime }; })(),
   };
 }
 
