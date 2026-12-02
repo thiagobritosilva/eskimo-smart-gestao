@@ -117,9 +117,16 @@ export interface WholesaleInput {
   notes?: string | null;
 }
 
+type Tx = Parameters<Parameters<typeof withTransaction>[0]>[0];
+
 export async function createWholesaleSale(actor: Actor, input: WholesaleInput) {
   need(actor);
-  const result = await withTransaction(async (db) => {
+  const result = await withTransaction((db) => createWholesaleSaleInDb(db, actor, input));
+  if (!result.duplicate) await emitNfeForSale(result.saleId, { userId: actor.userId }).catch(() => null);
+  return getWholesaleSale(result.saleId);
+}
+
+async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInput, replacesSaleId: string | null = null): Promise<{ saleId: string; duplicate: boolean }> {
     const conn = (await db.query<{ id: string; is_enabled: boolean }>(`SELECT id, is_enabled FROM pdv_connectors WHERE provider = 'eskimo' AND mode = 'atacado'`)).rows[0];
     if (!conn) throw Errors.businessRule('Canal de vendas a clientes não encontrado.');
     if (!conn.is_enabled) await db.query('UPDATE pdv_connectors SET is_enabled = true WHERE id = $1', [conn.id]);
@@ -196,14 +203,11 @@ export async function createWholesaleSale(actor: Actor, input: WholesaleInput) {
       `INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount, change_amount, settled_title_id) VALUES ($1, $2, $3, $4, 0, $5)`,
       [saleId, NFCE[input.payment.methodCode] ?? '99', input.payment.methodCode, fromCents(net), t.id],
     );
-    await db.query('UPDATE sales SET consolidated_at = now() WHERE id = $1', [saleId]); // o recebível já foi criado aqui
+    await db.query('UPDATE sales SET consolidated_at = now(), replaces_sale_id = $2 WHERE id = $1', [saleId, replacesSaleId]); // o recebível já foi criado aqui
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, { action: 'wholesale.sale', entity: 'sale', entityId: saleId,
       metadata: { number, client: client.name, total: fromCents(net), discount: fromCents(discount), payment: input.payment, delivered: input.delivered, stock } });
     return { saleId, duplicate: false };
-  });
-  if (!result.duplicate) await emitNfeForSale(result.saleId, { userId: actor.userId }).catch(() => null);
-  return getWholesaleSale(result.saleId);
 }
 
 export async function getWholesaleSale(id: string) {
@@ -213,7 +217,14 @@ export async function getWholesaleSale(id: string) {
             s.stock_pending_reason, s.operator_name, s.cancel_reason, s.delivered, s.client_id, c.name AS client_name, c.legal_name, c.document AS client_document,
             c.ie AS client_ie, c.ie_indicator AS client_ie_indicator, c.street AS client_street, c.street_number AS client_number, c.complement AS client_complement,
             c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,
-            l.code AS location_code, l.name AS location_name,
+            l.code AS location_code, l.name AS location_name, s.stock_location_id, s.replaces_sale_id,
+            (SELECT o.document_number FROM sales o WHERE o.id = s.replaces_sale_id) AS replaces_number,
+            (SELECT n.document_number FROM sales n WHERE n.replaces_sale_id = s.id) AS replaced_by_number,
+            (SELECT n.id FROM sales n WHERE n.replaces_sale_id = s.id) AS replaced_by_id,
+            (SELECT p.method_code FROM sale_payments p WHERE p.sale_id = s.id LIMIT 1) AS method_code,
+            (SELECT tx.account_id FROM sale_payments p JOIN financial_installments i ON i.title_id = p.settled_title_id
+               JOIN installment_settlements st ON st.installment_id = i.id JOIN financial_transactions tx ON tx.id = st.transaction_id
+             WHERE p.sale_id = s.id ORDER BY tx.occurred_at LIMIT 1) AS account_id,
             (SELECT t.notes FROM sale_payments p JOIN financial_titles t ON t.id = p.settled_title_id WHERE p.sale_id = s.id LIMIT 1) AS notes
      FROM sales s LEFT JOIN ext_clients c ON c.id = s.client_id LEFT JOIN locations l ON l.id = s.stock_location_id
      WHERE s.id = $1 AND s.document_model = 'NFE'`, [id],
@@ -222,7 +233,7 @@ export async function getWholesaleSale(id: string) {
   // dados da empresa (emitente) para o espelho impresso
   const company = (await db.query<{ value: Record<string, string | null> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
   const items = (await db.query(
-    `SELECT line_no, external_code, description, unit, quantity::text, unit_price::text, gross_amount::text, discount_amount::text, net_amount::text FROM sale_items WHERE sale_id = $1 ORDER BY line_no`, [id],
+    `SELECT line_no, product_id, external_code, description, unit, quantity::text, unit_price::text, gross_amount::text, discount_amount::text, net_amount::text FROM sale_items WHERE sale_id = $1 ORDER BY line_no`, [id],
   )).rows;
   const installments = (await db.query(
     `SELECT i.due_date::text, i.amount::text, i.settled::text, pm.name AS method_name, t.status AS title_status
@@ -266,7 +277,11 @@ export async function listWholesaleSales(from: string | null, to: string | null,
 /** Cancelamento (somente Proprietário, com motivo): devolve o estoque, estorna/cancela o recebível e cancela a NF-e. */
 export async function cancelWholesaleSale(actor: Actor, saleId: string, reason: string) {
   requireOwnerActor(actor, 'Somente o Proprietário pode cancelar vendas.');
-  await withTransaction(async (db) => {
+  await withTransaction((db) => cancelWholesaleSaleInDb(db, actor, saleId, reason));
+  return getWholesaleSale(saleId);
+}
+
+async function cancelWholesaleSaleInDb(db: Tx, actor: Actor, saleId: string, reason: string, cancelFiscal = true) {
     const s = (await db.query<{ status: string; stock_status: string; stock_movement_id: string | null; document_number: string; net_amount: string }>(
       `SELECT status, stock_status, stock_movement_id, document_number, net_amount::text FROM sales WHERE id = $1 AND document_model = 'NFE' FOR UPDATE`, [saleId],
     )).rows[0];
@@ -290,10 +305,32 @@ export async function cancelWholesaleSale(actor: Actor, saleId: string, reason: 
     }
     await db.query(`UPDATE sales SET status = 'cancelada', cancelled_at = now(), cancel_reason = $2, cancelled_by = $3 WHERE id = $1`, [saleId, reason, actor.userId]);
     // NF-e autorizada: cancela na SEFAZ por último (se a SEFAZ recusar, nada é desfeito)
-    const fiscal = await cancelNfeInDb(db, saleId, reason, actor.userId);
+    const fiscal = cancelFiscal ? await cancelNfeInDb(db, saleId, reason, actor.userId) : 'depois';
     await writeAudit(db, actor.audit, { action: 'wholesale.sale_cancelled', entity: 'sale', entityId: saleId, metadata: { number: s.document_number, total: s.net_amount, reason, fiscal } });
+}
+
+/**
+ * Alterar venda (somente Proprietário): numa única operação cancela a venda original (motivo "alterada") e lança a venda
+ * corrigida, ligada à original. Se qualquer etapa falhar (estoque, SEFAZ recusar o cancelamento da NF-e...), nada muda.
+ */
+export async function replaceWholesaleSale(actor: Actor, saleId: string, input: WholesaleInput, reason: string) {
+  requireOwnerActor(actor, 'Somente o Proprietário pode alterar vendas.');
+  need(actor);
+  const result = await withTransaction(async (db) => {
+    const old = (await db.query<{ document_number: string; status: string }>(`SELECT document_number, status FROM sales WHERE id = $1 AND document_model = 'NFE' FOR UPDATE`, [saleId])).rows[0];
+    if (!old) throw Errors.notFound('Venda não encontrada.');
+    if (old.status === 'cancelada') throw Errors.conflict('Venda cancelada não pode ser alterada.');
+    const why = `Venda alterada: ${reason}`;
+    await cancelWholesaleSaleInDb(db, actor, saleId, why, false);
+    const r = await createWholesaleSaleInDb(db, actor, input, saleId);
+    if (r.duplicate) throw Errors.conflict('Esta alteração já foi registrada.');
+    // NF-e da venda original: cancelada na SEFAZ por último (irreversível); se a SEFAZ recusar, nada é gravado
+    await cancelNfeInDb(db, saleId, why, actor.userId);
+    await writeAudit(db, actor.audit, { action: 'wholesale.sale_replaced', entity: 'sale', entityId: r.saleId, metadata: { replaces: saleId, oldNumber: old.document_number, reason } });
+    return r;
   });
-  return getWholesaleSale(saleId);
+  await emitNfeForSale(result.saleId, { userId: actor.userId }).catch(() => null);
+  return getWholesaleSale(result.saleId);
 }
 
 /** Tudo o que a tela de venda precisa, sob a mesma permissão (produtos, locais com saldo, contas e formas de pagamento). */

@@ -670,3 +670,10 @@ com impacto e estratégia de preservação de dados.
   (CPF/CNPJ inválido ou repetido no arquivo → importa sem documento; nome repetido → acrescenta o código) e opção de
   desmarcar registros (genéricos como "consumidor" já vêm desmarcados). Brasília → município/UF/IBGE preenchidos.
 - **`ext_clients.legacy_code`** (único): código no sistema anterior — reenviar o mesmo arquivo não duplica (também confere CNPJ/CPF).
+
+## 0049_alterar_venda_cliente — Alterar venda a cliente (2026-12-02)
+- **Alterar venda** (somente Proprietário): o formulário abre com os dados da venda; ao salvar, numa única transação a venda
+  original é cancelada (motivo "Venda alterada: …"; estoque devolvido, recebimento estornado, título cancelado) e a venda
+  corrigida é lançada, ligada à original (`sales.replaces_sale_id`). A NF-e da original é cancelada na SEFAZ **por último**
+  (irreversível): se a SEFAZ recusar (ex.: fora do prazo), nada é gravado. A NF-e da nova venda é emitida em seguida.
+- Telas mostram "Esta venda substitui a nº X" e "Venda alterada: substituída pela nº Y". Nada é apagado.

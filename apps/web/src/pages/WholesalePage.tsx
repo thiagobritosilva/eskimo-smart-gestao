@@ -34,7 +34,9 @@ interface SaleDetail {
   client_ie: string | null; client_ie_indicator: string | null; client_street: string | null; client_number: string | null; client_complement: string | null;
   client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   company: MirrorSale['company'];
-  items: { line_no: number; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
+  client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null;
+  replaces_sale_id: string | null; replaces_number: string | null; replaced_by_id: string | null; replaced_by_number: string | null;
+  items: { line_no: number; product_id: string | null; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
   installments: { due_date: string; amount: string; settled: string; method_name: string | null; title_status: string }[];
   fiscal: Fiscal | null;
 }
@@ -56,6 +58,7 @@ export function WholesalePage() {
   const tab = (params.get('aba') as Tab) || 'vendas';
   const [newSale, setNewSale] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
+  const [editSale, setEditSale] = useState<SaleDetail | null>(null);
   return (
     <>
       <PageHeader title="Vendas a clientes" subtitle="Venda para clientes de freezer e carrinho, feita pelo escritório (fora do caixa): baixa o estoque, gera a conta a receber e emite a NF-e."
@@ -70,7 +73,10 @@ export function WholesalePage() {
         {newSale && <SaleForm onDone={(id) => { setNewSale(false); setDetail(id); }} />}
       </Modal>
       <Modal open={!!detail} size="lg" title="Venda a cliente" onClose={() => setDetail(null)}>
-        {detail && <SaleView id={detail} />}
+        {detail && <SaleView id={detail} onOpen={setDetail} onEdit={(sd) => { setDetail(null); setEditSale(sd); }} />}
+      </Modal>
+      <Modal open={!!editSale} size="xl" title={`Alterar venda nº ${editSale?.number ?? ''}`} dismissible={false} onClose={() => setEditSale(null)}>
+        {editSale && <SaleForm edit={editSale} onDone={(id) => { setEditSale(null); setDetail(id); }} />}
       </Modal>
     </>
   );
@@ -116,7 +122,7 @@ function Sales({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 // ------------------------------------------------------------------ detalhe
-function SaleView({ id }: { id: string }) {
+function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) => void; onOpen: (id: string) => void }) {
   const qc = useQueryClient();
   const isOwner = useIsOwner();
   const q = useQuery({ queryKey: ['wholesale', 'sale', id], queryFn: () => api.get<SaleDetail>(`/wholesale/sales/${id}`) });
@@ -142,6 +148,8 @@ function SaleView({ id }: { id: string }) {
           <FiscalBadge status={f?.status ?? null} />
         </div>
       </div>
+      {s.replaces_sale_id && <div className="text-xs text-slate-500">Esta venda substitui a venda nº <button className="underline" onClick={() => onOpen(s.replaces_sale_id!)}>{s.replaces_number}</button> (alterada).</div>}
+      {s.replaced_by_id && <Alert kind="info">Venda alterada: substituída pela venda nº <button className="font-semibold underline" onClick={() => onOpen(s.replaced_by_id!)}>{s.replaced_by_number}</button>.</Alert>}
       {s.stock_status === 'pendente' && <Alert kind="warning">Estoque não baixado: {s.stock_pending_reason}</Alert>}
       <table className="w-full text-left">
         <thead className="text-xs uppercase text-slate-500"><tr><th className="py-1">Produto</th><th className="text-right">Qtd</th><th className="text-right">Preço</th><th className="text-right">Total</th></tr></thead>
@@ -182,7 +190,12 @@ function SaleView({ id }: { id: string }) {
         </div>
       )}
       {isOwner && s.status !== 'cancelada' && (
-        !cancel ? <button className="btn-ghost text-red-700" onClick={() => setCancel(true)}><XCircle className="h-4 w-4" /> Cancelar venda</button> : (
+        !cancel ? (
+          <div className="flex flex-wrap gap-2">
+            <button className="btn-secondary" onClick={() => onEdit(s)}><Pencil className="h-4 w-4" /> Alterar venda</button>
+            <button className="btn-ghost text-red-700" onClick={() => setCancel(true)}><XCircle className="h-4 w-4" /> Cancelar venda</button>
+          </div>
+        ) : (
           <div className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3">
             <p className="text-xs text-red-800">O cancelamento devolve o estoque, estorna o recebimento e cancela a NF-e na SEFAZ (prazo legal: em regra até 24 horas da autorização). Depois disso, use nota de devolução.</p>
             <Field label="Motivo (mínimo 15 caracteres, vai para a SEFAZ)"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={255} /></Field>
@@ -200,22 +213,26 @@ function SaleView({ id }: { id: string }) {
 
 // ------------------------------------------------------------------ nova venda
 interface Line { productId: string; quantity: string; unitPrice: string }
-function SaleForm({ onDone }: { onDone: (id: string) => void }) {
+function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleDetail }) {
+  // alteração: começa com os dados da venda original
+  const fromDec = (v: string) => (Number(v) ? String(Number(v)).replace('.', ',') : '');
+  const editPrazo = !!edit && (edit.installments.length > 1 || (edit.installments[0] && edit.installments[0].due_date > edit.sold_at.slice(0, 10)));
   const qc = useQueryClient();
   const opts = useQuery({ queryKey: ['wholesale', 'options'], queryFn: () => api.get<Options>('/wholesale/options') });
   const clients = useQuery({ queryKey: ['wholesale', 'clients'], queryFn: () => api.get<Client[]>('/wholesale/clients') });
   const [key] = useState(() => crypto.randomUUID());
-  const [clientId, setClientId] = useState('');
+  const [clientId, setClientId] = useState(edit?.client_id ?? '');
   const [newClient, setNewClient] = useState(false);
-  const [lines, setLines] = useState<Line[]>([{ productId: '', quantity: '', unitPrice: '' }]);
-  const [discount, setDiscount] = useState('');
-  const [locationId, setLocationId] = useState('');
-  const [delivered, setDelivered] = useState(true);
-  const [mode, setMode] = useState<'avista' | 'prazo'>('avista');
-  const [methodCode, setMethodCode] = useState('pix');
-  const [accountId, setAccountId] = useState('');
-  const [parts, setParts] = useState<{ dueDate: string; amount: string }[]>([{ dueDate: addDays(30), amount: '' }]);
-  const [notes, setNotes] = useState('');
+  const [lines, setLines] = useState<Line[]>(edit ? edit.items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id!, quantity: fromDec(i.quantity), unitPrice: fromDec(i.unit_price) })) : [{ productId: '', quantity: '', unitPrice: '' }]);
+  const [discount, setDiscount] = useState(edit ? fromDec(edit.discount_amount) : '');
+  const [locationId, setLocationId] = useState(edit?.stock_location_id ?? '');
+  const [delivered, setDelivered] = useState(edit?.delivered ?? true);
+  const [mode, setMode] = useState<'avista' | 'prazo'>(editPrazo ? 'prazo' : 'avista');
+  const [methodCode, setMethodCode] = useState(edit?.method_code ?? 'pix');
+  const [accountId, setAccountId] = useState(edit?.account_id ?? '');
+  const [parts, setParts] = useState<{ dueDate: string; amount: string }[]>(editPrazo ? edit!.installments.map((i) => ({ dueDate: i.due_date, amount: fromDec(i.amount) })) : [{ dueDate: addDays(30), amount: '' }]);
+  const [notes, setNotes] = useState(edit?.notes ?? '');
+  const [reason, setReason] = useState('');
   const o = opts.data;
   const prodById = useMemo(() => new Map((o?.products ?? []).map((p) => [p.id, p])), [o]);
   const loc = o?.locations.find((l) => l.id === (locationId || o?.locations[0]?.id));
@@ -226,20 +243,23 @@ function SaleForm({ onDone }: { onDone: (id: string) => void }) {
   const partsSum = parts.reduce((t, p) => t + cents(p.amount), 0);
   const split = (n: number) => {
     const each = Math.floor(net / n);
-    setParts(Array.from({ length: n }, (_, i) => ({ dueDate: addDays(30 * (i + 1)), amount: brl(i === n - 1 ? net - each * (n - 1) : each).replace('.', ',') })));
+    setParts(Array.from({ length: n }, (_, i) => ({ dueDate: parts[i]?.dueDate || addDays(30 * (i + 1)), amount: brl(i === n - 1 ? net - each * (n - 1) : each).replace('.', ',') })));
   };
   const save = useMutation({
-    mutationFn: () => api.post<SaleDetail>('/wholesale/sales', {
-      idempotencyKey: key, clientId, delivered, notes: notes.trim() || null,
-      stockLocationId: loc?.id ?? null, discount: discount.trim() ? toDecimal(discount) : null,
-      items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity), unitPrice: l.unitPrice.trim() ? toDecimal(l.unitPrice) : null })),
-      payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })) },
-    }),
+    mutationFn: () => {
+      const sale = {
+        idempotencyKey: key, clientId, delivered, notes: notes.trim() || null,
+        stockLocationId: loc?.id ?? null, discount: discount.trim() ? toDecimal(discount) : null,
+        items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity), unitPrice: l.unitPrice.trim() ? toDecimal(l.unitPrice) : null })),
+        payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })) },
+      };
+      return edit ? api.post<SaleDetail>(`/wholesale/sales/${edit.id}/replace`, { reason: reason.trim(), sale }) : api.post<SaleDetail>('/wholesale/sales', sale);
+    },
     onSuccess: (s) => { void qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(s.id); },
   });
   if (opts.isLoading || clients.isLoading || !o) return <Spinner />;
   const prazoOk = mode === 'avista' || (partsSum === net && parts.every((p) => p.dueDate > todayYMD()));
-  const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && !save.isPending;
+  const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <form onSubmit={submit} className="space-y-5 text-sm">
@@ -261,7 +281,9 @@ function SaleForm({ onDone }: { onDone: (id: string) => void }) {
         <div className="space-y-2">
           {lines.map((l, i) => {
             const p = prodById.get(l.productId);
-            const avail = p && loc ? Number(loc.stock[p.id] ?? 0) : null;
+            // na alteração, o que a venda original tirou deste local volta ao estoque antes da nova baixa
+            const back = edit && p && loc && edit.stock_location_id === loc.id && edit.status !== 'cancelada' ? edit.items.filter((i) => i.product_id === p.id).reduce((t, i) => t + Number(i.quantity), 0) : 0;
+            const avail = p && loc ? Number(loc.stock[p.id] ?? 0) + back : null;
             const set = (patch: Partial<Line>) => setLines(lines.map((x, j) => (j === i ? { ...x, ...patch } : x)));
             return (
               <div key={i} className="flex flex-wrap items-end gap-2 rounded-lg border border-slate-200 p-2">
@@ -341,10 +363,16 @@ function SaleForm({ onDone }: { onDone: (id: string) => void }) {
       </section>
 
       <Field label="Observação (interna)"><input className="input" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} /></Field>
+      {edit && (
+        <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
+          <p className="text-xs text-amber-900">Ao salvar, a venda nº {edit.number} é <b>cancelada</b> (estoque devolvido, recebimento estornado{edit.fiscal?.status === 'autorizada' ? ', NF-e cancelada na SEFAZ — em regra até 24h da autorização' : ''}) e é lançada uma <b>nova venda</b> com estes dados, ligada à original. Se algo falhar, nada muda.</p>
+          <Field label="Motivo da alteração *"><input className="input" required minLength={5} maxLength={240} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: cliente pediu mais 2 caixas" /></Field>
+        </div>
+      )}
       {save.isError && <Alert>{errorMessage(save.error)}</Alert>}
       <div className="flex items-center justify-between border-t border-slate-200 pt-3">
         <div className="text-base">Total: <strong>{formatMoney(net / 100)}</strong></div>
-        <button className="btn-primary" disabled={!canSave}>{save.isPending ? 'Registrando e emitindo NF-e…' : 'Registrar venda e emitir NF-e'}</button>
+        <button className="btn-primary" disabled={!canSave}>{save.isPending ? (edit ? 'Alterando…' : 'Registrando e emitindo NF-e…') : edit ? 'Salvar alteração' : 'Registrar venda e emitir NF-e'}</button>
       </div>
       <Modal open={newClient} size="lg" title="Novo cliente" dismissible={false} onClose={() => setNewClient(false)}>
         {newClient && <ClientForm onDone={(c) => { setNewClient(false); if (c) setClientId(c.id); }} />}

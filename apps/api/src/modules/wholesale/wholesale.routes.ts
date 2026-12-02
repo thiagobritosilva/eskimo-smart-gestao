@@ -22,6 +22,20 @@ const client = z.object({
   isActive: z.boolean().optional(),
 });
 
+const saleSchema = z.object({
+      idempotencyKey: z.string().min(8).max(100),
+      clientId: uuidSchema,
+      items: z.array(z.object({ productId: uuidSchema, quantity: qty, unitPrice: money.nullable().optional() })).min(1).max(200),
+      discount: money.nullable().optional(),
+      stockLocationId: uuidSchema.nullable().optional(),
+      delivered: z.boolean(),
+      payment: z.discriminatedUnion('mode', [
+        z.object({ mode: z.literal('avista'), methodCode: z.string().min(1).max(30), accountId: uuidSchema }),
+        z.object({ mode: z.literal('prazo'), methodCode: z.string().min(1).max(30), installments: z.array(z.object({ dueDate: z.string().date(), amount: money })).min(1).max(24) }),
+      ]),
+      notes: z.string().max(500).nullable().optional(),
+    });
+
 export async function wholesaleRoutes(app: FastifyInstance) {
   const can = requirePermission('wholesale.manage');
   app.get('/wholesale/options', { preHandler: can }, async () => svc.wholesaleOptions());
@@ -42,25 +56,18 @@ export async function wholesaleRoutes(app: FastifyInstance) {
   });
   app.get('/wholesale/sales/:id', { preHandler: can }, async (req) => svc.getWholesaleSale(parse(z.object({ id: uuidSchema }), req.params).id));
   app.post('/wholesale/sales', { preHandler: can }, async (req) => {
-    const b = parse(z.object({
-      idempotencyKey: z.string().min(8).max(100),
-      clientId: uuidSchema,
-      items: z.array(z.object({ productId: uuidSchema, quantity: qty, unitPrice: money.nullable().optional() })).min(1).max(200),
-      discount: money.nullable().optional(),
-      stockLocationId: uuidSchema.nullable().optional(),
-      delivered: z.boolean(),
-      payment: z.discriminatedUnion('mode', [
-        z.object({ mode: z.literal('avista'), methodCode: z.string().min(1).max(30), accountId: uuidSchema }),
-        z.object({ mode: z.literal('prazo'), methodCode: z.string().min(1).max(30), installments: z.array(z.object({ dueDate: z.string().date(), amount: money })).min(1).max(24) }),
-      ]),
-      notes: z.string().max(500).nullable().optional(),
-    }), req.body);
+    const b = parse(saleSchema, req.body);
     return svc.createWholesaleSale(actorOf(req), b);
   });
   // emitir a NF-e de uma venda que ficou sem nota (ex.: venda feita antes de ligar a emissão) — Proprietário
   app.post('/wholesale/sales/:id/emit-nfe', { preHandler: [can, requireOwner('Somente o Proprietário emite a NF-e manualmente.')] }, async (req) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);
     return svc.emitNfeNow(actorOf(req), id);
+  });
+  app.post('/wholesale/sales/:id/replace', { preHandler: can }, async (req) => {
+    const { id } = parse(z.object({ id: uuidSchema }), req.params);
+    const { reason, sale } = parse(z.object({ reason: z.string().trim().min(5, 'Informe o motivo da alteração (mínimo 5 caracteres; com NF-e autorizada, 15).').max(240), sale: saleSchema }), req.body);
+    return svc.replaceWholesaleSale(actorOf(req), id, sale, reason);
   });
   app.post('/wholesale/sales/:id/cancel', { preHandler: can }, async (req) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);

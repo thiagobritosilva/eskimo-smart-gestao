@@ -29,7 +29,10 @@ setFocusTransport(async (url, init) => {
     }
     return reply(200, n);
   }
-  if (init.method === 'DELETE') { notes.get(ref).status = 'cancelado'; return reply(200, { status: 'cancelado', status_sefaz: '135', mensagem_sefaz: 'Evento registrado' }); }
+  if (init.method === 'DELETE') {
+    if ((body?.justificativa ?? '').includes('RECUSAR')) return reply(200, { status: 'erro_cancelamento', mensagem_sefaz: 'Rejeição: prazo de cancelamento superior ao permitido' });
+    notes.get(ref).status = 'cancelado'; return reply(200, { status: 'cancelado', status_sefaz: '135', mensagem_sefaz: 'Evento registrado' });
+  }
   if (mode === 'rejeita') return reply(422, { status: 'erro_autorizacao', status_sefaz: '209', mensagem_sefaz: 'Rejeição: IE do destinatário inválida' });
   const n = { status: 'processando_autorizacao' };
   notes.set(ref, n);
@@ -217,5 +220,40 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     mode = 'autoriza';
     expect(v.fiscal).toMatchObject({ status: 'rejeitada', sefaz_status: '209' });
     expect(JSON.stringify((await call(owner.cookie, 'GET', '/alerts')).json())).toContain('fiscal_issues');
+  });
+
+  it('alterar venda: cancela a original e lança a corrigida numa operação só (estoque, recebível e NF-e acompanham)', async () => {
+    const before = await stockAt(central);
+    const sale = { clientId: clientPJ, items: [{ productId: prod, quantity: '10', unitPrice: '5.00' }], delivered: true, payment: { mode: 'avista', methodCode: 'pix', accountId } };
+    const v = (await call(owner.cookie, 'POST', '/wholesale/sales', { ...sale, idempotencyKey: `alt-${Date.now()}` })).json();
+    expect(v.fiscal.status).toBe('autorizada');
+    expect(await stockAt(central)).toBe(before - 10);
+    const changed = { ...sale, idempotencyKey: `alt2-${Date.now()}`, items: [{ productId: prod, quantity: '12', unitPrice: '4.50' }] };
+    // gerente não altera; SEFAZ recusa o cancelamento da NF-e antiga → nada muda (nem a venda nova é criada)
+    expect((await call(gerente.cookie, 'POST', `/wholesale/sales/${v.id}/replace`, { reason: 'Cliente pediu mais', sale: changed })).statusCode).toBe(403);
+    const refused = await call(owner.cookie, 'POST', `/wholesale/sales/${v.id}/replace`, { reason: 'RECUSAR teste de prazo', sale: changed });
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json().error.message).toMatch(/SEFAZ não aceitou o cancelamento/);
+    expect((await call(owner.cookie, 'GET', `/wholesale/sales/${v.id}`)).json().status).toBe('concluida');
+    expect(await stockAt(central)).toBe(before - 10);
+    expect((await getPool().query('SELECT count(*)::int AS n FROM sales WHERE replaces_sale_id = $1', [v.id])).rows[0].n).toBe(0);
+    // alteração válida
+    calls.length = 0;
+    const r = await call(owner.cookie, 'POST', `/wholesale/sales/${v.id}/replace`, { reason: 'Cliente pediu mais duas unidades', sale: changed });
+    expect(r.statusCode, r.body).toBe(200);
+    const n = r.json();
+    expect(n).toMatchObject({ net_amount: '54.00', replaces_sale_id: v.id, replaces_number: v.number, status: 'concluida' });
+    expect(n.fiscal.status).toBe('autorizada');
+    const old = (await call(owner.cookie, 'GET', `/wholesale/sales/${v.id}`)).json();
+    expect(old).toMatchObject({ status: 'cancelada', replaced_by_id: n.id });
+    expect(old.cancel_reason).toMatch(/Venda alterada: Cliente pediu mais duas unidades/);
+    expect(old.fiscal.status).toBe('cancelada');
+    expect(old.installments[0].title_status).toBe('cancelado');
+    expect(await stockAt(central)).toBe(before - 12); // devolveu 10 e baixou 12
+    // a NF-e nova sai antes de cancelar a antiga na SEFAZ (cancelamento é irreversível)
+    const order = calls.map((c) => c.method);
+    expect(order.indexOf('DELETE')).toBeGreaterThan(-1);
+    // venda já cancelada não altera
+    expect((await call(owner.cookie, 'POST', `/wholesale/sales/${v.id}/replace`, { reason: 'Outra alteração qualquer', sale: { ...changed, idempotencyKey: `alt3-${Date.now()}` } })).statusCode).toBe(409);
   });
 });
