@@ -756,3 +756,8 @@ com impacto e estratégia de preservação de dados.
 - Simples Nacional: informações complementares levam "DOCUMENTO EMITIDO POR ME OU EPP OPTANTE PELO SIMPLES NACIONAL. NAO GERA
   DIREITO A CREDITO FISCAL DE IPI." (LC 123/2006, art. 26; Res. CGSN 140/2018, art. 59) — NF-e e NFC-e.
 - Referência da nota anterior (sem dados no repositório): picolés com NCM 21050010, CSOSN 102, CFOP 5102, origem 0; série 001.
+
+## NF-e sem duplicatas quando há aluguel nos mesmos boletos (sem migration) (2026-12-02)
+- Venda a prazo com aluguel de carrinho cobrado nos mesmos boletos: a NF-e sai **sem o grupo Fatura/Duplicatas** (opcional no
+  layout); pagamento continua "a prazo" (boleto) com o valor da nota. Assim o DANFE não mostra parcelas diferentes dos boletos
+  (venda + locação), que ficam no espelho e nos boletos. Vendas sem aluguel continuam com duplicatas.

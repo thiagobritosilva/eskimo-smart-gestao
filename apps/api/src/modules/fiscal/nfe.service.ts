@@ -114,7 +114,10 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
   if (c.ibge_code) payload.codigo_municipio_destinatario = c.ibge_code;
   if (c.phone) payload.telefone_destinatario = digits(c.phone).slice(0, 14);
   if (c.email) payload.email_destinatario = c.email;
-  if (aPrazo) {
+  // venda com aluguel de carrinho cobrado nos mesmos boletos: a NF-e sai sem fatura/duplicatas (grupo opcional),
+  // porque os boletos (venda + locação) não podem constar como duplicatas da nota; o pagamento segue informado como a prazo.
+  const withRental = !!(await db.query(`SELECT 1 FROM cart_rentals WHERE sale_id = $1 AND cancelled_at IS NULL`, [saleId])).rowCount;
+  if (aPrazo && !withRental) {
     const total = dups.reduce((t, d) => t + toCents(d.amount), 0);
     payload.numero_fatura = '1';
     payload.valor_original_fatura = fromCents(total);
