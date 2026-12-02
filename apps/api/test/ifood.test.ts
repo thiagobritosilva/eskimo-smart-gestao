@@ -55,9 +55,16 @@ describe('canal iFood', () => {
   it('pedido baixa o estoque pelos componentes e calcula comissão/taxa pelos percentuais do contrato', async () => {
     const body = (code: string) => ({ orderCode: code, soldAt: soldAt(), idempotencyKey: randomUUID(), storeDiscount: '4.00',
       items: [{ menuItemId: combo, quantity: '2', unitPrice: '30.00' }, { menuItemId: single, quantity: '3', unitPrice: '8.00' }] });
-    // sem percentuais configurados e sem taxas informadas: recusa (não inventa valores)
+    // sem percentuais configurados: o caixa não trava — o pedido entra com taxas PENDENTES (não inventa valores) e avisa a gerência
     await req(owner.cookie, 'PUT', '/ifood/params', { commissionPercent: null, paymentFeePercent: null, repasseDays: null });
-    expect((await req(func.cookie, 'POST', '/ifood/orders', body(`A${tag}`))).statusCode).toBe(422);
+    const pend = await req(func.cookie, 'POST', '/ifood/orders', body(`A${tag}`));
+    expect(pend.statusCode, pend.body).toBe(201);
+    expect(pend.json()).toMatchObject({ itemsAmount: '84.00', netExpected: '80.00' });
+    expect((await getPool().query('SELECT fees_source, commission::text FROM ifood_orders WHERE id = $1', [pend.json().id])).rows[0]).toEqual({ fees_source: 'pendente', commission: '0.00' });
+    const al = await req(owner.cookie, 'GET', '/alerts');
+    expect((al.json().groups ?? al.json()).some((g: { key: string }) => g.key === 'ifood_fees_pending')).toBe(true);
+    // (desfaz este pedido de teste para os números abaixo)
+    expect((await req(owner.cookie, 'POST', `/ifood/orders/${pend.json().id}/cancel`, { reason: 'Pedido de teste das taxas pendentes' })).statusCode).toBe(200);
     expect((await req(owner.cookie, 'PUT', '/ifood/params', { commissionPercent: '23', paymentFeePercent: '3.2', repasseDays: 30 })).statusCode).toBe(200);
     const r = await req(func.cookie, 'POST', '/ifood/orders', body(`1001${tag}`));
     expect(r.statusCode, r.body).toBe(201);

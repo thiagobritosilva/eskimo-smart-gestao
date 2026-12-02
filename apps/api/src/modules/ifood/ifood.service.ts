@@ -171,20 +171,20 @@ export async function createOrder(actor: Actor, input: OrderInput) {
     const base = itemsCents - discount;
 
     // taxas: valores informados (do iFood) ou percentuais do contrato
-    let commission: number; let paymentFee: number; let other = 0; let source: 'percentual' | 'informado';
+    let commission: number; let paymentFee: number; let other = 0; let source: 'percentual' | 'informado' | 'pendente';
     if (input.fees) {
       commission = toCents(input.fees.commission, 'comissão'); paymentFee = toCents(input.fees.paymentFee, 'taxa de pagamento');
       other = input.fees.otherFees ? toCents(input.fees.otherFees, 'outras taxas') : 0; source = 'informado';
     } else {
       const p = await getParams(db);
       if (p.commissionPercent == null || p.paymentFeePercent == null) {
-        throw Errors.businessRule(input.fees === null && !actor.permissions.includes('ifood.manage')
-          ? 'Os percentuais do contrato do iFood ainda não foram configurados. Peça ao gerente para configurar em iFood › Configurações.'
-          : 'Informe as taxas deste pedido ou configure os percentuais do seu contrato em iFood › Configurações.');
+        // contrato ainda não configurado: o caixa NÃO fica travado — o pedido entra com taxas pendentes (ajuste na gerência)
+        commission = 0; paymentFee = 0; source = 'pendente';
+      } else {
+        commission = Math.round((base * Number(p.commissionPercent)) / 100);
+        paymentFee = Math.round((base * Number(p.paymentFeePercent)) / 100);
+        source = 'percentual';
       }
-      commission = Math.round((base * Number(p.commissionPercent)) / 100);
-      paymentFee = Math.round((base * Number(p.paymentFeePercent)) / 100);
-      source = 'percentual';
     }
     const net = base - commission - paymentFee - other;
 

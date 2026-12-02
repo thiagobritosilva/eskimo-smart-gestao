@@ -335,6 +335,17 @@ async function wholesaleWithoutNfe(db: Queryable): Promise<AlertGroup[]> {
   }];
 }
 
+/** Pedidos iFood lançados sem taxas (percentuais do contrato não configurados). */
+async function ifoodFeesPending(db: Queryable): Promise<AlertGroup[]> {
+  const { rows } = await db.query<{ n: number; v: string }>(`SELECT count(*)::int AS n, coalesce(sum(items_amount - store_discount), 0)::text AS v FROM ifood_orders WHERE fees_source = 'pendente' AND cancelled_at IS NULL`);
+  if (!rows[0]?.n) return [];
+  return [{
+    key: 'ifood_fees_pending', title: 'Pedidos iFood sem taxas do contrato', severity: 'atencao',
+    description: 'O caixa lançou pedidos iFood antes de os percentuais do contrato (comissão e taxa de pagamento) serem configurados. Configure em iFood › Configurações; o repasse esperado destes pedidos está sem as taxas.',
+    count: rows[0].n, total: rows[0].v, link: '/ifood', rows: [],
+  }];
+}
+
 /** Pedidos pagos (entrega futura) com NFC-e ainda não autorizada. */
 async function deferredNfce(db: Queryable): Promise<AlertGroup[]> {
   const cfg = (await db.query<{ enabled: boolean | null }>(`SELECT (value->>'enabled')::boolean AS enabled FROM app_settings WHERE key = 'fiscal.config'`)).rows[0];
@@ -446,7 +457,7 @@ export async function listAlerts(db: Queryable, permissions: string[], isOwner =
   }
   if (can('stock.view')) groups.push(...(await stockAlerts(db, params)), ...(await cartsLate(db)));
   if (can('products.view')) groups.push(...(await productsNeedGtin(db)));
-  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)), ...(await wholesaleWithoutNfe(db)), ...(await openOrders(db)), ...(await deferredNfce(db)));
+  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)), ...(await wholesaleWithoutNfe(db)), ...(await openOrders(db)), ...(await deferredNfce(db)), ...(await ifoodFeesPending(db)));
   if (can('sales.view')) groups.push(...(await pdvIssues(db)));
   groups.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
   const actionable = groups.filter((g) => g.severity !== 'info');

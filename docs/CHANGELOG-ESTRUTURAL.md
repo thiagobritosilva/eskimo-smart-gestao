@@ -837,3 +837,9 @@ com impacto e estratégia de preservação de dados.
 - Telas que ficam abertas o dia todo (caixa) mantinham a versão antiga até recarregar. Agora, a cada 2 minutos e ao voltar para
   a aba, o sistema compara o script publicado (index.html, sem cache) com o carregado; havendo versão nova, mostra a faixa
   "Nova versão do sistema disponível" com o botão **Atualizar agora** (não recarrega sozinho, para não perder venda em andamento).
+
+## 0058_ifood_taxas_pendentes — caixa não trava no pedido iFood (2026-12-02)
+- Antes: sem os percentuais do contrato do iFood configurados, o pedido lançado pelo caixa era **recusado** ("peça ao gerente").
+- Agora: o pedido entra (estoque baixado, relatório do turno) com **taxas pendentes** (`fees_source = 'pendente'`, comissão e
+  taxa zero — nada é inventado) e o Proprietário recebe o aviso "Pedidos iFood sem taxas do contrato" para configurar em
+  iFood › Configurações. Com os percentuais configurados, o cálculo segue como antes.
