@@ -843,3 +843,10 @@ com impacto e estratégia de preservação de dados.
 - Agora: o pedido entra (estoque baixado, relatório do turno) com **taxas pendentes** (`fees_source = 'pendente'`, comissão e
   taxa zero — nada é inventado) e o Proprietário recebe o aviso "Pedidos iFood sem taxas do contrato" para configurar em
   iFood › Configurações. Com os percentuais configurados, o cálculo segue como antes.
+
+## Caixa: pedido iFood com produtos do estoque e pesquisa que lança na venda (sem migration) (2026-12-02)
+- **Aba "Pedido iFood"** (caixa e página iFood): além dos itens do cardápio, agora dá para **bipar** o código (3*código = 3 un.)
+  ou **pesquisar** o produto e clicar para incluir. Não bloqueia mais sem cardápio cadastrado nem sem percentuais do contrato
+  (taxas pendentes); o gerente pode informar as taxas do pedido.
+- **Consultar preço (F3)**: cada item tem "Adicionar à venda". **Buscar (F2)**: Enter lança o primeiro item com preço; item sem
+  preço mostra "sem preço — cadastre em Produtos".

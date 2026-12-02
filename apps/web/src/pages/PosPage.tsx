@@ -577,7 +577,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
         {dialog === 'search' && <ProductSearch onPick={(p) => { addProduct(p, 1); setDialog(null); }} />}
       </Modal>
       <Modal open={dialog === 'price'} size="lg" title="Consultar preço" onClose={() => setDialog(null)}>
-        {dialog === 'price' && <PriceCheck />}
+        {dialog === 'price' && <PriceCheck onPick={(p) => { addProduct(p, 1); setDialog(null); }} />}
       </Modal>
       <Modal open={dialog === 'customer'} title="Cliente (opcional)" onClose={() => setDialog(null)}>
         {dialog === 'customer' && <CustomerForm initial={customer} onSave={(c) => { setCustomer(c); setDialog(null); }} />}
@@ -752,13 +752,14 @@ function ProductSearch({ onPick }: { onPick: (p: Product) => void }) {
   const r = useQuery({ queryKey: ['pos', 'search', q], queryFn: () => api.get<Product[]>(`/pos/products/search?q=${encodeURIComponent(q)}`), enabled: q.trim().length >= 2 });
   return (
     <div className="space-y-3">
-      <input autoFocus className="input" placeholder="Nome ou código do produto" value={q} onChange={(e) => setQ(e.target.value)} />
+      <input autoFocus className="input" placeholder="Nome ou código do produto — toque no item para lançar na venda" value={q} onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const first = r.data?.find((x) => x.sale_price && Number(x.sale_price) > 0); if (first) onPick(first); } }} />
       <ul className="max-h-[50vh] divide-y divide-slate-100 overflow-auto rounded-lg border border-slate-200">
         {r.data?.map((p) => (
           <li key={p.id}>
             <button className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-50" onClick={() => onPick(p)}>
               <span><span className="font-medium">{p.name}</span><span className="block text-xs text-slate-400">{p.internal_code}{p.barcode ? ` · ${p.barcode}` : ''} · estoque {formatQty(p.stock)}</span></span>
-              <span className="font-semibold">{p.sale_price ? formatMoney(p.sale_price) : <span className="text-xs text-red-600">sem preço</span>}</span>
+              <span className="font-semibold">{p.sale_price ? formatMoney(p.sale_price) : <span className="text-xs text-red-600">sem preço — cadastre em Produtos</span>}</span>
             </button>
           </li>
         ))}
@@ -768,7 +769,7 @@ function ProductSearch({ onPick }: { onPick: (p: Product) => void }) {
   );
 }
 
-function PriceCheck() {
+function PriceCheck({ onPick }: { onPick: (p: Product) => void }) {
   const [code, setCode] = useState('');
   const [q, setQ] = useState('');
   const lookup = useQuery({ queryKey: ['pos', 'price', q], queryFn: async () => {
@@ -779,12 +780,13 @@ function PriceCheck() {
       <form onSubmit={(e) => { e.preventDefault(); setQ(code.trim()); }}>
         <input autoFocus className="input text-lg" placeholder="Passe o leitor ou digite código, GTIN ou descrição" value={code} onChange={(e) => setCode(e.target.value)} />
       </form>
-      <p className="text-xs text-slate-500">Só consulta: nada é lançado na venda.</p>
+      <p className="text-xs text-slate-500">Consulte o preço; para lançar na venda, toque em "Adicionar à venda".</p>
       <ul className="max-h-[50vh] divide-y divide-slate-100 overflow-auto rounded-lg border border-slate-200">
         {lookup.data?.map((p) => (
           <li key={p.id} className="flex items-center justify-between px-3 py-3">
             <span><span className="font-medium">{p.name}</span><span className="block text-xs text-slate-400">{p.internal_code}{p.barcode ? ` · ${p.barcode}` : ''} · estoque {formatQty(p.stock)}</span></span>
-            <span className="text-2xl font-bold">{p.sale_price ? formatMoney(p.sale_price) : <span className="text-sm text-red-600">sem preço</span>}</span>
+            <span className="flex items-center gap-3"><span className="text-2xl font-bold">{p.sale_price ? formatMoney(p.sale_price) : <span className="text-sm text-red-600">sem preço</span>}</span>
+              {p.sale_price && Number(p.sale_price) > 0 && <button className="btn-primary px-3 py-1.5 text-sm" onClick={() => onPick(p)}>Adicionar à venda</button>}</span>
           </li>
         ))}
         {lookup.data && !lookup.data.length && <li className="px-3 py-6 text-center text-sm text-slate-500">Nada encontrado.</li>}

@@ -116,35 +116,55 @@ function Orders({ configured }: { configured: boolean }) {
   );
 }
 
+interface PickProduct { id: string; name: string; internal_code: string; barcode: string | null; sale_price: string | null; stock?: string }
+type OrderLine = { key: string; menuItemId?: string; productId?: string; name: string; info: string; quantity: string; unitPrice: string };
+
 export function OrderForm({ configured, onDone }: { configured: boolean; onDone: () => void }) {
   const { can } = useAuth();
   const manage = can('ifood.manage');
+  const pos = can('pos.operate');
   const menu = useQuery({ queryKey: ['ifood', 'menu'], queryFn: () => api.get<MenuItem[]>('/ifood/menu') });
   const active = (menu.data ?? []).filter((m) => m.is_active && m.components.length);
   const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const [code, setCode] = useState('');
   const [when, setWhen] = useState(now);
-  const [items, setItems] = useState<{ menuItemId: string; quantity: string; unitPrice: string }[]>([]);
+  const [items, setItems] = useState<OrderLine[]>([]);
   const [discount, setDiscount] = useState('');
-  const [informFees, setInformFees] = useState(!configured);
+  const [informFees, setInformFees] = useState(false);
   const [fees, setFees] = useState({ commission: '', paymentFee: '', otherFees: '' });
   const [key] = useState(() => crypto.randomUUID());
-  const add = (m: MenuItem) => setItems((xs) => {
-    const i = xs.findIndex((x) => x.menuItemId === m.id);
-    if (i >= 0) return xs.map((x, k) => (k === i ? { ...x, quantity: String(Number(x.quantity) + 1) } : x));
-    return [...xs, { menuItemId: m.id, quantity: '1', unitPrice: m.price ? fromDecimal(m.price) : '' }];
+  // produtos do estoque: bipar o código ou pesquisar pelo nome
+  const [scan, setScan] = useState('');
+  const [q, setQ] = useState('');
+  const [scanErr, setScanErr] = useState<string | null>(null);
+  const search = useQuery({
+    queryKey: ['ifood', 'prod-search', q], enabled: q.trim().length >= 2,
+    queryFn: async () => (pos ? api.get<PickProduct[]>(`/pos/products/search?q=${encodeURIComponent(q)}`) : api.get<PickProduct[]>(`/products?search=${encodeURIComponent(q)}`)),
   });
+  const addLine = (l: Omit<OrderLine, 'key' | 'quantity'>, qty = 1) => setItems((xs) => {
+    const i = xs.findIndex((x) => (l.menuItemId ? x.menuItemId === l.menuItemId : x.productId === l.productId));
+    if (i >= 0) return xs.map((x, k) => (k === i ? { ...x, quantity: String(Number(dec(x.quantity) || '0') + qty) } : x));
+    return [...xs, { ...l, key: crypto.randomUUID(), quantity: String(qty) }];
+  });
+  const add = (m: MenuItem) => addLine({ menuItemId: m.id, name: m.name, info: `baixa: ${m.components.map((c) => `${c.name} × ${c.quantity.replace(/\.?0+$/, '')}`).join(', ')}`, unitPrice: m.price ? fromDecimal(m.price) : '' });
+  const addProduct = (p: PickProduct, qty = 1) => { setScanErr(null); addLine({ productId: p.id, name: p.name, info: `produto ${p.internal_code}`, unitPrice: p.sale_price ? fromDecimal(p.sale_price) : '' }, qty); };
+  const onScan = async (e: FormEvent) => {
+    e.preventDefault();
+    let raw = scan.trim(); if (!raw) return;
+    let qty = 1; const mm = raw.match(/^(\d{1,3})\s*[*xX]\s*(.+)$/); if (mm) { qty = Number(mm[1]); raw = mm[2]!.trim(); }
+    setScan('');
+    try { addProduct(await api.get<PickProduct>(`/pos/products/lookup?code=${encodeURIComponent(raw)}`), qty); } catch (err) { setScanErr(errorMessage(err)); }
+  };
   const total = items.reduce((s, i) => s + Number(dec(i.quantity)) * Number(dec(i.unitPrice)), 0) - Number(dec(discount));
   const m = useMutation({
     mutationFn: () => api.post('/ifood/orders', {
       orderCode: code, soldAt: new Date(when).toISOString(), idempotencyKey: key, storeDiscount: discount ? dec(discount) : null,
-      items: items.map((i) => ({ menuItemId: i.menuItemId, quantity: dec(i.quantity), unitPrice: dec(i.unitPrice) })),
+      items: items.map((i) => ({ menuItemId: i.menuItemId ?? null, productId: i.productId ?? null, quantity: dec(i.quantity), unitPrice: dec(i.unitPrice) })),
       fees: manage && informFees ? { commission: dec(fees.commission), paymentFee: dec(fees.paymentFee), otherFees: fees.otherFees ? dec(fees.otherFees) : null } : null,
     }),
     onSuccess: onDone,
   });
   if (menu.isLoading) return <Spinner />;
-  if (!active.length) return <Alert kind="info">Cadastre o cardápio do iFood (aba Cardápio), ligando cada item aos produtos do estoque, antes de lançar pedidos.</Alert>;
   return (
     <form className="space-y-4" onSubmit={(e: FormEvent) => { e.preventDefault(); m.mutate(); }}>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
@@ -152,32 +172,52 @@ export function OrderForm({ configured, onDone }: { configured: boolean; onDone:
         <Field label="Nº do pedido no iFood *" hint="O número que aparece no Gestor de Pedidos. O mesmo número não entra duas vezes."><input autoFocus className="input" required value={code} onChange={(e) => setCode(e.target.value)} placeholder="Ex.: 1234" /></Field>
         <Field label="Data e hora do pedido *"><input type="datetime-local" className="input" required max={now} value={when} onChange={(e) => setWhen(e.target.value)} /></Field>
       </div>
-      <div>
-        <div className="label">Itens do cardápio (clique para adicionar)</div>
-        <div className="flex flex-wrap gap-1.5">{active.map((mi) => <button type="button" key={mi.id} className="rounded-md border border-slate-200 px-2 py-1 text-xs hover:border-brand-400" onClick={() => add(mi)}>{mi.name}{mi.price ? ` · ${formatMoney(mi.price)}` : ''}</button>)}</div>
+      <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+        <div className="label">Produtos que saíram (bipe o código ou pesquise e clique)</div>
+        {pos && (
+          <div className="flex gap-2">
+            <input className="input" value={scan} onChange={(e) => setScan(e.target.value)} placeholder="Passe o leitor ou digite o código (3*código = 3 unidades)"
+              onKeyDown={(e) => { if (e.key === 'Enter') void onScan(e as unknown as FormEvent); }} />
+          </div>
+        )}
+        {scanErr && <Alert>{scanErr}</Alert>}
+        <input className="input" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Pesquisar produto pelo nome ou código" />
+        {q.trim().length >= 2 && (
+          <ul className="max-h-48 divide-y divide-slate-100 overflow-auto rounded-md border border-slate-200 text-sm">
+            {search.data?.map((p) => (
+              <li key={p.id}><button type="button" className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-slate-50" onClick={() => { addProduct(p); setQ(''); }}>
+                <span>{p.name} <span className="text-xs text-slate-400">{p.internal_code}{p.stock != null ? ` · estoque ${Number(p.stock).toLocaleString('pt-BR')}` : ''}</span></span>
+                <span className="text-xs">{p.sale_price ? formatMoney(p.sale_price) : 'informe o preço'}</span></button></li>
+            ))}
+            {search.data && !search.data.length && <li className="px-3 py-3 text-center text-slate-500">Nada encontrado.</li>}
+          </ul>
+        )}
+        {!!active.length && (
+          <div>
+            <div className="text-xs text-slate-500">Ou um item do cardápio do iFood (combos):</div>
+            <div className="mt-1 flex flex-wrap gap-1.5">{active.map((mi) => <button type="button" key={mi.id} className="rounded-md border border-slate-200 px-2 py-1 text-xs hover:border-brand-400" onClick={() => add(mi)}>{mi.name}{mi.price ? ` · ${formatMoney(mi.price)}` : ''}</button>)}</div>
+          </div>
+        )}
       </div>
       {!!items.length && (
         <table className="min-w-full text-sm">
-          <thead><tr><th className="th">Item</th><th className="th w-24">Qtd.</th><th className="th w-32">Preço un. (R$)</th><th className="th" /></tr></thead>
-          <tbody>{items.map((i, k) => {
-            const mi = active.find((x) => x.id === i.menuItemId)!;
-            return (
-              <tr key={i.menuItemId}>
-                <td className="td">{mi.name}<div className="text-xs text-slate-500">baixa: {mi.components.map((c) => `${c.name} × ${c.quantity.replace(/\.?0+$/, '')}`).join(', ')}</div></td>
-                <td className="td"><input className="input py-1" inputMode="decimal" value={i.quantity} onChange={(e) => setItems((xs) => xs.map((x, n) => (n === k ? { ...x, quantity: e.target.value } : x)))} /></td>
-                <td className="td"><input className="input py-1" inputMode="decimal" required value={i.unitPrice} onChange={(e) => setItems((xs) => xs.map((x, n) => (n === k ? { ...x, unitPrice: e.target.value } : x)))} /></td>
-                <td className="td"><button type="button" className="btn-ghost p-1" onClick={() => setItems((xs) => xs.filter((_, n) => n !== k))}><Trash2 className="h-4 w-4" /></button></td>
-              </tr>
-            );
-          })}</tbody>
+          <thead><tr><th className="th">Item</th><th className="th w-24">Qtd.</th><th className="th w-32">Preço no iFood (R$)</th><th className="th" /></tr></thead>
+          <tbody>{items.map((i, k) => (
+            <tr key={i.key}>
+              <td className="td">{i.name}<div className="text-xs text-slate-500">{i.info}</div></td>
+              <td className="td"><input className="input py-1" inputMode="decimal" value={i.quantity} onChange={(e) => setItems((xs) => xs.map((x, n) => (n === k ? { ...x, quantity: e.target.value } : x)))} /></td>
+              <td className="td"><input className="input py-1" inputMode="decimal" required value={i.unitPrice} onChange={(e) => setItems((xs) => xs.map((x, n) => (n === k ? { ...x, unitPrice: e.target.value } : x)))} /></td>
+              <td className="td"><button type="button" className="btn-ghost p-1" onClick={() => setItems((xs) => xs.filter((_, n) => n !== k))}><Trash2 className="h-4 w-4" /></button></td>
+            </tr>
+          ))}</tbody>
         </table>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Promoção bancada pela loja (R$)" hint="Só o desconto que a LOJA paga. Cupom pago pelo iFood não entra aqui."><input className="input" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" /></Field>
         <div className="rounded-xl bg-slate-50 p-3 text-sm">Vendas do pedido: <strong>{formatMoney(Math.max(total, 0).toFixed(2))}</strong></div>
       </div>
-      {manage && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={informFees} disabled={!configured} onChange={(e) => setInformFees(e.target.checked)} /> Informar comissão e taxas deste pedido (valores do iFood){!configured && ' — obrigatório até configurar os percentuais'}</label>}
-      {!manage && !configured && <Alert kind="warning">Os percentuais do contrato do iFood ainda não foram configurados. Peça ao gerente para configurar antes de lançar pedidos.</Alert>}
+      {manage && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={informFees} onChange={(e) => setInformFees(e.target.checked)} /> Informar comissão e taxas deste pedido (valores do iFood){!configured && ' — recomendado até configurar os percentuais do contrato'}</label>}
+      {!configured && !informFees && <p className="text-xs text-amber-800">Percentuais do contrato ainda não configurados: o pedido entra com as taxas pendentes (a gerência ajusta).</p>}
       {manage && informFees && (
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Comissão (R$) *"><input className="input" inputMode="decimal" required value={fees.commission} onChange={(e) => setFees({ ...fees, commission: e.target.value })} /></Field>
@@ -185,7 +225,7 @@ export function OrderForm({ configured, onDone }: { configured: boolean; onDone:
           <Field label="Outras taxas (R$)"><input className="input" inputMode="decimal" value={fees.otherFees} onChange={(e) => setFees({ ...fees, otherFees: e.target.value })} /></Field>
         </div>
       )}
-      <div className="flex justify-end gap-2 border-t border-slate-200 pt-3"><button className="btn-primary" disabled={m.isPending || !items.length}>Lançar pedido</button></div>
+      <div className="flex justify-end gap-2 border-t border-slate-200 pt-3"><button className="btn-primary" disabled={m.isPending || !items.length || !code.trim()}>Lançar pedido</button></div>
     </form>
   );
 }
