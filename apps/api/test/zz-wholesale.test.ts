@@ -346,4 +346,30 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     const g2 = (after.groups ?? after).find((x: { key: string }) => x.key === 'wholesale_without_nfe');
     expect(g2?.rows.some((r: { id: string }) => r.id === v.json().id) ?? false).toBe(false);
   });
+
+  it('aluguel NA NF-e (outras despesas): total da nota = produtos + frete + aluguel e duplicatas iguais aos boletos', async () => {
+    const cart = (await getPool().query(`SELECT l.id, l.code FROM locations l JOIN carts c ON c.location_id = l.id WHERE c.status = 'operando' ORDER BY l.sort_order DESC LIMIT 1`)).rows[0];
+    const d1 = addDays(3); const d2 = addDays(33);
+    calls.length = 0;
+    const v = await call(owner.cookie, 'POST', '/wholesale/sales', {
+      idempotencyKey: randomUUID(), clientId: clientPJ, delivered: true, items: [{ productId: prod, quantity: '10', unitPrice: '3.00' }], freight: '10.00',
+      cartRental: { cartId: cart.id, startedOn: '2031-04-02', expectedReturn: '2031-04-03', amount: '60.00', inNfe: true },
+      payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: d1, amount: '30.00' }, { dueDate: d2, amount: '70.00' }] },
+    });
+    expect(v.statusCode, v.body).toBe(200);
+    const s = v.json();
+    expect(s).toMatchObject({ gross_amount: '30.00', freight_amount: '10.00', other_amount: '60.00', net_amount: '100.00', cart_rental: { in_nfe: true, installments: null } });
+    expect(s.installments.map((i: { amount: string }) => i.amount)).toEqual(['30.00', '70.00']);
+    const post = calls.find((c) => c.method === 'POST')!;
+    expect(post.body.duplicatas).toEqual([{ numero: '001', data_vencimento: d1, valor: '30.00' }, { numero: '002', data_vencimento: d2, valor: '70.00' }]);
+    expect(post.body.items[0]).toMatchObject({ valor_frete: '10.00', valor_outras_despesas: '60.00' });
+    expect(post.body.informacoes_adicionais_contribuinte).toMatch(new RegExp(`Outras despesas acessórias: cessão do carrinho ${cart.code} \\(02/04/2031 a 03/04/2031\\)`));
+    // sem conta própria de aluguel; reserva continua (o carrinho fica ocupado nos dias)
+    const r = (await getPool().query('SELECT title_id, billed_in_sale FROM cart_rentals WHERE sale_id = $1', [s.id])).rows[0];
+    expect(r).toEqual({ title_id: null, billed_in_sale: true });
+    expect((await call(owner.cookie, 'POST', `/carts/${cart.id}/rentals`, { renterName: 'Outro', startedOn: '2031-04-03', idempotencyKey: randomUUID() })).statusCode).toBe(422);
+    const c = await call(owner.cookie, 'POST', `/wholesale/sales/${s.id}/cancel`, { reason: 'Teste de aluguel dentro da nota' });
+    expect(c.statusCode, c.body).toBe(200);
+    expect(c.json().cart_rental.cancelled).toBe(true);
+  });
 });

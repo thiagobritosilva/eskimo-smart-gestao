@@ -29,14 +29,14 @@ interface SaleRow {
 }
 interface Fiscal { id: string; status: string; number: string | null; series: string | null; access_key: string | null; sefaz_message: string | null; last_error: string | null; environment: string }
 interface SaleDetail {
-  id: string; number: string; sold_at: string; gross_amount: string; discount_amount: string; net_amount: string; status: string; stock_status: string; stock_pending_reason: string | null;
+  id: string; number: string; sold_at: string; gross_amount: string; discount_amount: string; other_amount?: string; net_amount: string; status: string; stock_status: string; stock_pending_reason: string | null;
   operator_name: string | null; cancel_reason: string | null; delivered: boolean | null; client_name: string; legal_name: string | null; client_document: string | null;
   location_code: string | null; location_name: string | null;
   client_ie: string | null; client_ie_indicator: string | null; client_street: string | null; client_number: string | null; client_complement: string | null;
   client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   company: MirrorSale['company'];
   client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string; payment_term: 'avista' | 'prazo' | null; buyer_presence: '1' | '3' | '9' | null;
-  cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
+  cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean; in_nfe?: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
   replaces_sale_id: string | null; replaces_number: string | null; replaced_by_id: string | null; replaced_by_number: string | null;
   items: { line_no: number; product_id: string | null; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
   installments: { due_date: string; amount: string; settled: string; method_name: string | null; title_status: string }[];
@@ -209,8 +209,9 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
         <tfoot>
           {Number(s.discount_amount) > 0 && <tr><td colSpan={3} className="text-right text-slate-500">Desconto</td><td className="text-right">−{formatMoney(s.discount_amount)}</td></tr>}
           {Number(s.freight_amount) > 0 && <tr><td colSpan={3} className="text-right text-slate-500">Frete</td><td className="text-right">+{formatMoney(s.freight_amount)}</td></tr>}
+          {Number(s.other_amount ?? 0) > 0 && <tr><td colSpan={3} className="text-right text-slate-500">{`Outras despesas — carrinho ${s.cart_rental?.cart_code ?? ''} (${s.cart_rental ? formatDate(s.cart_rental.started_on) : ''})`}</td><td className="text-right">+{formatMoney(s.other_amount!)}</td></tr>}
           <tr className="font-semibold"><td colSpan={3} className="pt-1 text-right">Total</td><td className="pt-1 text-right">{formatMoney(s.net_amount)}</td></tr>
-          {s.cart_rental && <tr><td colSpan={3} className="text-right text-slate-500">Aluguel do carrinho {s.cart_rental.cart_code} ({formatDate(s.cart_rental.started_on)}{s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${formatDate(s.cart_rental.expected_return)}` : ''}){s.cart_rental.cancelled ? ' — cancelado' : ' — fora da NF-e'}</td><td className={`text-right ${s.cart_rental.cancelled ? 'line-through text-slate-400' : ''}`}>{formatMoney(s.cart_rental.amount)}</td></tr>}
+          {s.cart_rental && !s.cart_rental.in_nfe && <tr><td colSpan={3} className="text-right text-slate-500">Aluguel do carrinho {s.cart_rental.cart_code} ({formatDate(s.cart_rental.started_on)}{s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${formatDate(s.cart_rental.expected_return)}` : ''}){s.cart_rental.cancelled ? ' — cancelado' : ' — fora da NF-e'}</td><td className={`text-right ${s.cart_rental.cancelled ? 'line-through text-slate-400' : ''}`}>{formatMoney(s.cart_rental.amount)}</td></tr>}
         </tfoot>
       </table>
       <div>
@@ -315,7 +316,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   // aluguel de carrinho junto com a venda (fora da NF-e)
   const er = edit?.cart_rental && !edit.cart_rental.cancelled ? edit.cart_rental : null;
   const [rentOn, setRentOn] = useState(!!er);
-  const [rent, setRent] = useState({ cartId: er?.cart_id ?? '', startedOn: er?.started_on ?? todayYMD(), expectedReturn: er && er.expected_return !== er.started_on ? er.expected_return ?? '' : '', amount: er ? fromDec(er.amount) : '' });
+  const [rent, setRent] = useState({ cartId: er?.cart_id ?? '', startedOn: er?.started_on ?? todayYMD(), expectedReturn: er && er.expected_return !== er.started_on ? er.expected_return ?? '' : '', amount: er ? fromDec(er.amount) : '', inNfe: er ? !!er.in_nfe : true });
   const rentUntil = rent.expectedReturn && rent.expectedReturn >= rent.startedOn ? rent.expectedReturn : rent.startedOn;
   const freeCarts = useQuery({
     queryKey: ['carts', 'availability', rent.startedOn, rentUntil], enabled: rentOn && !!rent.startedOn,
@@ -328,8 +329,10 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const client = clients.data?.find((c) => c.id === clientId);
   const lineCents = (l: Line) => Math.round(Number(toDecimal(l.quantity) || 0) * cents(l.unitPrice || (prodById.get(l.productId)?.sale_price ?? '0').replace('.', ',')));
   const gross = lines.reduce((t, l) => t + lineCents(l), 0);
-  const net = Math.max(gross - cents(discount), 0) + cents(freight); // total da NF-e (com frete)
-  const rentCents = rentOn ? cents(rent.amount) : 0;
+  const rentAll = rentOn ? cents(rent.amount) : 0;
+  const otherC = rent.inNfe ? rentAll : 0; // aluguel na NF-e como outras despesas acessórias
+  const net = Math.max(gross - cents(discount), 0) + cents(freight) + otherC; // total da NF-e (frete + outras despesas)
+  const rentCents = rent.inNfe ? 0 : rentAll; // aluguel cobrado à parte (fora da NF-e)
   const partsSum = parts.reduce((t, p) => t + cents(p.amount), 0);
   const toReceive = net + rentCents; // os boletos cobrem a venda (com frete) + o aluguel do carrinho
   const split = (n: number, total = toReceive) => {
@@ -353,7 +356,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
         freight: freight.trim() ? toDecimal(freight) : null,
         emitNfe: emitNow,
         buyerPresence: presence,
-        cartRental: rentOn ? { cartId: rent.cartId, startedOn: rent.startedOn, expectedReturn: rent.expectedReturn || null, amount: toDecimal(rent.amount), billingPeriod: 'diaria' } : null,
+        cartRental: rentOn ? { cartId: rent.cartId, startedOn: rent.startedOn, expectedReturn: rent.expectedReturn || null, amount: toDecimal(rent.amount), billingPeriod: 'diaria', inNfe: rent.inNfe } : null,
       };
       return edit ? api.post<SaleDetail>(`/wholesale/sales/${edit.id}/replace`, { reason: reason.trim(), sale }) : api.post<SaleDetail>('/wholesale/sales', sale);
     },
@@ -361,7 +364,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   });
   if (opts.isLoading || clients.isLoading || !o) return <Spinner />;
   const prazoOk = mode === 'avista' || (partsSum === toReceive && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()));
-  const rentOk = !rentOn || (!!rent.cartId && rentCents > 0);
+  const rentOk = !rentOn || (!!rent.cartId && rentAll > 0);
   const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
@@ -447,7 +450,13 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
               </Field>
               <Field label="Valor do aluguel (R$)"><input className="input" inputMode="decimal" value={rent.amount} onChange={(e) => setRent({ ...rent, amount: e.target.value })} /></Field>
             </div>
-            <p className="text-xs text-slate-500">Locação do carrinho não é venda de mercadoria: <b>não entra na NF-e</b>. Vira uma conta a receber própria (Aluguel de carrinhos), com o mesmo pagamento da venda, e reserva o carrinho nos dias escolhidos (aparece na Agenda).</p>
+            <div className="space-y-1 rounded-md bg-slate-50 p-2 text-sm">
+              <label className="flex items-start gap-2"><input type="radio" className="mt-1" checked={rent.inNfe} onChange={() => setRent({ ...rent, inNfe: true })} />
+                <span><b>Na NF-e, como outras despesas acessórias</b> — o carrinho é cedido para o cliente vender os produtos desta venda. Entra no total da nota (e nos impostos do Simples); duplicatas iguais aos boletos.</span></label>
+              <label className="flex items-start gap-2"><input type="radio" className="mt-1" checked={!rent.inNfe} onChange={() => setRent({ ...rent, inNfe: false })} />
+                <span><b>Fora da NF-e (locação à parte)</b> — aluguel independente da venda (ex.: evento). Conta a receber própria em "Aluguel de carrinhos".</span></label>
+            </div>
+            <p className="text-xs text-slate-500">Nos dois casos o carrinho fica reservado nos dias escolhidos (aparece na Agenda). Na dúvida sobre qual usar, confirme com o contador.</p>
           </>
         )}
       </section>
@@ -514,7 +523,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
       {save.isError && <Alert>{errorMessage(save.error)}</Alert>}
       <div className="flex items-center justify-between border-t border-slate-200 pt-3">
         <div className="text-sm">
-          <div className="text-base">Total da venda (NF-e): <strong>{formatMoney(net / 100)}</strong>{cents(freight) > 0 && <span className="text-xs text-slate-500"> · inclui frete {formatMoney(cents(freight) / 100)}</span>}</div>
+          <div className="text-base">Total da venda (NF-e): <strong>{formatMoney(net / 100)}</strong>{cents(freight) > 0 && <span className="text-xs text-slate-500"> · inclui frete {formatMoney(cents(freight) / 100)}</span>}{otherC > 0 && <span className="text-xs text-slate-500"> · inclui carrinho (outras despesas) {formatMoney(otherC / 100)}</span>}</div>
           {rentCents > 0 && <div className="text-slate-600">Aluguel do carrinho (à parte): <strong>{formatMoney(rentCents / 100)}</strong> · Total a receber: <strong>{formatMoney((net + rentCents) / 100)}</strong></div>}
         </div>
         <button className="btn-primary" disabled={!canSave}>{save.isPending ? (edit ? 'Alterando…' : emitNow ? 'Registrando e emitindo NF-e…' : 'Registrando…') : edit ? 'Salvar alteração' : emitNow ? 'Registrar venda e emitir NF-e' : 'Registrar venda (só espelho)'}</button>

@@ -774,3 +774,14 @@ com impacto e estratégia de preservação de dados.
 - Tela: "DANFE (imprimir / PDF)" na venda a cliente e "PDF (DANFE)" em Notas emitidas desenham o DANFE retrato no estilo da
   nota do sistema anterior (código de barras CODE-128C da chave, tarja "SEM VALOR FISCAL" em homologação e "NF-e CANCELADA"
   quando cancelada). O DANFE da Focus continua disponível ("DANFE modelo Focus").
+
+## 0054_aluguel_na_nfe — aluguel do carrinho na NF-e como "outras despesas acessórias" (2026-12-02)
+- Na venda a cliente, o aluguel do carrinho pode ser cobrado **na NF-e** (padrão nas vendas novas) ou **fora** (locação à parte).
+- **Na NF-e:** o valor vai em `sales.other_amount` → `vOutro` da nota, rateado nos itens (`valor_outras_despesas`), e entra no
+  total da nota e na conta a receber da venda (sem título de aluguel separado). As **duplicatas são iguais aos boletos**.
+  Informações complementares: "Outras despesas acessórias: cessão do carrinho X (datas) para comercialização dos produtos desta
+  nota". Fundamento: importância acessória cobrada do adquirente (LC 87/96, art. 13, § 1º, II, "a") — validar com o contador.
+- **`cart_rentals.billed_in_sale`** (check: só com venda e sem título próprio): a reserva por dia do carrinho continua valendo
+  (Agenda, sobreposição); cancelar/alterar a venda cancela a reserva.
+- Fora da NF-e: comportamento anterior (conta própria "Aluguel de carrinhos", NF-e sem duplicatas quando cobrado nos mesmos boletos).
+- Espelho: "Outras despesas" preenchido e texto nas informações complementares; tela da venda mostra a linha "Outras despesas — carrinho".

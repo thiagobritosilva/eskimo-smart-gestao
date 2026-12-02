@@ -38,6 +38,7 @@ const saleSchema = z.object({
       cartRental: z.object({
         cartId: uuidSchema, startedOn: z.string().date(), expectedReturn: z.string().date().nullable().optional(), amount: money,
         billingPeriod: z.enum(['diaria', 'semanal', 'quinzenal', 'mensal', 'avulso']).nullable().optional(),
+        inNfe: z.boolean().nullable().optional(),
       }).nullable().optional(),
       emitNfe: z.boolean().nullable().optional(),
       buyerPresence: z.enum(['1', '3', '9']).nullable().optional(),

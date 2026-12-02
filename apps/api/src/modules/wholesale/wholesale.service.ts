@@ -118,7 +118,9 @@ export interface WholesaleInput {
   /** frete cobrado do cliente (integra a NF-e) */
   freight?: string | null;
   /** aluguel de carrinho junto com a venda (fora da NF-e; conta a receber própria) */
-  cartRental?: { cartId: string; startedOn: string; expectedReturn?: string | null; amount: string; billingPeriod?: 'diaria' | 'semanal' | 'quinzenal' | 'mensal' | 'avulso' | null } | null;
+  cartRental?: { cartId: string; startedOn: string; expectedReturn?: string | null; amount: string; billingPeriod?: 'diaria' | 'semanal' | 'quinzenal' | 'mensal' | 'avulso' | null;
+    /** true = cobrado na NF-e como outras despesas acessórias (cessão do carrinho para comercializar os produtos) */
+    inNfe?: boolean | null } | null;
   /** false = só registra e gera o espelho; a NF-e é emitida depois ("Emitir NF-e"). Padrão: emite na hora. */
   emitNfe?: boolean | null;
   /** indPres da NF-e: 1 na loja, 3 telefone/WhatsApp, 9 outros não presencial. Padrão: retirada → 1, entrega → 3. */
@@ -163,7 +165,10 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     if (discount < 0 || discount >= gross) throw Errors.badRequest('Desconto inválido.');
     const freight = input.freight ? toCents(input.freight) : 0;
     if (freight < 0) throw Errors.badRequest('Frete inválido.');
-    const net = gross - discount + freight; // total da NF-e: produtos − desconto + frete
+    // aluguel na NF-e (outras despesas acessórias) ou à parte (conta própria, fora da nota)
+    const rentInNfe = !!input.cartRental?.inNfe;
+    const other = rentInNfe ? toCents(input.cartRental!.amount) : 0;
+    const net = gross - discount + freight + other; // total da NF-e: produtos − desconto + frete + outras despesas
     // local do estoque: escolhido ou estoque geral
     let loc = input.stockLocationId ?? null;
     if (!loc) loc = (await db.query<{ id: string }>(`SELECT id FROM locations WHERE kind = 'central' ORDER BY sort_order LIMIT 1`)).rows[0]?.id ?? null;
@@ -173,7 +178,7 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     if (!methods.has(input.payment.methodCode)) throw Errors.badRequest('Forma de pagamento inválida.');
     // a prazo: as parcelas (boletos) cobrem o total a receber = venda com frete + aluguel do carrinho (se houver).
     // Parte da venda = duplicatas da NF-e; parte do aluguel (fora da NF-e) sai dos últimos boletos.
-    const rentC = input.cartRental ? toCents(input.cartRental.amount) : 0;
+    const rentC = input.cartRental && !rentInNfe ? toCents(input.cartRental.amount) : 0; // aluguel cobrado à parte
     let saleInst: { dueDate: string; amount: string }[] = [];
     let rentInst: { dueDate: string; amount: string }[] | null = null;
     if (input.payment.mode === 'prazo') {
@@ -202,9 +207,9 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     const saleId = (await db.query<{ id: string }>(
       `INSERT INTO sales (connector_id, external_id, document_model, document_number, document_series, sold_at, gross_amount, discount_amount, other_amount,
                           net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, client_id, stock_location_id, delivered, freight_amount, payment_term, buyer_presence)
-       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, 0, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id`,
+       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, $17, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id`,
       [conn.id, `atacado:${input.idempotencyKey}`, number, fromCents(gross), fromCents(discount), fromCents(net), operator, actor.userId,
-        client.legal_name || client.name, client.document, client.id, loc, input.delivered, fromCents(freight), input.payment.mode, input.buyerPresence ?? (input.delivered ? '3' : '1')],
+        client.legal_name || client.name, client.document, client.id, loc, input.delivered, fromCents(freight), input.payment.mode, input.buyerPresence ?? (input.delivered ? '3' : '1'), fromCents(other)],
     )).rows[0]!.id;
     let left = discount;
     for (const [i, l] of lines.entries()) {
@@ -258,6 +263,15 @@ async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: st
        AND daterange(started_on, coalesce(returned_on, expected_return, 'infinity'::date), '[]') && daterange($2::date, $3::date, '[]') LIMIT 1`, [r.cartId, r.startedOn, until],
   )).rows[0];
   if (clash) throw Errors.businessRule(`${cart.code} já está reservado para ${clash.renter_name} nesses dias. Escolha outro carrinho ou outras datas.`);
+  if (r.inNfe) {
+    // cobrado na NF-e (outras despesas): o valor já está na conta a receber da venda; aqui só a reserva do carrinho
+    await db.query(
+      `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, started_on, expected_return, amount, billing_period, title_id, notes, idempotency_key, created_by, sale_id, billed_in_sale)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11, true)`,
+      [r.cartId, client.name, client.document, r.startedOn, until, fromCents(amount), r.billingPeriod ?? 'diaria', `Venda a cliente nº ${number} (na NF-e como outras despesas)`, `venda:${saleId}`, actor.userId, saleId],
+    );
+    return;
+  }
   const cat = (await db.query<{ id: string }>(`SELECT id FROM financial_categories WHERE kind = 'receita' AND lower(name) = 'aluguel de carrinhos'`)).rows[0];
   if (!cat) throw Errors.businessRule('Categoria "Aluguel de carrinhos" não encontrada no financeiro.');
   const fin = elevate(actor, 'finance.manage');
@@ -281,13 +295,13 @@ async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: st
 export async function getWholesaleSale(id: string) {
   const db = getPool();
   const s = (await db.query(
-    `SELECT s.id, s.document_number AS number, s.sold_at, s.gross_amount::text, s.discount_amount::text, s.net_amount::text, s.status, s.stock_status, s.payment_term, s.buyer_presence,
+    `SELECT s.id, s.document_number AS number, s.sold_at, s.gross_amount::text, s.discount_amount::text, s.other_amount::text, s.net_amount::text, s.status, s.stock_status, s.payment_term, s.buyer_presence,
             s.stock_pending_reason, s.operator_name, s.cancel_reason, s.delivered, s.client_id, c.name AS client_name, c.legal_name, c.document AS client_document,
             c.ie AS client_ie, c.ie_indicator AS client_ie_indicator, c.street AS client_street, c.street_number AS client_number, c.complement AS client_complement,
             c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,
             l.code AS location_code, l.name AS location_name, s.stock_location_id, s.replaces_sale_id, s.freight_amount::text,
             (SELECT jsonb_build_object('id', r.id, 'cart_id', r.cart_id, 'cart_code', cl.code, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text,
-                                       'amount', r.amount::text, 'billing_period', r.billing_period, 'cancelled', r.cancelled_at IS NOT NULL,
+                                       'amount', r.amount::text, 'billing_period', r.billing_period, 'cancelled', r.cancelled_at IS NOT NULL, 'in_nfe', r.billed_in_sale,
                                        'installments', (SELECT json_agg(json_build_object('due_date', fi.due_date::text, 'amount', fi.amount::text) ORDER BY fi.number) FROM financial_installments fi WHERE fi.title_id = r.title_id))
              FROM cart_rentals r JOIN locations cl ON cl.id = r.cart_id WHERE r.sale_id = s.id ORDER BY r.created_at LIMIT 1) AS cart_rental,
             (SELECT o.document_number FROM sales o WHERE o.id = s.replaces_sale_id) AS replaces_number,

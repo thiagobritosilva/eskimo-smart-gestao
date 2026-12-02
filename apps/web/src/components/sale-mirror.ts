@@ -6,12 +6,12 @@ import { printHtml } from '../lib/print';
  * adicionais. Sem NF-e autorizada: marca d'água "SEM VALOR FISCAL" (o documento fiscal é a NF-e/DANFE oficial).
  */
 export interface MirrorSale {
-  number: string; sold_at: string; gross_amount: string; discount_amount: string; net_amount: string; status: string; delivered: boolean | null; operator_name: string | null;
+  number: string; sold_at: string; gross_amount: string; discount_amount: string; other_amount?: string | null; net_amount: string; status: string; delivered: boolean | null; operator_name: string | null;
   client_name: string; legal_name: string | null; client_document: string | null; client_ie: string | null; client_ie_indicator: string | null;
   client_street: string | null; client_number: string | null; client_complement: string | null; client_district: string | null; client_city: string | null;
   client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   freight_amount?: string | null;
-  cart_rental?: { cart_code: string; started_on: string; expected_return: string | null; amount: string; cancelled: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
+  cart_rental?: { cart_code: string; started_on: string; expected_return: string | null; amount: string; cancelled: boolean; in_nfe?: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
   items: {
     line_no: number; external_code: string; description: string; unit: string; quantity: string; unit_price: string; gross_amount?: string; discount_amount?: string; net_amount: string;
     ncm?: string | null; cest?: string | null; cfop?: string | null; tax_code?: string | null; tax_origin?: number | null;
@@ -83,7 +83,8 @@ export function printSaleMirror(s: MirrorSale) {
     s.notes, s.delivered ? 'Entrega pela loja (frete por conta do emitente).' : 'Retirada pelo cliente.',
     s.operator_name ? `Vendedor: ${s.operator_name}.` : null, `Venda interna nº ${s.number}.`,
     Number(s.freight_amount ?? 0) > 0 ? `Frete: R$ ${money(s.freight_amount)}.` : null,
-    s.cart_rental && !s.cart_rental.cancelled ? `Locação de carrinho ${s.cart_rental.cart_code} de ${ymdBR(s.cart_rental.started_on)}${s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${ymdBR(s.cart_rental.expected_return)}` : ''}: R$ ${money(s.cart_rental.amount)} - locação de bem móvel, não integra esta nota${rentInst.length ? '; cobrada nos mesmos boletos' : ' (cobrada à parte)'}.` : null,
+    s.cart_rental && !s.cart_rental.cancelled && s.cart_rental.in_nfe ? `Outras despesas acessórias: cessão do carrinho ${s.cart_rental.cart_code} (${ymdBR(s.cart_rental.started_on)}${s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${ymdBR(s.cart_rental.expected_return)}` : ''}) para comercialização dos produtos desta nota - R$ ${money(s.other_amount)}.` : null,
+    s.cart_rental && !s.cart_rental.cancelled && !s.cart_rental.in_nfe ? `Locação de carrinho ${s.cart_rental.cart_code} de ${ymdBR(s.cart_rental.started_on)}${s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${ymdBR(s.cart_rental.expected_return)}` : ''}: R$ ${money(s.cart_rental.amount)} - locação de bem móvel, não integra esta nota${rentInst.length ? '; cobrada nos mesmos boletos' : ' (cobrada à parte)'}.` : null,
     s.installments[0]?.method_name ? `Forma de pagamento: ${s.installments[0].method_name}.` : null,
   ].filter(Boolean).join(' ');
   const watermark = !nfe || f?.status === 'cancelada' || f?.environment === 'homologacao'
@@ -134,7 +135,7 @@ export function printSaleMirror(s: MirrorSale) {
 
     <div class="sec">Cálculo do imposto</div>
     <table><tr>${cell('Base de cálc. do ICMS', '0,00')}${cell('Valor do ICMS', '0,00')}${cell('Base de cálc. ICMS S.T.', '0,00')}${cell('Valor do ICMS subst.', '0,00')}${cell('V. imp. importação', '0,00')}${cell('Valor total dos produtos', money(totalItems))}</tr>
-    <tr>${cell('Valor do frete', money(s.freight_amount ?? 0))}${cell('Valor do seguro', '0,00')}${cell('Desconto', money(s.discount_amount))}${cell('Outras despesas', '0,00')}${cell('Valor total do IPI', '0,00')}${cell('Valor total da nota', `<b>${money(s.net_amount)}</b>`)}</tr></table>
+    <tr>${cell('Valor do frete', money(s.freight_amount ?? 0))}${cell('Valor do seguro', '0,00')}${cell('Desconto', money(s.discount_amount))}${cell('Outras despesas', money(s.other_amount ?? 0))}${cell('Valor total do IPI', '0,00')}${cell('Valor total da nota', `<b>${money(s.net_amount)}</b>`)}</tr></table>
 
     <div class="sec">Transportador / volumes transportados</div>
     <table><tr>${cell('Nome / razão social', s.delivered ? esc(c.name ?? '') : '', 'style="width:40%"')}${cell('Frete por conta', s.delivered ? '0 - Emitente' : '9 - Sem frete', 'style="width:16%"')}${cell('Código ANTT', '')}${cell('Placa do veículo', '')}${cell('UF', '')}${cell('CNPJ / CPF', s.delivered ? esc(doc(digits(c.document))) : '')}</tr></table>

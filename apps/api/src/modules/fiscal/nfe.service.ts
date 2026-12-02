@@ -27,7 +27,7 @@ async function event(db: Queryable, documentId: string, kind: string, message: s
 export async function buildNfePayload(db: Queryable, saleId: string, env: FiscalEnv) {
   const pisCofins = await pisCofinsItemFields();
   const notice = await simplesNotice();
-  const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null; freight_amount: string; buyer_presence: string | null }>('SELECT sold_at, client_id, delivered, freight_amount::text, buyer_presence FROM sales WHERE id = $1', [saleId])).rows[0];
+  const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null; freight_amount: string; other_amount: string; buyer_presence: string | null }>('SELECT sold_at, client_id, delivered, freight_amount::text, other_amount::text, buyer_presence FROM sales WHERE id = $1', [saleId])).rows[0];
   if (!s?.client_id) throw Errors.businessRule('Venda sem cliente.');
   const c = (await db.query<Record<string, string | null>>('SELECT * FROM ext_clients WHERE id = $1', [s.client_id])).rows[0]!;
   const company = (await db.query<{ value: Record<string, string | null> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
@@ -66,6 +66,13 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
   const wsum = weights.reduce((a, b) => a + b, 0) || 1;
   let fleft = freightTotal;
   const freightParts = weights.map((w, k) => { const v = k === weights.length - 1 ? fleft : Math.floor((freightTotal * w) / wsum); fleft -= v; return v; });
+  // outras despesas acessórias (ex.: cessão do carrinho cobrada na nota): rateadas pelos itens como o frete
+  const otherTotal = toCents(s.other_amount ?? '0');
+  let oleft = otherTotal;
+  const otherParts = weights.map((w, k) => { const v = k === weights.length - 1 ? oleft : Math.floor((otherTotal * w) / wsum); oleft -= v; return v; });
+  const rentInNote = otherTotal > 0 ? (await db.query<{ code: string; started_on: string; until: string }>(
+    `SELECT l.code, r.started_on::text, coalesce(r.expected_return, r.started_on)::text AS until FROM cart_rentals r JOIN locations l ON l.id = r.cart_id
+     WHERE r.sale_id = $1 AND r.billed_in_sale AND r.cancelled_at IS NULL LIMIT 1`, [saleId])).rows[0] : undefined;
   const ieInd = c.ie_indicator ?? (doc.length === 11 ? '9' : c.ie ? '1' : '9');
   const payload: Record<string, unknown> = {
     natureza_operacao: 'VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS',
@@ -97,6 +104,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
       Object.assign(it, pisCofins);
       if (toCents(i.discount_amount) > 0) it.valor_desconto = i.discount_amount;
       if (frete > 0) it.valor_frete = fromCents(frete);
+      if ((otherParts[idx] ?? 0) > 0) it.valor_outras_despesas = fromCents(otherParts[idx]!);
       if (i.cest) it.cest = i.cest;
       if (isGtin(i.ean)) { it.codigo_barras_comercial = digits(i.ean); it.codigo_barras_tributavel = digits(i.ean); }
       return it;
@@ -116,13 +124,18 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
   if (c.email) payload.email_destinatario = c.email;
   // venda com aluguel de carrinho cobrado nos mesmos boletos: a NF-e sai sem fatura/duplicatas (grupo opcional),
   // porque os boletos (venda + locação) não podem constar como duplicatas da nota; o pagamento segue informado como a prazo.
-  const withRental = !!(await db.query(`SELECT 1 FROM cart_rentals WHERE sale_id = $1 AND cancelled_at IS NULL`, [saleId])).rowCount;
+  const withRental = !!(await db.query(`SELECT 1 FROM cart_rentals WHERE sale_id = $1 AND cancelled_at IS NULL AND NOT billed_in_sale`, [saleId])).rowCount;
   if (aPrazo && !withRental) {
     const total = dups.reduce((t, d) => t + toCents(d.amount), 0);
     payload.numero_fatura = '1';
     payload.valor_original_fatura = fromCents(total);
     payload.valor_liquido_fatura = fromCents(total);
     payload.duplicatas = dups.map((d) => ({ numero: String(d.n).padStart(3, '0'), data_vencimento: d.due_date, valor: d.amount }));
+  }
+  if (otherTotal > 0) {
+    const br = (d: string) => d.split('-').reverse().join('/');
+    const what = rentInNote ? `cessão do carrinho ${rentInNote.code} (${br(rentInNote.started_on)}${rentInNote.until !== rentInNote.started_on ? ` a ${br(rentInNote.until)}` : ''}) para comercialização dos produtos desta nota` : 'despesas acessórias da venda';
+    payload.informacoes_adicionais_contribuinte = [payload.informacoes_adicionais_contribuinte, `Outras despesas acessórias: ${what} - R$ ${fromCents(otherTotal).replace('.', ',')}.`].filter(Boolean).join(' ');
   }
   if (notice) payload.informacoes_adicionais_contribuinte = [payload.informacoes_adicionais_contribuinte, notice].filter(Boolean).join(' ');
   return payload;
