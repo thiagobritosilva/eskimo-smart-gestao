@@ -677,3 +677,14 @@ com impacto e estratégia de preservação de dados.
   corrigida é lançada, ligada à original (`sales.replaces_sale_id`). A NF-e da original é cancelada na SEFAZ **por último**
   (irreversível): se a SEFAZ recusar (ex.: fora do prazo), nada é gravado. A NF-e da nova venda é emitida em seguida.
 - Telas mostram "Esta venda substitui a nº X" e "Venda alterada: substituída pela nº Y". Nada é apagado.
+
+## 0050_venda_frete_aluguel — Frete e aluguel de carrinho na venda a cliente (2026-12-02)
+- **`sales.freight_amount`** (≥ 0): frete cobrado do cliente. Entra no total da venda e da NF-e
+  (`valor_frete` rateado entre os itens proporcionalmente ao valor; `modalidade_frete` 0 = emitente quando a loja entrega, 9 sem frete).
+  As parcelas a prazo somam o total **com** frete.
+- **`cart_rentals.sale_id`**: aluguel de carrinho lançado junto com a venda. **Não entra na NF-e** (locação de bem móvel não é
+  circulação de mercadoria nem serviço tributável — SV 31/STF); vira título próprio na categoria "Aluguel de carrinhos",
+  com a mesma forma de pagamento da venda (à vista: quitado na mesma conta; a prazo: vence com a 1ª parcela).
+  Reserva o carrinho por dia (mesma regra de sobreposição da 0047) e aparece na Agenda.
+- Cancelar/alterar a venda cancela o aluguel vinculado (se ainda não devolvido) e estorna/cancela o título do aluguel. Nada é apagado.
+- Espelho da nota: "Valor do frete" preenchido; locação descrita em informações complementares como cobrada à parte.

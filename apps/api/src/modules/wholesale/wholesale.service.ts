@@ -115,6 +115,10 @@ export interface WholesaleInput {
   delivered: boolean;
   payment: { mode: 'avista'; methodCode: string; accountId: string } | { mode: 'prazo'; methodCode: string; installments: { dueDate: string; amount: string }[] };
   notes?: string | null;
+  /** frete cobrado do cliente (integra a NF-e) */
+  freight?: string | null;
+  /** aluguel de carrinho junto com a venda (fora da NF-e; conta a receber própria) */
+  cartRental?: { cartId: string; startedOn: string; expectedReturn?: string | null; amount: string; billingPeriod?: 'diaria' | 'semanal' | 'quinzenal' | 'mensal' | 'avulso' | null } | null;
 }
 
 type Tx = Parameters<Parameters<typeof withTransaction>[0]>[0];
@@ -153,7 +157,9 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     const gross = lines.reduce((t, l) => t + l.lineCents, 0);
     const discount = input.discount ? toCents(input.discount) : 0;
     if (discount < 0 || discount >= gross) throw Errors.badRequest('Desconto inválido.');
-    const net = gross - discount;
+    const freight = input.freight ? toCents(input.freight) : 0;
+    if (freight < 0) throw Errors.badRequest('Frete inválido.');
+    const net = gross - discount + freight; // total da NF-e: produtos − desconto + frete
     // local do estoque: escolhido ou estoque geral
     let loc = input.stockLocationId ?? null;
     if (!loc) loc = (await db.query<{ id: string }>(`SELECT id FROM locations WHERE kind = 'central' ORDER BY sort_order LIMIT 1`)).rows[0]?.id ?? null;
@@ -163,7 +169,7 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     if (!methods.has(input.payment.methodCode)) throw Errors.badRequest('Forma de pagamento inválida.');
     if (input.payment.mode === 'prazo') {
       const sum = input.payment.installments.reduce((t, i) => t + toCents(i.amount), 0);
-      if (sum !== net) throw Errors.badRequest(`A soma das parcelas (R$ ${fromCents(sum).replace('.', ',')}) deve ser igual ao total da venda (R$ ${fromCents(net).replace('.', ',')}).`);
+      if (sum !== net) throw Errors.badRequest(`A soma das parcelas (R$ ${fromCents(sum).replace('.', ',')}) deve ser igual ao total da venda com frete (R$ ${fromCents(net).replace('.', ',')}). O aluguel do carrinho é cobrado à parte.`);
       if (input.payment.installments.some((i) => i.dueDate <= todaySP())) throw Errors.badRequest('Venda a prazo: os vencimentos devem ser depois de hoje (à vista, escolha "À vista").');
     }
 
@@ -171,10 +177,10 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     const operator = (await db.query<{ name: string }>('SELECT name FROM users WHERE id = $1', [actor.userId])).rows[0]?.name ?? null;
     const saleId = (await db.query<{ id: string }>(
       `INSERT INTO sales (connector_id, external_id, document_model, document_number, document_series, sold_at, gross_amount, discount_amount, other_amount,
-                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, client_id, stock_location_id, delivered)
-       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, 0, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13) RETURNING id`,
+                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, client_id, stock_location_id, delivered, freight_amount)
+       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, 0, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
       [conn.id, `atacado:${input.idempotencyKey}`, number, fromCents(gross), fromCents(discount), fromCents(net), operator, actor.userId,
-        client.legal_name || client.name, client.document, client.id, loc, input.delivered],
+        client.legal_name || client.name, client.document, client.id, loc, input.delivered, fromCents(freight)],
     )).rows[0]!.id;
     let left = discount;
     for (const [i, l] of lines.entries()) {
@@ -204,10 +210,47 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
       [saleId, NFCE[input.payment.methodCode] ?? '99', input.payment.methodCode, fromCents(net), t.id],
     );
     await db.query('UPDATE sales SET consolidated_at = now(), replaces_sale_id = $2 WHERE id = $1', [saleId, replacesSaleId]); // o recebível já foi criado aqui
+    if (input.cartRental) await rentCartWithSale(db, actor, saleId, number, client, input);
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, { action: 'wholesale.sale', entity: 'sale', entityId: saleId,
       metadata: { number, client: client.name, total: fromCents(net), discount: fromCents(discount), payment: input.payment, delivered: input.delivered, stock } });
     return { saleId, duplicate: false };
+}
+
+/** Aluguel de carrinho lançado com a venda: reserva (sem sobreposição) + conta a receber própria, com o mesmo pagamento. */
+async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: string, client: { id: string; name: string; legal_name: string | null; document: string | null }, input: WholesaleInput) {
+  const r = input.cartRental!;
+  const amount = toCents(r.amount);
+  if (!(amount > 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho.');
+  const until = r.expectedReturn || r.startedOn;
+  if (until < r.startedOn) throw Errors.badRequest('A devolução do carrinho não pode ser antes da retirada.');
+  const cart = (await db.query<{ code: string; status: string }>(
+    `SELECT l.code, c.status FROM locations l JOIN carts c ON c.location_id = l.id WHERE l.id = $1 FOR UPDATE OF c`, [r.cartId],
+  )).rows[0];
+  if (!cart) throw Errors.notFound('Carrinho não encontrado.');
+  if (cart.status !== 'operando') throw Errors.businessRule(`${cart.code} está em manutenção ou inativo.`);
+  const clash = (await db.query<{ renter_name: string; started_on: string }>(
+    `SELECT renter_name, started_on::text FROM cart_rentals WHERE cart_id = $1 AND cancelled_at IS NULL
+       AND daterange(started_on, coalesce(returned_on, expected_return, 'infinity'::date), '[]') && daterange($2::date, $3::date, '[]') LIMIT 1`, [r.cartId, r.startedOn, until],
+  )).rows[0];
+  if (clash) throw Errors.businessRule(`${cart.code} já está reservado para ${clash.renter_name} nesses dias. Escolha outro carrinho ou outras datas.`);
+  const cat = (await db.query<{ id: string }>(`SELECT id FROM financial_categories WHERE kind = 'receita' AND lower(name) = 'aluguel de carrinhos'`)).rows[0];
+  if (!cat) throw Errors.businessRule('Categoria "Aluguel de carrinhos" não encontrada no financeiro.');
+  const fin = elevate(actor, 'finance.manage');
+  const base = {
+    direction: 'receber' as const, description: `Aluguel ${cart.code} — ${client.name} (venda nº ${number})`.slice(0, 200), categoryId: cat.id,
+    counterparty: (client.legal_name || client.name).slice(0, 120), document: client.document, paymentMethodCode: input.payment.methodCode,
+    competenceDate: r.startedOn, issueDate: todaySP(), totalAmount: fromCents(amount), idempotencyKey: `aluguel-venda:${saleId}`,
+    sourceType: 'aluguel_carrinho' as const, sourceId: r.cartId, notes: `Locação de carrinho junto com a venda a cliente nº ${number} (fora da NF-e).`,
+  };
+  const t = input.payment.mode === 'avista'
+    ? await createTitleInDb(db, fin, { ...base, plan: { count: 1, firstDueDate: todaySP() }, settleNow: { accountId: input.payment.accountId } })
+    : await createTitleInDb(db, fin, { ...base, plan: { count: 1, firstDueDate: input.payment.installments[0]!.dueDate } });
+  await db.query(
+    `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, started_on, expected_return, amount, billing_period, title_id, notes, idempotency_key, created_by, sale_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [r.cartId, client.name, client.document, r.startedOn, until, fromCents(amount), r.billingPeriod ?? 'diaria', t.id, `Venda a cliente nº ${number}`, `venda:${saleId}`, actor.userId, saleId],
+  );
 }
 
 export async function getWholesaleSale(id: string) {
@@ -217,7 +260,10 @@ export async function getWholesaleSale(id: string) {
             s.stock_pending_reason, s.operator_name, s.cancel_reason, s.delivered, s.client_id, c.name AS client_name, c.legal_name, c.document AS client_document,
             c.ie AS client_ie, c.ie_indicator AS client_ie_indicator, c.street AS client_street, c.street_number AS client_number, c.complement AS client_complement,
             c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,
-            l.code AS location_code, l.name AS location_name, s.stock_location_id, s.replaces_sale_id,
+            l.code AS location_code, l.name AS location_name, s.stock_location_id, s.replaces_sale_id, s.freight_amount::text,
+            (SELECT jsonb_build_object('id', r.id, 'cart_id', r.cart_id, 'cart_code', cl.code, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text,
+                                       'amount', r.amount::text, 'billing_period', r.billing_period, 'cancelled', r.cancelled_at IS NOT NULL)
+             FROM cart_rentals r JOIN locations cl ON cl.id = r.cart_id WHERE r.sale_id = s.id ORDER BY r.created_at LIMIT 1) AS cart_rental,
             (SELECT o.document_number FROM sales o WHERE o.id = s.replaces_sale_id) AS replaces_number,
             (SELECT n.document_number FROM sales n WHERE n.replaces_sale_id = s.id) AS replaced_by_number,
             (SELECT n.id FROM sales n WHERE n.replaces_sale_id = s.id) AS replaced_by_id,
@@ -299,6 +345,21 @@ async function cancelWholesaleSaleInDb(db: Tx, actor: Actor, saleId: string, rea
       )).rows;
       for (const t of tx) await reverseTransactionInDb(db as never, owner, t.transaction_id, why);
       await cancelTitleInDb(db as never, owner, p.settled_title_id, why);
+    }
+    // aluguel de carrinho lançado com a venda: estorna/cancela a conta e cancela a reserva
+    for (const r of (await db.query<{ id: string; title_id: string | null; returned_on: string | null }>(
+      'SELECT id, title_id, returned_on::text FROM cart_rentals WHERE sale_id = $1 AND cancelled_at IS NULL FOR UPDATE', [saleId],
+    )).rows) {
+      if (r.title_id) {
+        const tx = (await db.query<{ transaction_id: string }>(
+          `SELECT st.transaction_id FROM installment_settlements st JOIN financial_installments i ON i.id = st.installment_id
+           WHERE i.title_id = $1 AND NOT EXISTS (SELECT 1 FROM financial_transactions x WHERE x.reverses_id = st.transaction_id)`, [r.title_id],
+        )).rows;
+        for (const t of tx) await reverseTransactionInDb(db as never, owner, t.transaction_id, why);
+        const st = (await db.query<{ status: string }>('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0];
+        if (st && st.status !== 'cancelado') await cancelTitleInDb(db as never, owner, r.title_id, why);
+      }
+      if (!r.returned_on) await db.query('UPDATE cart_rentals SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1', [r.id, actor.userId, why.slice(0, 300)]);
     }
     if (s.stock_status === 'alocada' && s.stock_movement_id) {
       const mv = await reverseMovement(db as never, owner, s.stock_movement_id, why);

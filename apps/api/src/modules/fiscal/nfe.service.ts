@@ -25,7 +25,7 @@ async function event(db: Queryable, documentId: string, kind: string, message: s
 }
 
 export async function buildNfePayload(db: Queryable, saleId: string, env: FiscalEnv) {
-  const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null }>('SELECT sold_at, client_id, delivered FROM sales WHERE id = $1', [saleId])).rows[0];
+  const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null; freight_amount: string }>('SELECT sold_at, client_id, delivered, freight_amount::text FROM sales WHERE id = $1', [saleId])).rows[0];
   if (!s?.client_id) throw Errors.businessRule('Venda sem cliente.');
   const c = (await db.query<Record<string, string | null>>('SELECT * FROM ext_clients WHERE id = $1', [s.client_id])).rows[0]!;
   const company = (await db.query<{ value: Record<string, string | null> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
@@ -58,6 +58,12 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
   const aPrazo = dups.length > 0;
   const local = new Date(new Date(s.sold_at).getTime() - 3 * 3600 * 1000).toISOString().slice(0, 19);
   const companyUf = (company.address ?? '').match(/\b([A-Z]{2})\b\s*$/)?.[1] ?? 'DF';
+  // frete da venda rateado nos itens pelo valor de cada item (a NF-e leva o frete por item; centavos no último)
+  const freightTotal = toCents(s.freight_amount ?? '0');
+  const weights = items.map((i) => toCents(i.gross_amount) - toCents(i.discount_amount));
+  const wsum = weights.reduce((a, b) => a + b, 0) || 1;
+  let fleft = freightTotal;
+  const freightParts = weights.map((w, k) => { const v = k === weights.length - 1 ? fleft : Math.floor((freightTotal * w) / wsum); fleft -= v; return v; });
   const ieInd = c.ie_indicator ?? (doc.length === 11 ? '9' : c.ie ? '1' : '9');
   const payload: Record<string, unknown> = {
     natureza_operacao: 'VENDA DE MERCADORIA',
@@ -76,6 +82,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
     municipio_destinatario: c.city, uf_destinatario: c.uf, cep_destinatario: c.cep, pais_destinatario: 'Brasil',
     items: items.map((i, idx) => {
       const unit = (i.unit || 'UN').toUpperCase().slice(0, 6);
+      const frete = freightParts[idx] ?? 0;
       const it: Record<string, unknown> = {
         numero_item: String(idx + 1), codigo_produto: i.external_code,
         descricao: env === 'homologacao' && idx === 0 ? HOMOLOG : (i.name ?? i.description).slice(0, 120),
@@ -85,6 +92,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
         valor_bruto: i.gross_amount, icms_origem: String(i.tax_origin ?? 0), icms_situacao_tributaria: i.tax_code,
       };
       if (toCents(i.discount_amount) > 0) it.valor_desconto = i.discount_amount;
+      if (frete > 0) it.valor_frete = fromCents(frete);
       if (i.cest) it.cest = i.cest;
       if (isGtin(i.ean)) { it.codigo_barras_comercial = digits(i.ean); it.codigo_barras_tributavel = digits(i.ean); }
       return it;

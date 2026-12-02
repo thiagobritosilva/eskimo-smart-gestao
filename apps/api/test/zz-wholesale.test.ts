@@ -256,4 +256,36 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     // venda já cancelada não altera
     expect((await call(owner.cookie, 'POST', `/wholesale/sales/${v.id}/replace`, { reason: 'Outra alteração qualquer', sale: { ...changed, idempotencyKey: `alt3-${Date.now()}` } })).statusCode).toBe(409);
   });
+
+  it('frete na NF-e (rateado nos itens) e aluguel de carrinho junto, fora da NF-e; cancelar a venda leva o aluguel junto', async () => {
+    const cart = (await getPool().query(`SELECT l.id, l.code FROM locations l JOIN carts c ON c.location_id = l.id WHERE c.status = 'operando' ORDER BY l.sort_order DESC LIMIT 1`)).rows[0];
+    const p2 = await call(owner.cookie, 'POST', '/products', { internalCode: `ATC2-${Date.now().toString().slice(-6)}`, name: 'Picolé Atacado Teste 2', unitCode: 'UN', salePrice: '2.00', costPrice: '1.00', ncm: '21050010', cfop: '5405', taxCode: '500', taxOrigin: 0 });
+    const prod2 = p2.json().id;
+    await call(owner.cookie, 'POST', '/stock/movements', { idempotencyKey: `e2-${Date.now()}`, type: 'entrada_inicial', lines: [{ productId: prod2, quantity: '50', toLocationId: central, unitCost: '1.00' }] });
+    const day = '2031-03-10';
+    calls.length = 0;
+    const v = await call(owner.cookie, 'POST', '/wholesale/sales', {
+      idempotencyKey: `frete-${Date.now()}`, clientId: clientPJ, delivered: true,
+      items: [{ productId: prod, quantity: '10', unitPrice: '3.00' }, { productId: prod2, quantity: '10', unitPrice: '1.00' }],
+      freight: '8.00', cartRental: { cartId: cart.id, startedOn: day, amount: '50.00' },
+      payment: { mode: 'avista', methodCode: 'pix', accountId },
+    });
+    expect(v.statusCode, v.body).toBe(200);
+    const s = v.json();
+    expect(s).toMatchObject({ gross_amount: '40.00', freight_amount: '8.00', net_amount: '48.00', cart_rental: { cart_code: cart.code, started_on: day, amount: '50.00', cancelled: false } });
+    const post = calls.find((c) => c.method === 'POST')!;
+    expect(post.body.items.map((i: { valor_frete?: string }) => i.valor_frete)).toEqual(['6.00', '2.00']); // 30/40 e 10/40 de 8,00
+    expect(post.body.formas_pagamento[0].valor_pagamento).toBe('48.00');
+    // aluguel: reserva + conta própria (Aluguel de carrinhos), recebida na mesma conta
+    const r = (await getPool().query(`SELECT r.title_id, t.total_amount::text AS v, t.status, c.name FROM cart_rentals r JOIN financial_titles t ON t.id = r.title_id JOIN financial_categories c ON c.id = t.category_id WHERE r.sale_id = $1`, [s.id])).rows[0];
+    expect(r).toMatchObject({ v: '50.00', name: 'Aluguel de carrinhos', status: 'quitado' });
+    // carrinho ocupado no dia: outra reserva é recusada
+    expect((await call(owner.cookie, 'POST', `/carts/${cart.id}/rentals`, { renterName: 'Outro', startedOn: day, idempotencyKey: `x-${Date.now()}` })).statusCode).toBe(422);
+    // cancelar a venda: aluguel cancelado e conta estornada
+    const c = await call(owner.cookie, 'POST', `/wholesale/sales/${s.id}/cancel`, { reason: 'Cliente desistiu do pedido todo' });
+    expect(c.statusCode, c.body).toBe(200);
+    expect(c.json().cart_rental.cancelled).toBe(true);
+    expect((await getPool().query('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0].status).toBe('cancelado');
+    expect((await call(owner.cookie, 'POST', `/carts/${cart.id}/rentals`, { renterName: 'Outro', startedOn: day, idempotencyKey: `y-${Date.now()}` })).statusCode).toBe(201);
+  });
 });

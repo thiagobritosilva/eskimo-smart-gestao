@@ -34,7 +34,8 @@ interface SaleDetail {
   client_ie: string | null; client_ie_indicator: string | null; client_street: string | null; client_number: string | null; client_complement: string | null;
   client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   company: MirrorSale['company'];
-  client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null;
+  client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string;
+  cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean } | null;
   replaces_sale_id: string | null; replaces_number: string | null; replaced_by_id: string | null; replaced_by_number: string | null;
   items: { line_no: number; product_id: string | null; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
   installments: { due_date: string; amount: string; settled: string; method_name: string | null; title_status: string }[];
@@ -206,7 +207,9 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
         </tbody>
         <tfoot>
           {Number(s.discount_amount) > 0 && <tr><td colSpan={3} className="text-right text-slate-500">Desconto</td><td className="text-right">−{formatMoney(s.discount_amount)}</td></tr>}
+          {Number(s.freight_amount) > 0 && <tr><td colSpan={3} className="text-right text-slate-500">Frete</td><td className="text-right">+{formatMoney(s.freight_amount)}</td></tr>}
           <tr className="font-semibold"><td colSpan={3} className="pt-1 text-right">Total</td><td className="pt-1 text-right">{formatMoney(s.net_amount)}</td></tr>
+          {s.cart_rental && <tr><td colSpan={3} className="text-right text-slate-500">Aluguel do carrinho {s.cart_rental.cart_code} ({formatDate(s.cart_rental.started_on)}{s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${formatDate(s.cart_rental.expected_return)}` : ''}){s.cart_rental.cancelled ? ' — cancelado' : ' — fora da NF-e'}</td><td className={`text-right ${s.cart_rental.cancelled ? 'line-through text-slate-400' : ''}`}>{formatMoney(s.cart_rental.amount)}</td></tr>}
         </tfoot>
       </table>
       <div>
@@ -280,6 +283,16 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const [accountId, setAccountId] = useState(edit?.account_id ?? '');
   const [parts, setParts] = useState<{ dueDate: string; amount: string }[]>(editPrazo ? edit!.installments.map((i) => ({ dueDate: i.due_date, amount: fromDec(i.amount) })) : [{ dueDate: addDays(30), amount: '' }]);
   const [notes, setNotes] = useState(edit?.notes ?? '');
+  const [freight, setFreight] = useState(edit ? fromDec(edit.freight_amount ?? '0') : '');
+  // aluguel de carrinho junto com a venda (fora da NF-e)
+  const er = edit?.cart_rental && !edit.cart_rental.cancelled ? edit.cart_rental : null;
+  const [rentOn, setRentOn] = useState(!!er);
+  const [rent, setRent] = useState({ cartId: er?.cart_id ?? '', startedOn: er?.started_on ?? todayYMD(), expectedReturn: er && er.expected_return !== er.started_on ? er.expected_return ?? '' : '', amount: er ? fromDec(er.amount) : '' });
+  const rentUntil = rent.expectedReturn && rent.expectedReturn >= rent.startedOn ? rent.expectedReturn : rent.startedOn;
+  const freeCarts = useQuery({
+    queryKey: ['carts', 'availability', rent.startedOn, rentUntil], enabled: rentOn && !!rent.startedOn,
+    queryFn: () => api.get<{ id: string; code: string; name: string; conflict: { renter_name: string } | null }[]>(`/carts/availability?from=${rent.startedOn}&to=${rentUntil}`),
+  });
   const [reason, setReason] = useState('');
   const o = opts.data;
   const prodById = useMemo(() => new Map((o?.products ?? []).map((p) => [p.id, p])), [o]);
@@ -287,7 +300,8 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const client = clients.data?.find((c) => c.id === clientId);
   const lineCents = (l: Line) => Math.round(Number(toDecimal(l.quantity) || 0) * cents(l.unitPrice || (prodById.get(l.productId)?.sale_price ?? '0').replace('.', ',')));
   const gross = lines.reduce((t, l) => t + lineCents(l), 0);
-  const net = Math.max(gross - cents(discount), 0);
+  const net = Math.max(gross - cents(discount), 0) + cents(freight); // total da NF-e (com frete)
+  const rentCents = rentOn ? cents(rent.amount) : 0;
   const partsSum = parts.reduce((t, p) => t + cents(p.amount), 0);
   const split = (n: number) => {
     const each = Math.floor(net / n);
@@ -300,6 +314,8 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
         stockLocationId: loc?.id ?? null, discount: discount.trim() ? toDecimal(discount) : null,
         items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity), unitPrice: l.unitPrice.trim() ? toDecimal(l.unitPrice) : null })),
         payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })) },
+        freight: freight.trim() ? toDecimal(freight) : null,
+        cartRental: rentOn ? { cartId: rent.cartId, startedOn: rent.startedOn, expectedReturn: rent.expectedReturn || null, amount: toDecimal(rent.amount), billingPeriod: 'diaria' } : null,
       };
       return edit ? api.post<SaleDetail>(`/wholesale/sales/${edit.id}/replace`, { reason: reason.trim(), sale }) : api.post<SaleDetail>('/wholesale/sales', sale);
     },
@@ -307,7 +323,8 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   });
   if (opts.isLoading || clients.isLoading || !o) return <Spinner />;
   const prazoOk = mode === 'avista' || (partsSum === net && parts.every((p) => p.dueDate > todayYMD()));
-  const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && !save.isPending && (!edit || reason.trim().length >= 5);
+  const rentOk = !rentOn || (!!rent.cartId && rentCents > 0);
+  const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <>
@@ -358,13 +375,36 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
             {o.locations.map((l) => <option key={l.id} value={l.id}>{l.code} — {l.name}</option>)}
           </select>
         </Field>
-        <Field label="Desconto (R$)"><input className="input" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} /></Field>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="Desconto (R$)"><input className="input" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} /></Field>
+          <Field label="Frete (R$)" hint="Entra na NF-e"><input className="input" inputMode="decimal" value={freight} onChange={(e) => setFreight(e.target.value)} placeholder="0,00" /></Field>
+        </div>
         <Field label="Entrega">
           <select className="input" value={delivered ? '1' : '0'} onChange={(e) => setDelivered(e.target.value === '1')}>
             <option value="1">A loja entrega (motorista)</option>
             <option value="0">Cliente retira na loja</option>
           </select>
         </Field>
+      </section>
+
+      <section className="space-y-2 rounded-lg border border-slate-200 p-3">
+        <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={rentOn} onChange={(e) => setRentOn(e.target.checked)} /> Alugar carrinho junto com esta venda</label>
+        {rentOn && (
+          <>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <Field label="Retirada"><input type="date" className="input" value={rent.startedOn} onChange={(e) => setRent({ ...rent, startedOn: e.target.value, cartId: '' })} /></Field>
+              <Field label="Devolução" hint="Em branco = 1 dia"><input type="date" className="input" min={rent.startedOn} value={rent.expectedReturn} onChange={(e) => setRent({ ...rent, expectedReturn: e.target.value, cartId: '' })} /></Field>
+              <Field label="Carrinho">
+                <select className="input" value={rent.cartId} onChange={(e) => setRent({ ...rent, cartId: e.target.value })}>
+                  <option value="">{freeCarts.isLoading ? 'Carregando…' : 'Selecione…'}</option>
+                  {(freeCarts.data ?? []).filter((c) => !c.conflict || c.id === er?.cart_id).map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Valor do aluguel (R$)"><input className="input" inputMode="decimal" value={rent.amount} onChange={(e) => setRent({ ...rent, amount: e.target.value })} /></Field>
+            </div>
+            <p className="text-xs text-slate-500">Locação do carrinho não é venda de mercadoria: <b>não entra na NF-e</b>. Vira uma conta a receber própria (Aluguel de carrinhos), com o mesmo pagamento da venda, e reserva o carrinho nos dias escolhidos (aparece na Agenda).</p>
+          </>
+        )}
       </section>
 
       <section className="space-y-2">
@@ -417,7 +457,10 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
       )}
       {save.isError && <Alert>{errorMessage(save.error)}</Alert>}
       <div className="flex items-center justify-between border-t border-slate-200 pt-3">
-        <div className="text-base">Total: <strong>{formatMoney(net / 100)}</strong></div>
+        <div className="text-sm">
+          <div className="text-base">Total da venda (NF-e): <strong>{formatMoney(net / 100)}</strong>{cents(freight) > 0 && <span className="text-xs text-slate-500"> · inclui frete {formatMoney(cents(freight) / 100)}</span>}</div>
+          {rentCents > 0 && <div className="text-slate-600">Aluguel do carrinho (à parte): <strong>{formatMoney(rentCents / 100)}</strong> · Total a receber: <strong>{formatMoney((net + rentCents) / 100)}</strong></div>}
+        </div>
         <button className="btn-primary" disabled={!canSave}>{save.isPending ? (edit ? 'Alterando…' : 'Registrando e emitindo NF-e…') : edit ? 'Salvar alteração' : 'Registrar venda e emitir NF-e'}</button>
       </div>
     </form>
