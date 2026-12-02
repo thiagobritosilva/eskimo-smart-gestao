@@ -287,7 +287,9 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     expect(s).toMatchObject({ gross_amount: '40.00', freight_amount: '8.00', net_amount: '48.00', cart_rental: { cart_code: cart.code, started_on: day, amount: '50.00', cancelled: false } });
     const post = calls.find((c) => c.method === 'POST')!;
     expect(post.body.items.map((i: { valor_frete?: string }) => i.valor_frete)).toEqual(['6.00', '2.00']);
-    expect(post.body.items[0]).toMatchObject({ pis_situacao_tributaria: '49', cofins_situacao_tributaria: '49' }); // 30/40 e 10/40 de 8,00
+    expect(post.body.items[0]).toMatchObject({ pis_situacao_tributaria: '49', cofins_situacao_tributaria: '49' });
+    expect(post.body.natureza_operacao).toBe('VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS');
+    expect(post.body.informacoes_adicionais_contribuinte).toMatch(/OPTANTE PELO SIMPLES NACIONAL/); // 30/40 e 10/40 de 8,00
     expect(post.body.formas_pagamento[0].valor_pagamento).toBe('48.00');
     // aluguel: reserva + conta própria (Aluguel de carrinhos), recebida na mesma conta
     const r = (await getPool().query(`SELECT r.title_id, t.total_amount::text AS v, t.status, c.name FROM cart_rentals r JOIN financial_titles t ON t.id = r.title_id JOIN financial_categories c ON c.id = t.category_id WHERE r.sale_id = $1`, [s.id])).rows[0];

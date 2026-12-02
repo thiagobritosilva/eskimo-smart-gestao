@@ -2,7 +2,7 @@ import { getPool, type Queryable } from '../../db/pool.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
 import { focusDownload, focusRequest } from './focus.client.js';
-import { getFiscalConfig, pisCofinsItemFields, readFiscalToken, type FiscalEnv } from './fiscal.service.js';
+import { getFiscalConfig, pisCofinsItemFields, readFiscalToken, simplesNotice, type FiscalEnv } from './fiscal.service.js';
 import { getDocument } from './nfce.service.js';
 
 /**
@@ -26,6 +26,7 @@ async function event(db: Queryable, documentId: string, kind: string, message: s
 
 export async function buildNfePayload(db: Queryable, saleId: string, env: FiscalEnv) {
   const pisCofins = await pisCofinsItemFields();
+  const notice = await simplesNotice();
   const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null; freight_amount: string; buyer_presence: string | null }>('SELECT sold_at, client_id, delivered, freight_amount::text, buyer_presence FROM sales WHERE id = $1', [saleId])).rows[0];
   if (!s?.client_id) throw Errors.businessRule('Venda sem cliente.');
   const c = (await db.query<Record<string, string | null>>('SELECT * FROM ext_clients WHERE id = $1', [s.client_id])).rows[0]!;
@@ -67,7 +68,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
   const freightParts = weights.map((w, k) => { const v = k === weights.length - 1 ? fleft : Math.floor((freightTotal * w) / wsum); fleft -= v; return v; });
   const ieInd = c.ie_indicator ?? (doc.length === 11 ? '9' : c.ie ? '1' : '9');
   const payload: Record<string, unknown> = {
-    natureza_operacao: 'VENDA DE MERCADORIA',
+    natureza_operacao: 'VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS',
     data_emissao: `${local}-03:00`,
     data_entrada_saida: `${local}-03:00`,
     tipo_documento: '1',
@@ -120,6 +121,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
     payload.valor_liquido_fatura = fromCents(total);
     payload.duplicatas = dups.map((d) => ({ numero: String(d.n).padStart(3, '0'), data_vencimento: d.due_date, valor: d.amount }));
   }
+  if (notice) payload.informacoes_adicionais_contribuinte = [payload.informacoes_adicionais_contribuinte, notice].filter(Boolean).join(' ');
   return payload;
 }
 

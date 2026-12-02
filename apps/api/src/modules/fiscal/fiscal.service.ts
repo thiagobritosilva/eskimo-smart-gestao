@@ -108,3 +108,9 @@ export async function pisCofinsItemFields(): Promise<Record<string, string>> {
   }
   return { pis_situacao_tributaria: '49', cofins_situacao_tributaria: '49' };
 }
+
+/** Texto obrigatório do Simples Nacional nas informações complementares (LC 123/2006, art. 26; Res. CGSN 140/2018, art. 59). */
+export async function simplesNotice(): Promise<string | null> {
+  const cfg = await getFiscalConfig();
+  return cfg.regime === 'simples' ? 'DOCUMENTO EMITIDO POR ME OU EPP OPTANTE PELO SIMPLES NACIONAL. NAO GERA DIREITO A CREDITO FISCAL DE IPI.' : null;
+}

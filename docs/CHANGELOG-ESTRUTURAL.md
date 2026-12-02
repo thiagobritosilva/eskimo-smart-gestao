@@ -750,3 +750,9 @@ com impacto e estratégia de preservação de dados.
 - Correção da rejeição SEFAZ "NF-e sem grupo do PIS": cada item passa a levar PIS e COFINS. No **Simples Nacional**
   (recolhidos no DAS): CST **49** (outras operações de saída), sem base/valor. Regime normal: emissão bloqueada localmente
   com aviso, até o contador definir CST e alíquotas por produto.
+
+## NF-e alinhada à nota do sistema anterior (sem migration) (2026-12-02)
+- Natureza da operação: "VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS" (NF-e e espelho), como nas notas já emitidas.
+- Simples Nacional: informações complementares levam "DOCUMENTO EMITIDO POR ME OU EPP OPTANTE PELO SIMPLES NACIONAL. NAO GERA
+  DIREITO A CREDITO FISCAL DE IPI." (LC 123/2006, art. 26; Res. CGSN 140/2018, art. 59) — NF-e e NFC-e.
+- Referência da nota anterior (sem dados no repositório): picolés com NCM 21050010, CSOSN 102, CFOP 5102, origem 0; série 001.

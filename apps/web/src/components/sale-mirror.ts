@@ -122,7 +122,7 @@ export function printSaleMirror(s: MirrorSale) {
       <td style="width:40%">${key ? barcode128C(key) : '<div class="c" style="padding:8px 0;font-weight:bold">ESPELHO — SEM CHAVE DE ACESSO</div>'}</td>
     </tr><tr><td><div class="l">Chave de acesso</div><div class="key">${key ? esc(key.replace(/(\d{4})/g, '$1 ').trim()) : '—'}</div></td></tr>
     <tr><td class="c" style="font-size:7.5px">${key ? 'Consulta de autenticidade no portal nacional da NF-e www.nfe.fazenda.gov.br/portal ou no site da Sefaz Autorizadora' : 'Documento sem valor fiscal: a NF-e ainda não foi emitida/autorizada.'}</td></tr></table>
-    <table><tr>${cell('Natureza da operação', 'VENDA DE MERCADORIA', 'style="width:60%"')}${cell('Protocolo de autorização de uso', nfe?.protocol ? `${esc(nfe.protocol)}${nfe.authorized_at ? ` - ${dateBR(nfe.authorized_at)} ${timeBR(nfe.authorized_at)}` : ''}` : '—')}</tr></table>
+    <table><tr>${cell('Natureza da operação', 'VENDA DE MERCADORIA ADQUIRIDA OU RECEBIDA DE TERCEIROS', 'style="width:60%"')}${cell('Protocolo de autorização de uso', nfe?.protocol ? `${esc(nfe.protocol)}${nfe.authorized_at ? ` - ${dateBR(nfe.authorized_at)} ${timeBR(nfe.authorized_at)}` : ''}` : '—')}</tr></table>
     <table><tr>${cell('Inscrição estadual', esc(c.stateRegistration))}${cell('Inscrição estadual do subst. trib.', '')}${cell('CNPJ', esc(doc(digits(c.document))))}</tr></table>
 
     <div class="sec">Destinatário / remetente</div>

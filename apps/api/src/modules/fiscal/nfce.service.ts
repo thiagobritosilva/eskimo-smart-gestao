@@ -3,7 +3,7 @@ import { writeAudit, type AuditContext } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
 import { focusRequest } from './focus.client.js';
-import { getFiscalConfig, pisCofinsItemFields, readFiscalToken, type FiscalEnv } from './fiscal.service.js';
+import { getFiscalConfig, pisCofinsItemFields, readFiscalToken, simplesNotice, type FiscalEnv } from './fiscal.service.js';
 
 /**
  * NFC-e (modelo 65) pela Focus NFe — fase 2: emissão, reenvio, consulta e cancelamento.
@@ -26,6 +26,7 @@ async function event(db: Queryable, documentId: string, kind: string, message: s
 /** Monta o JSON da NFC-e (formato Focus NFe) a partir da venda. Lança erro se faltar dado fiscal. */
 export async function buildNfcePayload(db: Queryable, saleId: string, env: FiscalEnv) {
   const pisCofins = await pisCofinsItemFields();
+  const notice = await simplesNotice();
   const s = (await db.query<{ sold_at: string; customer_name: string | null; customer_document: string | null; net_amount: string }>(
     `SELECT sold_at, customer_name, customer_document, net_amount::text FROM sales WHERE id = $1`, [saleId],
   )).rows[0];
@@ -92,6 +93,7 @@ export async function buildNfcePayload(db: Queryable, saleId: string, env: Fisca
   if (doc.length === 11) payload.cpf_destinatario = doc;
   if (doc.length === 14) payload.cnpj_destinatario = doc;
   if (doc && s.customer_name) payload.nome_destinatario = env === 'homologacao' ? 'NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL' : s.customer_name.slice(0, 60);
+  if (notice) payload.informacoes_adicionais_contribuinte = [payload.informacoes_adicionais_contribuinte, notice].filter(Boolean).join(' ');
   return payload;
 }
 
