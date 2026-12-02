@@ -121,6 +121,8 @@ export interface WholesaleInput {
   cartRental?: { cartId: string; startedOn: string; expectedReturn?: string | null; amount: string; billingPeriod?: 'diaria' | 'semanal' | 'quinzenal' | 'mensal' | 'avulso' | null } | null;
   /** false = só registra e gera o espelho; a NF-e é emitida depois ("Emitir NF-e"). Padrão: emite na hora. */
   emitNfe?: boolean | null;
+  /** indPres da NF-e: 1 na loja, 3 telefone/WhatsApp, 9 outros não presencial. Padrão: retirada → 1, entrega → 3. */
+  buyerPresence?: '1' | '3' | '9' | null;
 }
 
 type Tx = Parameters<Parameters<typeof withTransaction>[0]>[0];
@@ -199,10 +201,10 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     const operator = (await db.query<{ name: string }>('SELECT name FROM users WHERE id = $1', [actor.userId])).rows[0]?.name ?? null;
     const saleId = (await db.query<{ id: string }>(
       `INSERT INTO sales (connector_id, external_id, document_model, document_number, document_series, sold_at, gross_amount, discount_amount, other_amount,
-                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, client_id, stock_location_id, delivered, freight_amount, payment_term)
-       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, 0, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
+                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, client_id, stock_location_id, delivered, freight_amount, payment_term, buyer_presence)
+       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, 0, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id`,
       [conn.id, `atacado:${input.idempotencyKey}`, number, fromCents(gross), fromCents(discount), fromCents(net), operator, actor.userId,
-        client.legal_name || client.name, client.document, client.id, loc, input.delivered, fromCents(freight), input.payment.mode],
+        client.legal_name || client.name, client.document, client.id, loc, input.delivered, fromCents(freight), input.payment.mode, input.buyerPresence ?? (input.delivered ? '3' : '1')],
     )).rows[0]!.id;
     let left = discount;
     for (const [i, l] of lines.entries()) {
@@ -279,7 +281,7 @@ async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: st
 export async function getWholesaleSale(id: string) {
   const db = getPool();
   const s = (await db.query(
-    `SELECT s.id, s.document_number AS number, s.sold_at, s.gross_amount::text, s.discount_amount::text, s.net_amount::text, s.status, s.stock_status, s.payment_term,
+    `SELECT s.id, s.document_number AS number, s.sold_at, s.gross_amount::text, s.discount_amount::text, s.net_amount::text, s.status, s.stock_status, s.payment_term, s.buyer_presence,
             s.stock_pending_reason, s.operator_name, s.cancel_reason, s.delivered, s.client_id, c.name AS client_name, c.legal_name, c.document AS client_document,
             c.ie AS client_ie, c.ie_indicator AS client_ie_indicator, c.street AS client_street, c.street_number AS client_number, c.complement AS client_complement,
             c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,

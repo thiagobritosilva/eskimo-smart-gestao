@@ -40,6 +40,7 @@ const saleSchema = z.object({
         billingPeriod: z.enum(['diaria', 'semanal', 'quinzenal', 'mensal', 'avulso']).nullable().optional(),
       }).nullable().optional(),
       emitNfe: z.boolean().nullable().optional(),
+      buyerPresence: z.enum(['1', '3', '9']).nullable().optional(),
     });
 
 export async function wholesaleRoutes(app: FastifyInstance) {

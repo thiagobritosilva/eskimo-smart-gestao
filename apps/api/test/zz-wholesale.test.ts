@@ -131,7 +131,7 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     const post = calls.find((c) => c.method === 'POST')!;
     expect(post.url).toMatch(/\/v2\/nfe\?ref=eskimo-nfe-h-/);
     expect(post.body).toMatchObject({ cnpj_emitente: '11222333000181', cnpj_destinatario: '11444777000161', inscricao_estadual_destinatario: '0712345600123',
-      indicador_inscricao_estadual_destinatario: '1', consumidor_final: '0', presenca_comprador: '5', modalidade_frete: '0', local_destino: '1',
+      indicador_inscricao_estadual_destinatario: '1', consumidor_final: '0', presenca_comprador: '3', modalidade_frete: '0', local_destino: '1',
       municipio_destinatario: 'Brasília', uf_destinatario: 'DF', cep_destinatario: '72110000' });
     expect(post.body.nome_destinatario).toMatch(/HOMOLOGACAO - SEM VALOR FISCAL/);
     expect(post.body.items[0]).toMatchObject({ codigo_ncm: '21050010', cfop: '5405', quantidade_comercial: '40.0000', valor_bruto: '160.00', valor_desconto: '10.00' });

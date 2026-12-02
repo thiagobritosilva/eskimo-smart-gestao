@@ -738,3 +738,10 @@ com impacto e estratégia de preservação de dados.
   Só os campos preenchidos são alterados; mesma validação do cadastro; tudo numa transação; cada produto auditado
   (`product.updated`) + resumo `product.fiscal_bulk`.
 - A mensagem "Produto(s) sem dados fiscais" da NF-e/NFC-e agora indica onde completar.
+
+## 0053_venda_presenca_comprador — presença do comprador na NF-e (2026-12-02)
+- Correção da rejeição SEFAZ "Operação presencial, fora do estabelecimento e não informada NF referenciada": venda com
+  entrega ia com `indPres = 5` (reservado à venda ambulante, que exige NF de remessa referenciada).
+- **`sales.buyer_presence`** ('1' na loja, '3' telefone/WhatsApp, '9' outro não presencial), escolhido no campo
+  **"Pedido feito"** da venda a cliente. Padrão: entrega → 3, retirada → 1. Vendas antigas (nulo) seguem o mesmo padrão,
+  então basta reenviar a nota rejeitada.

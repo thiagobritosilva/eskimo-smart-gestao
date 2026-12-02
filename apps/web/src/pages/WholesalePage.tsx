@@ -34,7 +34,7 @@ interface SaleDetail {
   client_ie: string | null; client_ie_indicator: string | null; client_street: string | null; client_number: string | null; client_complement: string | null;
   client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   company: MirrorSale['company'];
-  client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string; payment_term: 'avista' | 'prazo' | null;
+  client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string; payment_term: 'avista' | 'prazo' | null; buyer_presence: '1' | '3' | '9' | null;
   cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
   replaces_sale_id: string | null; replaces_number: string | null; replaced_by_id: string | null; replaced_by_number: string | null;
   items: { line_no: number; product_id: string | null; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
@@ -292,6 +292,8 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const [discount, setDiscount] = useState(edit ? fromDec(edit.discount_amount) : '');
   const [locationId, setLocationId] = useState(edit?.stock_location_id ?? '');
   const [delivered, setDelivered] = useState(edit?.delivered ?? true);
+  // como o cliente fez o pedido (indicador de presença da NF-e)
+  const [presence, setPresence] = useState<'1' | '3' | '9'>(edit?.buyer_presence ?? ((edit?.delivered ?? true) ? '3' : '1'));
   const [mode, setMode] = useState<'avista' | 'prazo'>(editPrazo ? 'prazo' : 'avista');
   const [methodCode, setMethodCode] = useState(edit?.method_code ?? 'pix');
   const [accountId, setAccountId] = useState(edit?.account_id ?? '');
@@ -347,6 +349,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
         payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })) },
         freight: freight.trim() ? toDecimal(freight) : null,
         emitNfe: emitNow,
+        buyerPresence: presence,
         cartRental: rentOn ? { cartId: rent.cartId, startedOn: rent.startedOn, expectedReturn: rent.expectedReturn || null, amount: toDecimal(rent.amount), billingPeriod: 'diaria' } : null,
       };
       return edit ? api.post<SaleDetail>(`/wholesale/sales/${edit.id}/replace`, { reason: reason.trim(), sale }) : api.post<SaleDetail>('/wholesale/sales', sale);
@@ -401,7 +404,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
         <p className="mt-1 text-xs text-slate-500">Preço em branco = preço de venda do cadastro. Para cliente de revenda, informe o preço combinado.</p>
       </section>
 
-      <section className="grid gap-3 sm:grid-cols-3">
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Sai do estoque de">
           <select className="input" value={loc?.id ?? ''} onChange={(e) => setLocationId(e.target.value)}>
             {o.locations.map((l) => <option key={l.id} value={l.id}>{l.code} — {l.name}</option>)}
@@ -415,6 +418,13 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
           <select className="input" value={delivered ? '1' : '0'} onChange={(e) => setDelivered(e.target.value === '1')}>
             <option value="1">A loja entrega (motorista)</option>
             <option value="0">Cliente retira na loja</option>
+          </select>
+        </Field>
+        <Field label="Pedido feito" hint="Vai na NF-e (presença do comprador).">
+          <select className="input" value={presence} onChange={(e) => setPresence(e.target.value as '1' | '3' | '9')}>
+            <option value="1">Na loja (presencial)</option>
+            <option value="3">Por telefone / WhatsApp</option>
+            <option value="9">Outro meio, sem ir à loja</option>
           </select>
         </Field>
       </section>

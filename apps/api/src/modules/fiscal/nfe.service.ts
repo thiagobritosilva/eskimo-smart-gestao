@@ -25,7 +25,7 @@ async function event(db: Queryable, documentId: string, kind: string, message: s
 }
 
 export async function buildNfePayload(db: Queryable, saleId: string, env: FiscalEnv) {
-  const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null; freight_amount: string }>('SELECT sold_at, client_id, delivered, freight_amount::text FROM sales WHERE id = $1', [saleId])).rows[0];
+  const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null; freight_amount: string; buyer_presence: string | null }>('SELECT sold_at, client_id, delivered, freight_amount::text, buyer_presence FROM sales WHERE id = $1', [saleId])).rows[0];
   if (!s?.client_id) throw Errors.businessRule('Venda sem cliente.');
   const c = (await db.query<Record<string, string | null>>('SELECT * FROM ext_clients WHERE id = $1', [s.client_id])).rows[0]!;
   const company = (await db.query<{ value: Record<string, string | null> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
@@ -73,7 +73,8 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
     finalidade_emissao: '1',
     local_destino: c.uf === companyUf ? '1' : '2',
     consumidor_final: ieInd === '9' ? '1' : '0',
-    presenca_comprador: s.delivered ? '5' : '1',
+    // indPres: 1 na loja, 3 telefone/WhatsApp, 9 outros (5 = venda ambulante, exige NF de remessa — não usar)
+    presenca_comprador: s.buyer_presence ?? (s.delivered ? '3' : '1'),
     modalidade_frete: s.delivered ? '0' : '9',
     cnpj_emitente: cnpj,
     nome_destinatario: env === 'homologacao' ? HOMOLOG : (c.legal_name || c.name)!.slice(0, 60),
