@@ -266,5 +266,7 @@ export async function downloadDanfe(id: string) {
   if (!token) throw Errors.businessRule('Token da Focus NFe não cadastrado.');
   const r = await focusDownload(d.environment, token, d.danfe_path);
   if (r.status !== 200) throw Errors.businessRule(`Focus NFe respondeu ${r.status} ao baixar o DANFE.`);
-  return { filename: `DANFE-NFe-${d.access_key ?? id}.pdf`, pdf: r.data };
+  // NF-e: PDF; NFC-e: a Focus devolve o DANFE em HTML (cupom) — o tipo segue o conteúdo
+  const isPdf = r.data.subarray(0, 4).toString() === '%PDF';
+  return { filename: `DANFE-${d.access_key ?? id}.${isPdf ? 'pdf' : 'html'}`, pdf: r.data, contentType: isPdf ? 'application/pdf' : 'text/html; charset=utf-8' };
 }

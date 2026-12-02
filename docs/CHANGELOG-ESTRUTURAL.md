@@ -761,3 +761,8 @@ com impacto e estratégia de preservação de dados.
 - Venda a prazo com aluguel de carrinho cobrado nos mesmos boletos: a NF-e sai **sem o grupo Fatura/Duplicatas** (opcional no
   layout); pagamento continua "a prazo" (boleto) com o valor da nota. Assim o DANFE não mostra parcelas diferentes dos boletos
   (venda + locação), que ficam no espelho e nos boletos. Vendas sem aluguel continuam com duplicatas.
+
+## Notas emitidas: PDF (DANFE) além do XML (sem migration) (2026-12-02)
+- Configurações › Nota fiscal › Notas emitidas: botão **PDF (DANFE)** ao lado do XML (autorizadas e canceladas); coluna mostra
+  NF-e ou NFC-e; XML baixa com o nome do modelo certo. Venda a cliente: "NF-e em PDF (DANFE)" e **XML** (Proprietário).
+- `GET /fiscal/documents/:id/danfe` devolve o tipo conforme o conteúdo (NF-e em PDF; DANFE da NFC-e que a Focus entrega em HTML).

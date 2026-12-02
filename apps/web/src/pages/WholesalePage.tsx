@@ -246,7 +246,8 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
           {f.access_key && <div className="break-all font-mono text-xs text-slate-500">{f.access_key}</div>}
           {(f.status === 'rejeitada' || f.status === 'pendente') && (f.last_error || f.sefaz_message) && <div className="mt-1 text-xs text-red-700">{f.last_error || f.sefaz_message}</div>}
           <div className="mt-2 flex flex-wrap gap-2">
-            {(f.status === 'autorizada' || f.status === 'cancelada') && <a className="btn-secondary" href={`/api/fiscal/documents/${f.id}/danfe`} target="_blank" rel="noreferrer"><FileText className="h-4 w-4" /> DANFE (PDF)</a>}
+            {(f.status === 'autorizada' || f.status === 'cancelada') && <a className="btn-secondary" href={`/api/fiscal/documents/${f.id}/danfe`} target="_blank" rel="noreferrer"><FileText className="h-4 w-4" /> NF-e em PDF (DANFE)</a>}
+            {isOwner && (f.status === 'autorizada' || f.status === 'cancelada') && <a className="btn-secondary" href={`/api/fiscal/documents/${f.id}/xml`} download><FileText className="h-4 w-4" /> XML</a>}
             {isOwner && (f.status === 'rejeitada' || f.status === 'pendente') && s.status !== 'cancelada' && (
               <button className="btn-secondary" disabled={retry.isPending} onClick={() => retry.mutate()}><RefreshCw className="h-4 w-4" /> Reenviar nota</button>
             )}

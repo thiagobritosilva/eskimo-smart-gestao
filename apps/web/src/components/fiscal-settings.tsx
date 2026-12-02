@@ -115,7 +115,7 @@ function EmissionSwitch({ config }: { config: Overview['config'] }) {
   );
 }
 
-interface Doc { id: string; status: string; environment: string; number: string | null; series: string | null; access_key: string | null; sefaz_message: string | null; last_error: string | null; attempts: number; authorized_at: string | null; created_at: string; sale_number: string; net_amount: string; sold_at: string; operator_name: string | null }
+interface Doc { id: string; model?: string; status: string; environment: string; number: string | null; series: string | null; access_key: string | null; sefaz_message: string | null; last_error: string | null; attempts: number; authorized_at: string | null; created_at: string; sale_number: string; net_amount: string; sold_at: string; operator_name: string | null }
 const ST: Record<string, string> = { autorizada: 'bg-emerald-100 text-emerald-800', pendente: 'bg-amber-100 text-amber-900', rejeitada: 'bg-red-100 text-red-700', cancelada: 'bg-slate-200 text-slate-700' };
 
 function FiscalDocuments() {
@@ -127,7 +127,7 @@ function FiscalDocuments() {
     const res = await fetch(`/api/fiscal/documents/${d.id}/xml`, { credentials: 'include' });
     if (!res.ok) { alert('XML ainda não disponível.'); return; }
     const blob = await res.blob();
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `NFCe-${d.access_key ?? d.id}.xml`; a.click(); URL.revokeObjectURL(a.href);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${d.model === '55' ? 'NFe' : 'NFCe'}-${d.access_key ?? d.id}.xml`; a.click(); URL.revokeObjectURL(a.href);
   };
   return (
     <div className="space-y-2">
@@ -140,18 +140,19 @@ function FiscalDocuments() {
       {retry.error && <Alert>{errorMessage(retry.error)}</Alert>}
       <div className="max-h-96 overflow-auto rounded-lg border border-slate-200">
         <table className="min-w-full text-sm">
-          <thead className="sticky top-0 bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-2 py-2 text-left">Venda</th><th className="px-2 py-2 text-left">NFC-e</th><th className="px-2 py-2 text-left">Situação</th><th className="px-2 py-2 text-right">Valor</th><th /></tr></thead>
+          <thead className="sticky top-0 bg-slate-50 text-xs uppercase text-slate-500"><tr><th className="px-2 py-2 text-left">Venda</th><th className="px-2 py-2 text-left">Nota</th><th className="px-2 py-2 text-left">Situação</th><th className="px-2 py-2 text-right">Valor</th><th /></tr></thead>
           <tbody className="divide-y divide-slate-100">
             {q.data?.map((d) => (
               <tr key={d.id} className="align-top">
                 <td className="px-2 py-2">nº {d.sale_number}<div className="text-xs text-slate-500">{formatDateTime(d.sold_at)}{d.operator_name ? ` · ${d.operator_name}` : ''}</div></td>
-                <td className="px-2 py-2">{d.number ? `nº ${d.number} / série ${d.series}` : '—'}{d.environment === 'homologacao' && <div className="text-xs text-amber-700">homologação</div>}</td>
+                <td className="px-2 py-2">{d.model === '55' ? 'NF-e ' : 'NFC-e '}{d.number ? `nº ${d.number} / série ${d.series}` : '—'}{d.environment === 'homologacao' && <div className="text-xs text-amber-700">homologação</div>}</td>
                 <td className="px-2 py-2"><span className={`rounded px-1.5 py-0.5 text-xs ${ST[d.status] ?? ''}`}>{d.status}</span>
                   {(d.status === 'pendente' || d.status === 'rejeitada') && <div className="mt-0.5 max-w-xs text-xs text-slate-600">{d.sefaz_message ?? d.last_error}</div>}</td>
                 <td className="px-2 py-2 text-right tabular-nums">R$ {Number(d.net_amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>
                 <td className="whitespace-nowrap px-2 py-2 text-right">
                   {(d.status === 'pendente' || d.status === 'rejeitada') && <button className="btn-secondary px-2 py-1 text-xs" disabled={retry.isPending} onClick={() => retry.mutate(d.id)}>Reenviar</button>}
-                  {d.status === 'autorizada' && <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void xml(d)}>XML</button>}
+                  {(d.status === 'autorizada' || d.status === 'cancelada') && <a className="btn-ghost px-2 py-1 text-xs" href={`/api/fiscal/documents/${d.id}/danfe`} target="_blank" rel="noreferrer">{d.model === '55' ? 'PDF (DANFE)' : 'DANFE'}</a>}
+                  {(d.status === 'autorizada' || d.status === 'cancelada') && <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void xml(d)}>XML</button>}
                 </td>
               </tr>
             ))}

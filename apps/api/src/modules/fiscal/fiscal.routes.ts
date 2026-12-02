@@ -56,7 +56,7 @@ export async function fiscalRoutes(app: FastifyInstance) {
   app.get('/fiscal/documents/:id/danfe', { preHandler: view }, async (req, reply) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);
     const x = await nfe.downloadDanfe(id);
-    reply.header('Content-Type', 'application/pdf').header('Content-Disposition', `inline; filename="${x.filename}"`);
+    reply.header('Content-Type', x.contentType).header('Content-Disposition', `inline; filename="${x.filename}"`);
     return x.pdf;
   });
 }
