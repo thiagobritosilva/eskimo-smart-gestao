@@ -300,4 +300,24 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     expect((await getPool().query('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0].status).toBe('cancelado');
     expect((await call(owner.cookie, 'POST', `/carts/${cart.id}/rentals`, { renterName: 'Outro', startedOn: day, idempotencyKey: `y-${Date.now()}` })).statusCode).toBe(201);
   });
+
+  it('a prazo com aluguel: boletos cobrem venda + aluguel e cada parcela é repartida (duplicata só com a parte da venda)', async () => {
+    const cart = (await getPool().query(`SELECT l.id FROM locations l JOIN carts c ON c.location_id = l.id WHERE c.status = 'operando' ORDER BY l.sort_order DESC LIMIT 1`)).rows[0];
+    const d1 = addDays(5); const d2 = addDays(35);
+    const base = { clientId: clientPJ, delivered: true, items: [{ productId: prod, quantity: '10', unitPrice: '3.00' }], freight: '10.00', cartRental: { cartId: cart.id, startedOn: '2031-03-20', amount: '60.00' } };
+    // soma errada: mensagem explica venda + aluguel
+    const bad = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, idempotencyKey: randomUUID(), payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: d1, amount: '50.00' }] } });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error.message).toMatch(/total a receber \(R\$ 100,00 = venda com frete R\$ 40,00 \+ aluguel R\$ 60,00\)/);
+    calls.length = 0;
+    const v = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, idempotencyKey: randomUUID(), payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: d1, amount: '30.00' }, { dueDate: d2, amount: '70.00' }] } });
+    expect(v.statusCode, v.body).toBe(200);
+    const s = v.json();
+    expect(s.net_amount).toBe('40.00');
+    expect(s.installments.map((i: { due_date: string; amount: string }) => [i.due_date, i.amount])).toEqual([[d1, '12.00'], [d2, '28.00']]);
+    expect(s.cart_rental.installments).toEqual([{ due_date: d1, amount: '18.00' }, { due_date: d2, amount: '42.00' }]);
+    const post = calls.find((c) => c.method === 'POST')!;
+    expect(post.body.duplicatas).toEqual([{ numero: '001', data_vencimento: d1, valor: '12.00' }, { numero: '002', data_vencimento: d2, valor: '28.00' }]);
+    await call(owner.cookie, 'POST', `/wholesale/sales/${s.id}/cancel`, { reason: 'Teste de parcelas com aluguel' });
+  });
 });

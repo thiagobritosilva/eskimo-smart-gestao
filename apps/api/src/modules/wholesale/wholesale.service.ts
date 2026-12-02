@@ -167,10 +167,33 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     // pagamento
     const methods = new Set((await db.query<{ code: string }>('SELECT code FROM payment_methods WHERE is_active')).rows.map((r) => r.code));
     if (!methods.has(input.payment.methodCode)) throw Errors.badRequest('Forma de pagamento inválida.');
+    // a prazo: as parcelas (boletos) cobrem o total a receber = venda com frete + aluguel do carrinho (se houver).
+    // Cada parcela é repartida proporcionalmente: parte da venda (duplicata da NF-e) e parte do aluguel (fora da NF-e).
+    const rentC = input.cartRental ? toCents(input.cartRental.amount) : 0;
+    let saleInst: { dueDate: string; amount: string }[] = [];
+    let rentInst: { dueDate: string; amount: string }[] | null = null;
     if (input.payment.mode === 'prazo') {
-      const sum = input.payment.installments.reduce((t, i) => t + toCents(i.amount), 0);
-      if (sum !== net) throw Errors.badRequest(`A soma das parcelas (R$ ${fromCents(sum).replace('.', ',')}) deve ser igual ao total da venda com frete (R$ ${fromCents(net).replace('.', ',')}). O aluguel do carrinho é cobrado à parte.`);
-      if (input.payment.installments.some((i) => i.dueDate < todaySP())) throw Errors.badRequest('Venda a prazo: o vencimento não pode ser anterior a hoje.');
+      const inst = input.payment.installments;
+      const sum = inst.reduce((t, i) => t + toCents(i.amount), 0);
+      const brl = (c: number) => `R$ ${fromCents(c).replace('.', ',')}`;
+      if (sum !== net + rentC && sum !== net) {
+        throw Errors.badRequest(rentC
+          ? `A soma das parcelas (${brl(sum)}) deve ser igual ao total a receber (${brl(net + rentC)} = venda com frete ${brl(net)} + aluguel ${brl(rentC)}).`
+          : `A soma das parcelas (${brl(sum)}) deve ser igual ao total da venda com frete (${brl(net)}).`);
+      }
+      if (inst.some((i) => i.dueDate < todaySP())) throw Errors.badRequest('Venda a prazo: o vencimento não pode ser anterior a hoje.');
+      if (rentC && sum === net + rentC) {
+        let acc = 0;
+        const parts = inst.map((i, k) => {
+          const a = toCents(i.amount);
+          const sp = k === inst.length - 1 ? net - acc : Math.min(a, Math.round((a * net) / (net + rentC)));
+          acc += sp;
+          return { dueDate: i.dueDate, sale: sp, rent: a - sp };
+        });
+        if (parts.some((x) => x.sale < 0 || x.rent < 0)) throw Errors.badRequest('Não foi possível repartir as parcelas entre venda e aluguel. Ajuste os valores das parcelas.');
+        saleInst = parts.filter((x) => x.sale > 0).map((x) => ({ dueDate: x.dueDate, amount: fromCents(x.sale) }));
+        rentInst = parts.filter((x) => x.rent > 0).map((x) => ({ dueDate: x.dueDate, amount: fromCents(x.rent) }));
+      } else saleInst = inst; // parcelas só da venda (o aluguel vence com a 1ª parcela)
     }
 
     const number = (await db.query<{ n: string }>(`SELECT nextval('wholesale_sale_number_seq')::text AS n`)).rows[0]!.n;
@@ -204,13 +227,13 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     };
     const t = input.payment.mode === 'avista'
       ? await createTitleInDb(db, elevate(actor, 'finance.manage'), { ...base, plan: { count: 1, firstDueDate: todaySP() }, settleNow: { accountId: input.payment.accountId } })
-      : await createTitleInDb(db, elevate(actor, 'finance.manage'), { ...base, installments: input.payment.installments });
+      : await createTitleInDb(db, elevate(actor, 'finance.manage'), { ...base, installments: saleInst });
     await db.query(
       `INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount, change_amount, settled_title_id) VALUES ($1, $2, $3, $4, 0, $5)`,
       [saleId, NFCE[input.payment.methodCode] ?? '99', input.payment.methodCode, fromCents(net), t.id],
     );
     await db.query('UPDATE sales SET consolidated_at = now(), replaces_sale_id = $2 WHERE id = $1', [saleId, replacesSaleId]); // o recebível já foi criado aqui
-    if (input.cartRental) await rentCartWithSale(db, actor, saleId, number, client, input);
+    if (input.cartRental) await rentCartWithSale(db, actor, saleId, number, client, input, rentInst);
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, { action: 'wholesale.sale', entity: 'sale', entityId: saleId,
       metadata: { number, client: client.name, total: fromCents(net), discount: fromCents(discount), payment: input.payment, delivered: input.delivered, stock } });
@@ -218,7 +241,7 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
 }
 
 /** Aluguel de carrinho lançado com a venda: reserva (sem sobreposição) + conta a receber própria, com o mesmo pagamento. */
-async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: string, client: { id: string; name: string; legal_name: string | null; document: string | null }, input: WholesaleInput) {
+async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: string, client: { id: string; name: string; legal_name: string | null; document: string | null }, input: WholesaleInput, rentInst: { dueDate: string; amount: string }[] | null) {
   const r = input.cartRental!;
   const amount = toCents(r.amount);
   if (!(amount > 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho.');
@@ -245,6 +268,7 @@ async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: st
   };
   const t = input.payment.mode === 'avista'
     ? await createTitleInDb(db, fin, { ...base, plan: { count: 1, firstDueDate: todaySP() }, settleNow: { accountId: input.payment.accountId } })
+    : rentInst ? await createTitleInDb(db, fin, { ...base, installments: rentInst })
     : await createTitleInDb(db, fin, { ...base, plan: { count: 1, firstDueDate: input.payment.installments[0]!.dueDate } });
   await db.query(
     `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, started_on, expected_return, amount, billing_period, title_id, notes, idempotency_key, created_by, sale_id)
@@ -262,7 +286,8 @@ export async function getWholesaleSale(id: string) {
             c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,
             l.code AS location_code, l.name AS location_name, s.stock_location_id, s.replaces_sale_id, s.freight_amount::text,
             (SELECT jsonb_build_object('id', r.id, 'cart_id', r.cart_id, 'cart_code', cl.code, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text,
-                                       'amount', r.amount::text, 'billing_period', r.billing_period, 'cancelled', r.cancelled_at IS NOT NULL)
+                                       'amount', r.amount::text, 'billing_period', r.billing_period, 'cancelled', r.cancelled_at IS NOT NULL,
+                                       'installments', (SELECT json_agg(json_build_object('due_date', fi.due_date::text, 'amount', fi.amount::text) ORDER BY fi.number) FROM financial_installments fi WHERE fi.title_id = r.title_id))
              FROM cart_rentals r JOIN locations cl ON cl.id = r.cart_id WHERE r.sale_id = s.id ORDER BY r.created_at LIMIT 1) AS cart_rental,
             (SELECT o.document_number FROM sales o WHERE o.id = s.replaces_sale_id) AS replaces_number,
             (SELECT n.document_number FROM sales n WHERE n.replaces_sale_id = s.id) AS replaced_by_number,

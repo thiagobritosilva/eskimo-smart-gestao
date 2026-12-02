@@ -707,3 +707,11 @@ com impacto e estratégia de preservação de dados.
 - Passo "Vendas feitas no outro sistema" **removido** da tela (a implantação terminou; o servidor continua aceitando para histórico).
 - Passo 2 (dinheiro na gaveta, contagem às cegas) e passo 3 (finalizar) seguem iguais. Nenhum valor é alterado pelo caixa;
   correções continuam pelo financeiro/Proprietário ("Corrigir pagamento", com motivo e auditoria).
+
+## Venda a prazo com aluguel: boletos cobrem venda + aluguel (sem migration) (2026-12-02)
+- Na venda a cliente **a prazo** com aluguel de carrinho, as parcelas (boletos) agora somam o **total a receber**
+  (venda com frete + aluguel). Botões 1x–4x e mudanças de frete/aluguel/produtos refazem as parcelas automaticamente.
+- No servidor, cada parcela é repartida na proporção venda/aluguel (centavos de arredondamento na última parcela da venda):
+  a parte da venda vira o título da venda e a **duplicata da NF-e** (a NF-e não inclui a locação); a parte do aluguel vira as
+  parcelas do título "Aluguel de carrinhos", com os mesmos vencimentos. Ao alterar a venda, as parcelas voltam somadas por vencimento.
+- Compatível: parcelas que somam só a venda continuam aceitas (aluguel vence com a 1ª parcela).

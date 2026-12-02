@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
@@ -35,7 +35,7 @@ interface SaleDetail {
   client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   company: MirrorSale['company'];
   client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string; payment_term: 'avista' | 'prazo' | null;
-  cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean } | null;
+  cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
   replaces_sale_id: string | null; replaces_number: string | null; replaced_by_id: string | null; replaced_by_number: string | null;
   items: { line_no: number; product_id: string | null; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
   installments: { due_date: string; amount: string; settled: string; method_name: string | null; title_status: string }[];
@@ -281,7 +281,15 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const [mode, setMode] = useState<'avista' | 'prazo'>(editPrazo ? 'prazo' : 'avista');
   const [methodCode, setMethodCode] = useState(edit?.method_code ?? 'pix');
   const [accountId, setAccountId] = useState(edit?.account_id ?? '');
-  const [parts, setParts] = useState<{ dueDate: string; amount: string }[]>(editPrazo ? edit!.installments.map((i) => ({ dueDate: i.due_date, amount: fromDec(i.amount) })) : [{ dueDate: addDays(30), amount: '' }]);
+  const [parts, setParts] = useState<{ dueDate: string; amount: string }[]>(() => {
+    if (!editPrazo) return [{ dueDate: addDays(30), amount: '' }];
+    // parcela = parte da venda + parte do aluguel com o mesmo vencimento (boleto único ao cliente)
+    const byDate = new Map<string, number>();
+    const add = (d: string, a: string) => byDate.set(d, (byDate.get(d) ?? 0) + Math.round(Number(a) * 100));
+    edit!.installments.forEach((i) => add(i.due_date, i.amount));
+    if (edit!.cart_rental && !edit!.cart_rental.cancelled) (edit!.cart_rental.installments ?? []).forEach((i) => add(i.due_date, i.amount));
+    return [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, c]) => ({ dueDate: d, amount: fromDec((c / 100).toFixed(2)) }));
+  });
   const [notes, setNotes] = useState(edit?.notes ?? '');
   const [freight, setFreight] = useState(edit ? fromDec(edit.freight_amount ?? '0') : '');
   // aluguel de carrinho junto com a venda (fora da NF-e)
@@ -303,10 +311,18 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const net = Math.max(gross - cents(discount), 0) + cents(freight); // total da NF-e (com frete)
   const rentCents = rentOn ? cents(rent.amount) : 0;
   const partsSum = parts.reduce((t, p) => t + cents(p.amount), 0);
-  const split = (n: number) => {
-    const each = Math.floor(net / n);
-    setParts(Array.from({ length: n }, (_, i) => ({ dueDate: parts[i]?.dueDate || addDays(30 * (i + 1)), amount: brl(i === n - 1 ? net - each * (n - 1) : each).replace('.', ',') })));
+  const toReceive = net + rentCents; // os boletos cobrem a venda (com frete) + o aluguel do carrinho
+  const split = (n: number, total = toReceive) => {
+    const each = Math.floor(total / n);
+    setParts((cur) => Array.from({ length: n }, (_, i) => ({ dueDate: cur[i]?.dueDate || addDays(30 * (i + 1)), amount: brl(i === n - 1 ? total - each * (n - 1) : each).replace('.', ',') })));
   };
+  // total mudou (produto, desconto, frete ou aluguel): refaz as parcelas mantendo quantidade e vencimentos
+  const firstTotal = useRef(true);
+  useEffect(() => {
+    if (firstTotal.current) { firstTotal.current = false; return; }
+    if (mode === 'prazo') split(parts.length || 1, toReceive);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toReceive]);
   const save = useMutation({
     mutationFn: () => {
       const sale = {
@@ -322,7 +338,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
     onSuccess: (s) => { void qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(s.id); },
   });
   if (opts.isLoading || clients.isLoading || !o) return <Spinner />;
-  const prazoOk = mode === 'avista' || (partsSum === net && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()));
+  const prazoOk = mode === 'avista' || (partsSum === toReceive && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()));
   const rentOk = !rentOn || (!!rent.cartId && rentCents > 0);
   const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
@@ -444,7 +460,8 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
               </div>
             ))}
             {parts.some((p) => !p.dueDate || p.dueDate < todayYMD()) && <div className="text-xs text-red-700">Informe o vencimento de cada parcela (pode ser hoje, não pode ser data passada).</div>}
-            {partsSum !== net && <div className="text-xs text-red-700">As parcelas somam {formatMoney(partsSum / 100)}; o total da venda é {formatMoney(net / 100)}.</div>}
+            {partsSum !== toReceive && <div className="text-xs text-red-700">As parcelas somam {formatMoney(partsSum / 100)}; o total a receber é {formatMoney(toReceive / 100)}{rentCents > 0 ? ` (venda ${formatMoney(net / 100)} + aluguel ${formatMoney(rentCents / 100)})` : ''}.</div>}
+            {rentCents > 0 && <div className="text-xs text-slate-500">Cada boleto inclui a venda e o aluguel. No sistema, cada parcela é repartida na proporção: a parte da venda vai como duplicata na NF-e; a do aluguel fica em "Aluguel de carrinhos".</div>}
           </div>
         )}
       </section>
