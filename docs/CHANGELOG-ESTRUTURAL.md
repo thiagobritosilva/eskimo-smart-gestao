@@ -825,3 +825,10 @@ com impacto e estratégia de preservação de dados.
 - Confirmado e testado: o pedido pago é **venda da sessão** em que foi recebido — entra nos totais por forma da conferência do
   fechamento, o dinheiro entra no esperado da gaveta e o caixa fecha sem diferença. Pedido só separado (sem pagamento) não mexe no caixa.
 - Lista de vendas do turno (fechamento e "Vendas") mostra "Pedido nº X" e, se for o caso, "nota pendente".
+
+## Caixa: só "pedido pago" (sem migration) (2026-12-02)
+- Para não confundir os caixas, "Gerar pedido pago" é a única opção: separa/baixa a mercadoria, recebe o pagamento na hora
+  (venda do dia, entra no fechamento) e a nota sai na entrega (Pedidos › Emitir nota). Removidos da tela "Só separar" e a
+  previsão de pagamento.
+- Pedido cujo pagamento não foi concluído (ex.: janela de pagamento fechada) fica em Pedidos › "Aguardando pagamento" →
+  "Receber pagamento" (também com nota na entrega); o Proprietário pode cancelar. Aviso e painel do Financeiro renomeados.

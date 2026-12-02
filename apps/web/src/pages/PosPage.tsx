@@ -548,7 +548,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
             <button className="btn-secondary" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('discount')}>Desconto (F9)</button>
             <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm(order ? `Tirar o pedido nº ${order.number} do caixa? (O pedido continua separado; cancele em Pedidos se o cliente desistiu.)` : 'Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); setOrder(null); setCustomer(null); } }}>Limpar venda</button>
             <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} disabled={!!order} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
-            <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!discount} onClick={() => setDialog('newOrder')} title="Separa a mercadoria para o cliente aprovar; sem pagamento e sem nota"><ClipboardList className="h-4 w-4" /> Gerar pedido (cliente aprovar)</button>
+            <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!discount} onClick={() => setDialog('newOrder')} title="Recebe o pagamento agora, separa a mercadoria e a nota fiscal sai na entrega"><ClipboardList className="h-4 w-4" /> Gerar pedido pago</button>
             {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
           </div>
           {st.summary && (
@@ -594,12 +594,12 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       <Modal open={dialog === 'sales'} size="lg" title="Vendas desta sessão" onClose={() => setDialog(null)}>
         {dialog === 'sales' && <SessionSales terminalId={terminalId} owner={owner} />}
       </Modal>
-      <Modal open={dialog === 'newOrder'} size="lg" title="Gerar pedido para o cliente aprovar" dismissible={false} onClose={() => setDialog(null)}>
+      <Modal open={dialog === 'newOrder'} size="lg" title="Gerar pedido pago" dismissible={false} onClose={() => setDialog(null)}>
         {dialog === 'newOrder' && <NewOrderForm terminalId={terminalId} initialCustomer={customer} items={cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty) }))}
           onDone={(o, paid) => { setDialog(null); if (o && paid) { chargeOrder(o, true); return; } if (o) { setCart([]); setCustomer(null); setMsg({ kind: 'warning', text: `Pedido nº ${o.number} gerado: mercadoria separada (${formatMoney(o.total_amount)}). Quando o cliente aprovar, abra Pedidos › Passar no caixa.` }); void qc.invalidateQueries({ queryKey: ['pos'] }); } }} />}
       </Modal>
       <Modal open={dialog === 'orders'} size="xl" title="Pedidos (pré-venda)" onClose={() => setDialog(null)}>
-        {dialog === 'orders' && <OrdersList onCharge={(o) => { if (cart.length && !order && !confirm('Há itens no caixa. Substituir pelos itens do pedido?')) return; chargeOrder(o); }} />}
+        {dialog === 'orders' && <OrdersList onCharge={(o) => { if (cart.length && !order && !confirm('Há itens no caixa. Substituir pelos itens do pedido?')) return; chargeOrder(o, true); }} />}
       </Modal>
       <Modal open={dialog === 'ifoodCart'} size="lg" title="Finalizar como pedido iFood" dismissible={false} onClose={() => setDialog(null)}>
         {dialog === 'ifoodCart' && <IfoodFromCart cart={cart} onDone={(code) => { setDialog(null); if (code) { setCart([]); setDiscount(null); setCustomer(null); setMsg({ kind: 'warning', text: `Pedido iFood ${code} lançado: estoque baixado. O dinheiro vem no repasse do iFood (não entra na gaveta).` }); void state.refetch(); } }} />}

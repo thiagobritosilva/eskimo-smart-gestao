@@ -54,7 +54,7 @@ export function NewOrderForm({ terminalId, items, initialCustomer, onDone }: {
 }) {
   const [f, setF] = useState({ name: initialCustomer?.name ?? '', document: initialCustomer?.document ?? '', phone: '', notes: '', expected: todayYMD() });
   const [key] = useState(() => crypto.randomUUID());
-  const [paid, setPaid] = useState(false);
+  const paid = true; // o caixa só gera pedido PAGO (recebe na hora; nota na entrega)
   const m = useMutation({
     mutationFn: (_paid: boolean) => api.post<PosOrder>('/pos/orders', {
       terminalId, idempotencyKey: key, items, customerName: f.name.trim() || null, customerDocument: f.document.replace(/\D/g, '') || null,
@@ -64,19 +64,17 @@ export function NewOrderForm({ terminalId, items, initialCustomer, onDone }: {
   });
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(paid); }}>
-      <p className="text-sm text-slate-600">O pedido <b>dá baixa no estoque na hora</b> (a mercadoria fica separada) e o valor entra no <b>Financeiro como previsão de entrada</b>. Não é venda: não recebe pagamento e não emite nota. Quando o cliente aprovar, abra <b>Pedidos</b> e passe no caixa — aí sai a venda com a nota.<br /><b>Cliente pagou agora?</b> Use "Cliente pagou — receber agora": o pagamento entra no caixa na hora e a nota fiscal fica <b>pendente para a entrega</b> (Pedidos › Emitir nota).</p>
+      <p className="text-sm text-slate-600">O pedido <b>dá baixa no estoque na hora</b> (mercadoria separada) e o <b>pagamento é recebido agora</b>, entrando no caixa do dia. O cliente leva o comprovante do pedido. A <b>nota fiscal sai na entrega</b>: Pedidos › Emitir nota — a mercadoria não sai sem ela.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Cliente"><input className="input" autoFocus maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Nome (opcional)" /></Field>
         <Field label="Telefone / WhatsApp"><input className="input" maxLength={30} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
         <Field label="CPF / CNPJ (opcional)"><input className="input" inputMode="numeric" value={f.document} onChange={(e) => setF({ ...f, document: e.target.value })} /></Field>
         <Field label="Observação"><input className="input" maxLength={500} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Field>
-        <Field label="Previsão de pagamento" hint="Entra no Financeiro como previsão de entrada."><input type="date" className="input" min={todayYMD()} value={f.expected} onChange={(e) => setF({ ...f, expected: e.target.value })} /></Field>
       </div>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
       <div className="flex justify-end gap-2">
         <button type="button" className="btn-secondary" onClick={() => onDone(null)}>Voltar</button>
-        <button className="btn-secondary" disabled={m.isPending} onClick={() => setPaid(false)}>{m.isPending && !paid ? 'Separando…' : 'Só separar (cliente vai aprovar)'}</button>
-        <button className="btn-primary" disabled={m.isPending} onClick={() => setPaid(true)}>{m.isPending && paid ? 'Separando…' : 'Cliente pagou — receber agora'}</button>
+        <button className="btn-primary" disabled={m.isPending}>{m.isPending ? 'Separando…' : 'Gerar pedido e receber o pagamento'}</button>
       </div>
     </form>
   );
@@ -86,7 +84,7 @@ export function NewOrderForm({ terminalId, items, initialCustomer, onDone }: {
 export function OrdersList({ onCharge }: { onCharge: (o: PosOrder) => void }) {
   const qc = useQueryClient();
   const owner = useIsOwner(); // cancelar pedido: somente Proprietários
-  const [status, setStatus] = useState<'aberto' | 'vendido' | 'cancelado' | 'todos'>('aberto');
+  const [status, setStatus] = useState<'aberto' | 'vendido' | 'cancelado' | 'todos'>('vendido');
   const list = useQuery({ queryKey: ['pos', 'orders', status], queryFn: () => api.get<OrderRow[]>(`/pos/orders?status=${status}`) });
   const [cancelling, setCancelling] = useState<OrderRow | null>(null);
   const [reason, setReason] = useState('');
@@ -104,9 +102,9 @@ export function OrdersList({ onCharge }: { onCharge: (o: PosOrder) => void }) {
   return (
     <div className="space-y-3 text-sm">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-slate-600">{status === 'vendido' ? 'Pedidos pagos: emita a nota na entrega da mercadoria.' : 'Pedidos com mercadoria separada aguardando o cliente.'}</p>
+        <p className="text-slate-600">{status === 'vendido' ? 'Pedidos pagos: emita a nota na entrega da mercadoria.' : status === 'aberto' ? 'Pedidos com mercadoria separada cujo pagamento não foi concluído: receba o pagamento.' : 'Pedidos.'}</p>
         <select className="input w-auto py-1" value={status} onChange={(e) => setStatus(e.target.value as typeof status)}>
-          <option value="aberto">Abertos</option><option value="vendido">Vendidos / pagos</option><option value="cancelado">Cancelados</option><option value="todos">Todos</option>
+          <option value="vendido">Pagos</option><option value="aberto">Aguardando pagamento</option><option value="cancelado">Cancelados</option><option value="todos">Todos</option>
         </select>
       </div>
       {err && <Alert>{err}</Alert>}
@@ -135,7 +133,7 @@ export function OrdersList({ onCharge }: { onCharge: (o: PosOrder) => void }) {
                   <td className="whitespace-nowrap px-3 py-2 text-right">
                     <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void load(o.id).then(printOrder).catch((e) => setErr(errorMessage(e)))}><Printer className="h-3.5 w-3.5" /> Imprimir</button>
                     {o.status === 'vendido' && o.sale_id && o.sale_status !== 'cancelada' && o.fiscal_deferred && o.fiscal_status !== 'autorizada' && <button className="btn-primary px-2 py-1 text-xs" disabled={emit.isPending} onClick={() => emit.mutate(o.sale_id!)}>{emit.isPending ? 'Emitindo…' : 'Emitir nota (entrega)'}</button>}
-                    {o.status === 'aberto' && <button className="btn-primary px-2 py-1 text-xs" onClick={() => void load(o.id).then(onCharge).catch((e) => setErr(errorMessage(e)))}><ShoppingCart className="h-3.5 w-3.5" /> Passar no caixa</button>}
+                    {o.status === 'aberto' && <button className="btn-primary px-2 py-1 text-xs" onClick={() => void load(o.id).then(onCharge).catch((e) => setErr(errorMessage(e)))}><ShoppingCart className="h-3.5 w-3.5" /> Receber pagamento</button>}
                     {o.status === 'aberto' && owner && <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => { setCancelling(o); setReason(''); }}><X className="h-3.5 w-3.5" /> Cancelar</button>}
                   </td>
                 </tr>

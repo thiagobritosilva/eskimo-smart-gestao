@@ -440,8 +440,8 @@ function OrdersForecast() {
   const total = q.data.reduce((t, o) => t + num(o.total_amount), 0);
   return (
     <div className="card mb-4 p-3 text-sm">
-      <div className="mb-1 flex items-center justify-between"><span className="font-semibold">Pedidos do caixa — previsão de entrada</span><span className="font-semibold tabular-nums">{formatMoney(total)}</span></div>
-      <p className="mb-2 text-xs text-slate-500">Mercadoria separada aguardando o cliente aprovar. Não é conta a receber nem receita: o recebimento (e a nota) acontece quando o pedido passa no caixa. Entra no fluxo de caixa previsto.</p>
+      <div className="mb-1 flex items-center justify-between"><span className="font-semibold">Pedidos do caixa aguardando pagamento</span><span className="font-semibold tabular-nums">{formatMoney(total)}</span></div>
+      <p className="mb-2 text-xs text-slate-500">Mercadoria separada com o pagamento não concluído no caixa. Não é conta a receber nem receita: o recebimento acontece no caixa (Pedidos › Receber pagamento). Entra no fluxo de caixa previsto.</p>
       <div className="divide-y divide-slate-100">
         {q.data.map((o) => <div key={o.id} className="flex justify-between py-1"><span>Pedido nº {o.number}{o.customer_name ? ` · ${o.customer_name}` : ''} <span className="text-xs text-slate-500">· previsão {o.expected_payment_date ? formatDate(o.expected_payment_date) : '—'} · caixa {o.terminal_code}</span></span><span className="tabular-nums">{formatMoney(o.total_amount)}</span></div>)}
       </div>

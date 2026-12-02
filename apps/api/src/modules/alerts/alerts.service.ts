@@ -363,8 +363,8 @@ async function openOrders(db: Queryable): Promise<AlertGroup[]> {
   );
   if (!rows.length) return [];
   return [{
-    key: 'pos_orders_open', title: 'Pedidos separados aguardando o cliente', severity: rows.some((r) => r.days >= 3) ? 'atencao' : 'info',
-    description: 'Mercadoria separada no estoque ("Separado para pedidos"). Aprovado: passe no caixa (venda + NFC-e). Não aprovado: cancele para voltar ao estoque.',
+    key: 'pos_orders_open', title: 'Pedidos separados aguardando pagamento', severity: rows.some((r) => r.days >= 3) ? 'atencao' : 'info',
+    description: 'Mercadoria separada ("Separado para pedidos") sem o pagamento concluído. Receba em Caixa › Pedidos › Aguardando pagamento, ou o Proprietário cancela para voltar ao estoque.',
     count: rows.length, link: '/caixa',
     rows: rows.slice(0, LIMIT).map((r) => ({ id: r.id, label: `Pedido nº ${r.number}${r.customer ? ` · ${r.customer}` : ''}`, detail: r.days ? `há ${r.days} dia(s)` : 'hoje', value: r.total, date: r.day, link: '/caixa', severity: (r.days >= 3 ? 'atencao' : 'info') as Severity })),
   }];
