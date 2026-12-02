@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { parseDanfeXml } from './danfe.data.js';
 import { auditCtx, requireOwner } from '../../lib/http.js';
 import { parse } from '../../lib/validation.js';
 import * as svc from './fiscal.service.js';
@@ -52,6 +53,12 @@ export async function fiscalRoutes(app: FastifyInstance) {
     const x = await nfce.downloadXml(id);
     reply.header('Content-Type', 'application/xml; charset=utf-8').header('Content-Disposition', `attachment; filename="${x.filename}"`);
     return x.xml;
+  });
+  // dados do DANFE (layout clássico) lidos do XML autorizado — quem vê a nota pode imprimir
+  app.get('/fiscal/documents/:id/danfe-data', { preHandler: view }, async (req) => {
+    const { id } = parse(z.object({ id: uuidSchema }), req.params);
+    const x = await nfce.downloadXml(id);
+    return parseDanfeXml(x.xml);
   });
   app.get('/fiscal/documents/:id/danfe', { preHandler: view }, async (req, reply) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);

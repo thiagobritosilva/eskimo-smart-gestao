@@ -766,3 +766,11 @@ com impacto e estratégia de preservação de dados.
 - Configurações › Nota fiscal › Notas emitidas: botão **PDF (DANFE)** ao lado do XML (autorizadas e canceladas); coluna mostra
   NF-e ou NFC-e; XML baixa com o nome do modelo certo. Venda a cliente: "NF-e em PDF (DANFE)" e **XML** (Proprietário).
 - `GET /fiscal/documents/:id/danfe` devolve o tipo conforme o conteúdo (NF-e em PDF; DANFE da NFC-e que a Focus entrega em HTML).
+
+## DANFE no layout clássico, gerado do XML autorizado (sem migration) (2026-12-02)
+- `GET /fiscal/documents/:id/danfe-data`: lê o **XML autorizado** (nfeProc) da Focus e devolve os dados do DANFE (emitente,
+  destinatário, itens com EAN, totais incl. PIS/COFINS/V.Tot.Trib., fatura/duplicatas, transporte/volumes, protocolo, infCpl).
+  Nada é recalculado: o DANFE reflete exatamente a nota autorizada.
+- Tela: "DANFE (imprimir / PDF)" na venda a cliente e "PDF (DANFE)" em Notas emitidas desenham o DANFE retrato no estilo da
+  nota do sistema anterior (código de barras CODE-128C da chave, tarja "SEM VALOR FISCAL" em homologação e "NF-e CANCELADA"
+  quando cancelada). O DANFE da Focus continua disponível ("DANFE modelo Focus").

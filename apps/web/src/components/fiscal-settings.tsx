@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Circle, FileText, KeyRound, ShieldAlert } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { formatDateTime } from '../lib/format';
+import { openDanfe } from './danfe';
 import { Alert, Field, Spinner } from './ui';
 
 type Env = 'homologacao' | 'producao';
@@ -151,7 +152,9 @@ function FiscalDocuments() {
                 <td className="px-2 py-2 text-right tabular-nums">R$ {Number(d.net_amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>
                 <td className="whitespace-nowrap px-2 py-2 text-right">
                   {(d.status === 'pendente' || d.status === 'rejeitada') && <button className="btn-secondary px-2 py-1 text-xs" disabled={retry.isPending} onClick={() => retry.mutate(d.id)}>Reenviar</button>}
-                  {(d.status === 'autorizada' || d.status === 'cancelada') && <a className="btn-ghost px-2 py-1 text-xs" href={`/api/fiscal/documents/${d.id}/danfe`} target="_blank" rel="noreferrer">{d.model === '55' ? 'PDF (DANFE)' : 'DANFE'}</a>}
+                  {(d.status === 'autorizada' || d.status === 'cancelada') && (d.model === '55'
+                    ? <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void openDanfe(d.id, d.status === 'cancelada')}>PDF (DANFE)</button>
+                    : <a className="btn-ghost px-2 py-1 text-xs" href={`/api/fiscal/documents/${d.id}/danfe`} target="_blank" rel="noreferrer">DANFE</a>)}
                   {(d.status === 'autorizada' || d.status === 'cancelada') && <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void xml(d)}>XML</button>}
                 </td>
               </tr>

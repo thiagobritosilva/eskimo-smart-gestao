@@ -10,6 +10,7 @@ import { useIsOwner } from '../lib/auth';
 import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, todayYMD, toDecimal } from '../lib/format';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { printSaleMirror, type MirrorSale } from '../components/sale-mirror';
+import { openDanfe } from '../components/danfe';
 
 interface Client {
   id: string; name: string; legal_name: string | null; person_type: 'PJ' | 'PF' | null; document: string | null; ie: string | null; ie_indicator: '1' | '2' | '9' | null;
@@ -246,7 +247,8 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
           {f.access_key && <div className="break-all font-mono text-xs text-slate-500">{f.access_key}</div>}
           {(f.status === 'rejeitada' || f.status === 'pendente') && (f.last_error || f.sefaz_message) && <div className="mt-1 text-xs text-red-700">{f.last_error || f.sefaz_message}</div>}
           <div className="mt-2 flex flex-wrap gap-2">
-            {(f.status === 'autorizada' || f.status === 'cancelada') && <a className="btn-secondary" href={`/api/fiscal/documents/${f.id}/danfe`} target="_blank" rel="noreferrer"><FileText className="h-4 w-4" /> NF-e em PDF (DANFE)</a>}
+            {(f.status === 'autorizada' || f.status === 'cancelada') && <button className="btn-secondary" onClick={() => void openDanfe(f.id, f.status === 'cancelada')}><Printer className="h-4 w-4" /> DANFE (imprimir / PDF)</button>}
+            {(f.status === 'autorizada' || f.status === 'cancelada') && <a className="btn-ghost" href={`/api/fiscal/documents/${f.id}/danfe`} target="_blank" rel="noreferrer"><FileText className="h-4 w-4" /> DANFE modelo Focus</a>}
             {isOwner && (f.status === 'autorizada' || f.status === 'cancelada') && <a className="btn-secondary" href={`/api/fiscal/documents/${f.id}/xml`} download><FileText className="h-4 w-4" /> XML</a>}
             {isOwner && (f.status === 'rejeitada' || f.status === 'pendente') && s.status !== 'cancelada' && (
               <button className="btn-secondary" disabled={retry.isPending} onClick={() => retry.mutate()}><RefreshCw className="h-4 w-4" /> Reenviar nota</button>
