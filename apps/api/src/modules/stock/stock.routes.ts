@@ -117,6 +117,20 @@ export async function stockRoutes(app: FastifyInstance) {
     carts.maskRentalValues(await carts.listRentals(parse(idParams, req.params).id), actorOf(req)),
   );
   app.get('/carts/rentable', { preHandler: requirePermission('carts.rent') }, async () => carts.rentableCarts());
+  const range = z.object({ from: dateStr, to: dateStr }).refine((q) => q.from <= q.to, 'Período inválido.');
+  app.get('/carts/availability', { preHandler: requirePermission('carts.rent') }, async (req) => {
+    const q = parse(range, req.query);
+    return carts.availableCarts(q.from, q.to);
+  });
+  app.get('/carts/availability/days', { preHandler: requirePermission('carts.rent') }, async (req) => {
+    const q = parse(range.refine((x) => (Date.parse(x.to) - Date.parse(x.from)) / 86400000 <= 400, 'Máximo de 400 dias.'), req.query);
+    return carts.availabilityByDay(q.from, q.to);
+  });
+  app.post('/cart-rentals/:id/cancel', { preHandler: requirePermission('carts.rent') }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    const { reason } = parse(z.object({ reason: z.string().trim().min(3, 'Informe o motivo.').max(300) }), req.body);
+    return carts.cancelRental(actorOf(req), id, reason);
+  });
   app.post('/carts/:id/rentals', { preHandler: requirePermission('carts.rent') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
     const body = parse(

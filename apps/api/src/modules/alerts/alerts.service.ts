@@ -300,7 +300,7 @@ async function cartsLate(db: Queryable): Promise<AlertGroup[]> {
   const { rows } = await db.query<{ id: string; code: string; renter_name: string; expected_return: string; days: number }>(
     `SELECT r.id, l.code, r.renter_name, r.expected_return::text, ($1::date - r.expected_return)::int AS days
      FROM cart_rentals r JOIN locations l ON l.id = r.cart_id
-     WHERE r.returned_on IS NULL AND r.expected_return < $1::date ORDER BY r.expected_return`,
+     WHERE r.returned_on IS NULL AND r.cancelled_at IS NULL AND r.expected_return < $1::date ORDER BY r.expected_return`,
     [todaySP()],
   );
   if (!rows.length) return [];

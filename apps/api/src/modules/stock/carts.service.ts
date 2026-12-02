@@ -2,7 +2,7 @@ import { getPool, withTransaction } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
-import { createTitleInDb } from '../finance/finance.service.js';
+import { cancelTitleInDb, createTitleInDb } from '../finance/finance.service.js';
 import type { Actor } from './stock.service.js';
 
 /**
@@ -39,7 +39,14 @@ export async function listCarts() {
             (SELECT to_jsonb(r) - 'idempotency_key' FROM (
                SELECT r.id, r.number, r.renter_name, r.renter_document, r.renter_phone, r.started_on::text, r.expected_return::text,
                       r.amount::text, r.billing_period, r.title_id, r.notes, r.created_by
-               FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL) r) AS open_rental,
+               FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
+                 AND r.started_on <= (now() AT TIME ZONE 'America/Sao_Paulo')::date
+               ORDER BY r.started_on LIMIT 1) r) AS open_rental,
+            coalesce((SELECT jsonb_agg(jsonb_build_object('id', r.id, 'renter_name', r.renter_name, 'renter_phone', r.renter_phone,
+                                                         'started_on', r.started_on::text, 'expected_return', r.expected_return::text,
+                                                         'amount', r.amount::text, 'created_by', r.created_by) ORDER BY r.started_on)
+                      FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
+                        AND r.started_on > (now() AT TIME ZONE 'America/Sao_Paulo')::date), '[]') AS upcoming,
             (SELECT count(*)::int FROM cart_rentals r WHERE r.cart_id = l.id) AS rentals_count
      FROM locations l JOIN carts c ON c.location_id = l.id
      ORDER BY l.sort_order`,
@@ -51,8 +58,8 @@ export async function listCarts() {
 export async function rentableCarts() {
   const { rows } = await getPool().query(
     `SELECT l.id, l.code, l.name, c.status, c.physical_location,
-            (SELECT jsonb_build_object('id', r.id, 'renter_name', r.renter_name, 'renter_phone', r.renter_phone, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text)
-             FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL) AS open_rental
+            (SELECT jsonb_agg(jsonb_build_object('id', r.id, 'renter_name', r.renter_name, 'renter_phone', r.renter_phone, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text) ORDER BY r.started_on)
+             FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL) AS rentals
      FROM locations l JOIN carts c ON c.location_id = l.id WHERE c.status <> 'inativo' ORDER BY l.sort_order`,
   );
   return rows;
@@ -64,7 +71,7 @@ export async function rentalsForCalendar(from: string, to: string) {
     `SELECT r.id, l.code AS cart_code, r.renter_name, r.renter_phone, r.started_on::text, r.expected_return::text, r.returned_on::text,
             r.amount::text, r.created_by, r.notes
      FROM cart_rentals r JOIN locations l ON l.id = r.cart_id
-     WHERE r.started_on <= $2::date
+     WHERE r.cancelled_at IS NULL AND r.started_on <= $2::date
        AND (r.started_on >= $1::date OR coalesce(r.returned_on, r.expected_return, $2::date) >= $1::date OR r.returned_on IS NULL)
      ORDER BY r.started_on`, [from, to],
   );
@@ -155,7 +162,9 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
     need(actor, 'finance.manage');
     if (!input.amount) throw Errors.badRequest('Informe o valor do aluguel para lançar a conta a receber.');
   }
-  if (input.expectedReturn && input.expectedReturn < input.startedOn) {
+  // aluguel por dia: sem data de devolução, vale só o dia da retirada
+  input = { ...input, expectedReturn: input.expectedReturn || input.startedOn };
+  if (input.expectedReturn! < input.startedOn) {
     throw Errors.badRequest('A devolução prevista não pode ser anterior à retirada.');
   }
   return withTransaction(async (db) => {
@@ -165,8 +174,17 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
     const cart = (await db.query<{ code: string; status: string }>(`${SELECT} WHERE l.id = $1 FOR UPDATE OF c`, [cartId])).rows[0];
     if (!cart) throw Errors.notFound('Carrinho não encontrado.');
     if (cart.status !== 'operando') throw Errors.businessRule('Carrinho em manutenção ou inativo não pode ser alugado.');
-    const open = await db.query('SELECT 1 FROM cart_rentals WHERE cart_id = $1 AND returned_on IS NULL', [cartId]);
-    if (open.rowCount) throw Errors.businessRule('Este carrinho já está alugado. Registre a devolução antes de um novo aluguel.');
+    const clash = (await db.query<{ renter_name: string; started_on: string; until: string | null }>(
+      `SELECT renter_name, started_on::text, coalesce(returned_on, expected_return)::text AS until FROM cart_rentals
+       WHERE cart_id = $1 AND cancelled_at IS NULL
+         AND daterange(started_on, coalesce(returned_on, expected_return, 'infinity'::date), '[]') && daterange($2::date, $3::date, '[]')
+       ORDER BY started_on LIMIT 1`, [cartId, input.startedOn, input.expectedReturn],
+    )).rows[0];
+    if (clash) {
+      const br = (d: string) => d.split('-').reverse().join('/');
+      const period = clash.until === clash.started_on ? `em ${br(clash.started_on)}` : `de ${br(clash.started_on)}${clash.until ? ` a ${br(clash.until)}` : ' (sem data de devolução)'}`;
+      throw Errors.businessRule(`${cart.code} já está reservado para ${clash.renter_name} ${period}. Escolha outro carrinho ou outras datas.`);
+    }
 
     const amount = input.amount ? fromCents(toCents(input.amount)) : null;
     let titleId: string | null = null;
@@ -211,10 +229,11 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
 export async function returnRental(actor: Actor, rentalId: string, input: { returnedOn: string; returnNotes?: string | null }) {
   need(actor, 'carts.rent');
   return withTransaction(async (db) => {
-    const r = (await db.query<{ cart_id: string; started_on: string; returned_on: string | null }>(
-      'SELECT cart_id, started_on::text, returned_on::text FROM cart_rentals WHERE id = $1 FOR UPDATE', [rentalId],
+    const r = (await db.query<{ cart_id: string; started_on: string; returned_on: string | null; cancelled_at: string | null }>(
+      'SELECT cart_id, started_on::text, returned_on::text, cancelled_at FROM cart_rentals WHERE id = $1 FOR UPDATE', [rentalId],
     )).rows[0];
     if (!r) throw Errors.notFound('Aluguel não encontrado.');
+    if (r.cancelled_at) throw Errors.businessRule('Esta reserva foi cancelada.');
     if (r.returned_on) throw Errors.businessRule('A devolução deste aluguel já foi registrada.');
     if (input.returnedOn < r.started_on) throw Errors.badRequest('A devolução não pode ser anterior à retirada.');
     await db.query(
@@ -229,6 +248,53 @@ export async function returnRental(actor: Actor, rentalId: string, input: { retu
   });
 }
 
+/** Cancela uma reserva ainda não devolvida (com motivo). Com conta a receber lançada: só o financeiro, e a conta é cancelada junto. */
+export async function cancelRental(actor: Actor, rentalId: string, reason: string) {
+  need(actor, 'carts.rent');
+  return withTransaction(async (db) => {
+    const r = (await db.query<{ cart_id: string; returned_on: string | null; cancelled_at: string | null; title_id: string | null; renter_name: string }>(
+      'SELECT cart_id, returned_on::text, cancelled_at, title_id, renter_name FROM cart_rentals WHERE id = $1 FOR UPDATE', [rentalId],
+    )).rows[0];
+    if (!r) throw Errors.notFound('Aluguel não encontrado.');
+    if (r.cancelled_at) throw Errors.conflict('Reserva já cancelada.');
+    if (r.returned_on) throw Errors.businessRule('Aluguel já devolvido não pode ser cancelado.');
+    if (r.title_id) {
+      need(actor, 'finance.manage');
+      const t = (await db.query<{ status: string }>('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0];
+      if (t && t.status !== 'cancelado') await cancelTitleInDb(db as never, actor, r.title_id, `Reserva de carrinho cancelada: ${reason}`);
+    }
+    await db.query('UPDATE cart_rentals SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1', [rentalId, actor.userId, reason.trim()]);
+    await writeAudit(db, actor.audit, { action: 'cart.rental_cancelled', entity: 'cart', entityId: r.cart_id, metadata: { rentalId, renter: r.renter_name, reason } });
+    return { cancelled: true };
+  });
+}
+
+/** Disponibilidade por dia no período: total de carrinhos operando e quantos estão reservados em cada dia. */
+export async function availabilityByDay(from: string, to: string) {
+  const { rows } = await getPool().query<{ day: string; total: number; rented: number }>(
+    `SELECT d::date::text AS day,
+            (SELECT count(*)::int FROM carts c WHERE c.status = 'operando') AS total,
+            (SELECT count(DISTINCT r.cart_id)::int FROM cart_rentals r JOIN carts c ON c.location_id = r.cart_id
+             WHERE c.status = 'operando' AND r.cancelled_at IS NULL
+               AND d::date BETWEEN r.started_on AND coalesce(r.returned_on, r.expected_return, 'infinity'::date)) AS rented
+     FROM generate_series($1::date, $2::date, interval '1 day') d ORDER BY 1`, [from, to],
+  );
+  return rows.map((r) => ({ ...r, free: r.total - r.rented }));
+}
+
+/** Carrinhos livres em TODOS os dias do período pedido (para o formulário de aluguel). */
+export async function availableCarts(from: string, to: string) {
+  const { rows } = await getPool().query(
+    `SELECT l.id, l.code, l.name, c.status, c.physical_location,
+            (SELECT jsonb_build_object('renter_name', r.renter_name, 'started_on', r.started_on::text, 'until', coalesce(r.returned_on, r.expected_return)::text)
+             FROM cart_rentals r WHERE r.cart_id = l.id AND r.cancelled_at IS NULL
+               AND daterange(r.started_on, coalesce(r.returned_on, r.expected_return, 'infinity'::date), '[]') && daterange($1::date, $2::date, '[]')
+             ORDER BY r.started_on LIMIT 1) AS conflict
+     FROM locations l JOIN carts c ON c.location_id = l.id WHERE c.status = 'operando' ORDER BY l.sort_order`, [from, to],
+  );
+  return rows;
+}
+
 /** Valor do aluguel é informação financeira: só quem tem financeiro vê (ou quem lançou aquele aluguel). */
 export function maskRentalValues<T>(rows: T, actor: { userId: string; permissions: string[] }): T {
   if (actor.permissions.includes('finance.view')) return rows;
@@ -237,5 +303,7 @@ export function maskRentalValues<T>(rows: T, actor: { userId: string; permission
     const { amount: _a, title_id: _t, title_number: _n, title_status: _s, ...rest } = r;
     return rest;
   };
-  return (rows as unknown as Record<string, unknown>[]).map((r) => ('open_rental' in r ? { ...r, open_rental: strip(r.open_rental as Record<string, unknown> | null) } : strip(r))) as unknown as T;
+  return (rows as unknown as Record<string, unknown>[]).map((r) => ('open_rental' in r
+    ? { ...r, open_rental: strip(r.open_rental as Record<string, unknown> | null), ...(Array.isArray(r.upcoming) ? { upcoming: (r.upcoming as Record<string, unknown>[]).map(strip) } : {}) }
+    : strip(r))) as unknown as T;
 }

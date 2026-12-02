@@ -65,7 +65,7 @@ describe('números financeiros só para Proprietário, Gerente e Financeiro', ()
     expect(seen.open_rental.renter_name).toBe('Locatário Teste');
     expect(seen.open_rental).not.toHaveProperty('amount');
     expect((await get(owner.cookie, '/carts')).json().find((c: { id: string }) => c.id === cart.id).open_rental.amount).toBe('150.00');
-    await getPool().query(`UPDATE cart_rentals SET returned_on = '2026-10-02', returned_by = created_by WHERE cart_id = $1 AND returned_on IS NULL`, [cart.id]);
+    await getPool().query(`UPDATE cart_rentals SET returned_on = '2026-10-02', returned_by = created_by WHERE id = $1`, [r.json().id]);
   });
 
   it('caixa: outro operador não vê os totais do turno alheio', async () => {

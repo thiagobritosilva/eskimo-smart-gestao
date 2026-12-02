@@ -16,7 +16,19 @@ interface OpenRental {
 interface Cart {
   id: string; code: string; name: string; number: number; ownership: 'eskimo' | 'proprio'; physical_location: string | null;
   status: 'operando' | 'manutencao' | 'inativo'; notes: string | null; stock_qty: string; open_rental: OpenRental | null; rentals_count: number;
+  upcoming: Upcoming[];
 }
+interface Upcoming { id: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null; amount?: string | null }
+/** dias ocupados de um aluguel (por dia): retirada → devolução prevista; sem previsão = até devolver */
+const covers = (start: string, end: string | null, day: string) => start <= day && (!end || day <= end);
+/** reserva do carrinho no dia (o aluguel de hoje vale até ser devolvido, mesmo atrasado) */
+function rentalOn(c: Cart, day: string, today: string): { renter_name: string; started_on: string; expected_return: string | null } | null {
+  const r = c.open_rental;
+  if (r && (covers(r.started_on, r.expected_return, day) || day === today)) return r; // ainda com o locatário (mesmo atrasado)
+  return c.upcoming.find((u) => covers(u.started_on, u.expected_return, day)) ?? null;
+}
+const addDaysYMD = (d: string, n: number) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 interface RentalRow {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null; started_on: string;
   expected_return: string | null; returned_on: string | null; amount: string | null; billing_period: string | null; notes: string | null;
@@ -38,12 +50,12 @@ function situation(c: Cart): { label: string; dot: string; badge: string } {
   return { label: 'Disponível', dot: 'bg-emerald-500', badge: 'bg-emerald-100 text-emerald-800' };
 }
 
-function RentForm({ cart, onDone }: { cart: Cart; onDone: () => void }) {
+function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date?: string }) {
   const qc = useQueryClient();
   const { can } = useAuth();
   const canFinance = can('finance.manage');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
-  const [f, setF] = useState({ renterName: '', renterDocument: '', renterPhone: '', startedOn: todayYMD(), expectedReturn: '', amount: '', billingPeriod: '', notes: '' });
+  const [f, setF] = useState({ renterName: '', renterDocument: '', renterPhone: '', startedOn: date ?? todayYMD(), expectedReturn: '', amount: '', billingPeriod: 'diaria', notes: '' });
   const [receivable, setReceivable] = useState(canFinance);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const hasAmount = !!f.amount.trim();
@@ -188,18 +200,55 @@ function EditCart({ cart, onDone }: { cart?: Cart; onDone: () => void }) {
 
 type Dialog = { kind: 'rent' | 'return' | 'history' | 'edit'; cart: Cart } | { kind: 'new' } | null;
 
+/** Cancelar reserva futura (com motivo). */
+function CancelReservation({ u, onDone }: { u: Upcoming; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState('');
+  const m = useMutation({ mutationFn: () => api.post(`/cart-rentals/${u.id}/cancel`, { reason }), onSuccess: () => { invalidate(qc); void qc.invalidateQueries({ queryKey: ['calendar'] }); onDone(); } });
+  return (
+    <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+      <p>Reserva de <b>{u.renter_name}</b> — {formatDate(u.started_on)}{u.expected_return && u.expected_return !== u.started_on ? ` a ${formatDate(u.expected_return)}` : ''}. Os dias voltam a ficar livres; a reserva fica no histórico como cancelada.</p>
+      <Field label="Motivo *"><input className="input" autoFocus required minLength={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={onDone}>Voltar</button><button className="btn-danger" disabled={m.isPending}>Cancelar reserva</button></div>
+    </form>
+  );
+}
+
+/** Disponibilidade dos próximos 14 dias (clique no dia para ver os carrinhos naquele dia). */
+function AvailabilityStrip({ day, onPick }: { day: string; onPick: (d: string) => void }) {
+  const today = todayYMD();
+  const to = addDaysYMD(today, 13);
+  const q = useQuery({ queryKey: ['carts', 'availability', today], queryFn: () => api.get<{ day: string; total: number; free: number }[]>(`/carts/availability/days?from=${today}&to=${to}`) });
+  return (
+    <div className="mb-4 flex gap-1.5 overflow-x-auto pb-1">
+      {(q.data ?? []).map((d) => (
+        <button key={d.day} onClick={() => onPick(d.day)} className={clsx('min-w-[64px] rounded-lg border px-2 py-1.5 text-center text-xs', d.day === day ? 'border-brand-600 bg-brand-50' : 'border-slate-200 bg-white hover:border-brand-300')}>
+          <div className="text-slate-500">{WD[new Date(`${d.day}T12:00:00Z`).getUTCDay()]} {d.day.slice(8, 10)}/{d.day.slice(5, 7)}</div>
+          <div className={clsx('text-base font-bold', d.free === 0 ? 'text-red-700' : d.free < d.total ? 'text-amber-700' : 'text-emerald-700')}>{d.free}/{d.total}</div>
+          <div className="text-[10px] text-slate-400">livres</div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function CartsPage() {
   const { can } = useAuth();
   const manage = can('freezers.manage');
+  const rent = can('carts.rent');
   const q = useCarts();
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [day, setDay] = useState(todayYMD());
+  const [cancelU, setCancelU] = useState<Upcoming | null>(null);
   if (q.isLoading || !q.data) return <Spinner />;
   const carts = q.data;
-  const rented = carts.filter((c) => c.open_rental);
-  const available = carts.filter((c) => !c.open_rental && c.status === 'operando');
-  const off = carts.filter((c) => c.status !== 'operando');
   const today = todayYMD();
-  const late = rented.filter((c) => c.open_rental!.expected_return && c.open_rental!.expected_return < today);
+  // situação no dia escolhido (aluguel por dia)
+  const rented = carts.filter((c) => c.status === 'operando' && rentalOn(c, day, today));
+  const available = carts.filter((c) => c.status === 'operando' && !rentalOn(c, day, today));
+  const off = carts.filter((c) => c.status !== 'operando');
+  const late = carts.filter((c) => c.open_rental?.expected_return && c.open_rental.expected_return < today);
   const close = () => setDialog(null);
   const titles = { rent: 'Alugar', return: 'Devolução', history: 'Histórico de aluguéis', edit: 'Editar' } as const;
 
@@ -212,16 +261,18 @@ export function CartsPage() {
       />
       <div className="mb-6 grid grid-cols-2 gap-3 md:grid-cols-4">
         <div className="card p-4"><div className="text-xs uppercase text-slate-500">Carrinhos</div><div className="mt-1 text-2xl font-bold">{carts.length}</div></div>
-        <div className="card p-4"><div className="text-xs uppercase text-emerald-700">Disponíveis</div><div className="mt-1 text-2xl font-bold">{available.length}</div></div>
-        <div className="card p-4"><div className="text-xs uppercase text-brand-700">Alugados</div><div className="mt-1 text-2xl font-bold">{rented.length}</div></div>
+        <div className="card p-4"><div className="text-xs uppercase text-emerald-700">Disponíveis {day === today ? 'hoje' : `em ${formatDate(day)}`}</div><div className="mt-1 text-2xl font-bold">{available.length}</div></div>
+        <div className="card p-4"><div className="text-xs uppercase text-brand-700">Alugados {day === today ? 'hoje' : `em ${formatDate(day)}`}</div><div className="mt-1 text-2xl font-bold">{rented.length}</div></div>
         <div className="card p-4"><div className="text-xs uppercase text-amber-700">Manutenção / inativos</div><div className="mt-1 text-2xl font-bold">{off.length}</div></div>
       </div>
+      {rent && <AvailabilityStrip day={day} onPick={setDay} />}
       {late.length > 0 && (
         <div className="mb-4"><Alert kind="warning"><strong>Devolução atrasada:</strong> {late.map((c) => `${c.code} (${c.open_rental!.renter_name}, previsto ${formatDate(c.open_rental!.expected_return!)})`).join('; ')}.</Alert></div>
       )}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {carts.map((c) => {
-          const s = situation(c);
+          const onDay = rentalOn(c, day, today);
+          const s = c.status === 'operando' && day !== today ? (onDay ? { label: `Reservado ${formatDate(day).slice(0, 5)}`, dot: 'bg-brand-600', badge: 'bg-brand-50 text-brand-700' } : { label: `Livre ${formatDate(day).slice(0, 5)}`, dot: 'bg-emerald-500', badge: 'bg-emerald-100 text-emerald-800' }) : situation(c);
           const r = c.open_rental;
           return (
             <div key={c.id} className={clsx('card flex flex-col p-4', c.status === 'inativo' && 'opacity-60')}>
@@ -243,13 +294,26 @@ export function CartsPage() {
                 ) : c.status === 'manutencao' ? (
                   <div className="flex items-center gap-1 text-amber-700"><Wrench className="h-4 w-4" /> {c.notes ?? 'Em manutenção'}</div>
                 ) : (
-                  <div className="text-slate-400">Livre para aluguel</div>
+                  <div className="text-slate-400">Livre hoje</div>
+                )}
+                {day !== today && onDay && onDay !== r && <div className="mt-1 text-xs text-brand-700">Em {formatDate(day)}: {onDay.renter_name}</div>}
+                {c.upcoming.length > 0 && (
+                  <div className="mt-2 rounded-md bg-slate-50 p-1.5 text-xs">
+                    <div className="mb-0.5 font-medium text-slate-600">Próximas reservas</div>
+                    {c.upcoming.slice(0, 4).map((u) => (
+                      <div key={u.id} className="flex items-center justify-between gap-1">
+                        <span>{formatDate(u.started_on).slice(0, 5)}{u.expected_return && u.expected_return !== u.started_on ? `–${formatDate(u.expected_return).slice(0, 5)}` : ''} · {u.renter_name}</span>
+                        {rent && <button className="text-slate-400 hover:text-red-600" title="Cancelar reserva" onClick={() => setCancelU(u)}>×</button>}
+                      </div>
+                    ))}
+                    {c.upcoming.length > 4 && <div className="text-slate-400">+{c.upcoming.length - 4}</div>}
+                  </div>
                 )}
                 <div className="mt-2 text-xs text-slate-500">Estoque no carrinho: <strong className="text-ink-900">{formatQty(c.stock_qty)}</strong> un.</div>
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
-                {manage && !r && c.status === 'operando' && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'rent', cart: c })}><KeyRound className="h-3.5 w-3.5" /> Alugar</button>}
-                {manage && r && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'return', cart: c })}><Undo2 className="h-3.5 w-3.5" /> Devolução</button>}
+                {rent && c.status === 'operando' && !onDay && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'rent', cart: c })}><KeyRound className="h-3.5 w-3.5" /> Alugar{day !== today ? ` ${formatDate(day).slice(0, 5)}` : ''}</button>}
+                {rent && r && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'return', cart: c })}><Undo2 className="h-3.5 w-3.5" /> Devolução</button>}
                 <Link className="btn-secondary px-2.5 py-1.5 text-xs" to={`/carrinhos/${c.id}`}><Boxes className="h-3.5 w-3.5" /> Estoque</Link>
                 <button className="btn-ghost px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'history', cart: c })}><History className="h-3.5 w-3.5" /> {c.rentals_count}</button>
                 {manage && <button className="btn-ghost px-2.5 py-1.5 text-xs" title="Editar" onClick={() => setDialog({ kind: 'edit', cart: c })}><Pencil className="h-3.5 w-3.5" /></button>}
@@ -263,11 +327,14 @@ export function CartsPage() {
         title={dialog?.kind === 'new' ? 'Novo carrinho' : dialog ? `${titles[dialog.kind]} · ${dialog.cart.code}` : ''}
         onClose={close}
       >
-        {dialog?.kind === 'rent' && <RentForm cart={dialog.cart} onDone={close} />}
+        {dialog?.kind === 'rent' && <RentForm cart={dialog.cart} date={day} onDone={close} />}
         {dialog?.kind === 'return' && <ReturnForm cart={dialog.cart} onDone={close} />}
         {dialog?.kind === 'history' && <HistoryView cart={dialog.cart} />}
         {dialog?.kind === 'edit' && <EditCart cart={dialog.cart} onDone={close} />}
         {dialog?.kind === 'new' && <EditCart onDone={close} />}
+      </Modal>
+      <Modal open={!!cancelU} title="Cancelar reserva" onClose={() => setCancelU(null)}>
+        {cancelU && <CancelReservation u={cancelU} onDone={() => setCancelU(null)} />}
       </Modal>
     </>
   );

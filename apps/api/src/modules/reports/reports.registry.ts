@@ -525,7 +525,7 @@ const others: ReportDef[] = [
                 r.expected_return::text AS prevista, r.returned_on::text AS devolucao, r.amount::text AS valor, r.billing_period,
                 (coalesce(r.returned_on, (now() AT TIME ZONE ${TZ})::date) - r.started_on)::int AS dias
          FROM cart_rentals r JOIN locations l ON l.id = r.cart_id
-         WHERE r.started_on BETWEEN $1::date AND $2::date OR r.returned_on IS NULL
+         WHERE r.cancelled_at IS NULL AND (r.started_on BETWEEN $1::date AND $2::date OR r.returned_on IS NULL)
          ORDER BY r.started_on, l.sort_order`,
         [p.from, p.to],
       );

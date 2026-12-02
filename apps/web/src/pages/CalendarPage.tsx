@@ -219,17 +219,22 @@ function BrowserNotifyButton() {
 }
 
 // ------------------------------------------------------------------ aluguel de carrinho (todos os perfis)
-interface RentableCart { id: string; code: string; name: string; status: string; physical_location: string | null; open_rental: { id: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null } | null }
+interface RentalLite { id: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null }
+interface RentableCart { id: string; code: string; name: string; status: string; physical_location: string | null; rentals: RentalLite[] | null }
+interface AvailCart { id: string; code: string; name: string; physical_location: string | null; conflict: { renter_name: string; started_on: string; until: string | null } | null }
 const BILLING: [string, string][] = [['', '—'], ['diaria', 'Diária'], ['semanal', 'Semanal'], ['quinzenal', 'Quinzenal'], ['mensal', 'Mensal'], ['avulso', 'Avulso']];
 
 function RentalForm({ date, onDone }: { date: string; onDone: () => void }) {
   const qc = useQueryClient();
   const { can } = useAuth();
-  const carts = useQuery({ queryKey: ['carts', 'rentable'], queryFn: () => api.get<RentableCart[]>('/carts/rentable') });
   const [key] = useState(() => crypto.randomUUID());
-  const [f, setF] = useState({ cartId: '', renterName: '', renterPhone: '', renterDocument: '', startedOn: date, expectedReturn: '', amount: '', billingPeriod: '', notes: '', createReceivable: false });
+  const [f, setF] = useState({ cartId: '', renterName: '', renterPhone: '', renterDocument: '', startedOn: date, expectedReturn: '', amount: '', billingPeriod: 'diaria', notes: '', createReceivable: false });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
-  const free = (carts.data ?? []).filter((c) => c.status === 'operando' && !c.open_rental);
+  // aluguel por dia: só os carrinhos livres em todos os dias escolhidos
+  const until = f.expectedReturn && f.expectedReturn >= f.startedOn ? f.expectedReturn : f.startedOn;
+  const carts = useQuery({ queryKey: ['carts', 'availability', f.startedOn, until], queryFn: () => api.get<AvailCart[]>(`/carts/availability?from=${f.startedOn}&to=${until}`), enabled: !!f.startedOn });
+  const free = (carts.data ?? []).filter((c) => !c.conflict);
+  const busy = (carts.data ?? []).filter((c) => c.conflict);
   const m = useMutation({
     mutationFn: () => api.post(`/carts/${f.cartId}/rentals`, {
       idempotencyKey: key, renterName: f.renterName, renterPhone: f.renterPhone || null, renterDocument: f.renterDocument || null,
@@ -238,22 +243,28 @@ function RentalForm({ date, onDone }: { date: string; onDone: () => void }) {
     }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['calendar'] }); void qc.invalidateQueries({ queryKey: ['carts'] }); onDone(); },
   });
-  if (carts.isLoading) return <Spinner />;
   return (
     <form className="space-y-3 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); m.mutate(); }}>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
-      {!free.length && <Alert kind="warning">Nenhum carrinho livre agora (todos alugados, em manutenção ou inativos).</Alert>}
-      <Field label="Carrinho *">
-        <select className="input" required value={f.cartId} onChange={set('cartId')}>
-          <option value="">Selecione…</option>
-          {free.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}{c.physical_location ? ` (${c.physical_location})` : ''}</option>)}
-        </select>
-      </Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Retirada (dia) *"><input type="date" className="input" required value={f.startedOn} onChange={(e) => setF({ ...f, startedOn: e.target.value, cartId: '' })} /></Field>
+        <Field label="Devolução prevista" hint="Em branco = só 1 dia"><input type="date" className="input" min={f.startedOn} value={f.expectedReturn} onChange={(e) => setF({ ...f, expectedReturn: e.target.value, cartId: '' })} /></Field>
+      </div>
+      {carts.isLoading ? <Spinner /> : (
+        <>
+          <Field label={`Carrinho * — ${free.length} livre(s) ${until === f.startedOn ? `em ${formatDate(f.startedOn)}` : `de ${formatDate(f.startedOn)} a ${formatDate(until)}`}`}>
+            <select className="input" required value={f.cartId} onChange={set('cartId')}>
+              <option value="">Selecione…</option>
+              {free.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}{c.physical_location ? ` (${c.physical_location})` : ''}</option>)}
+            </select>
+          </Field>
+          {!free.length && <Alert kind="warning">Nenhum carrinho livre nesses dias.</Alert>}
+          {busy.length > 0 && <p className="text-xs text-slate-500">Reservados nesses dias: {busy.map((c) => `${c.code} (${c.conflict!.renter_name})`).join(', ')}.</p>}
+        </>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Locatário (nome) *"><input className="input" required minLength={2} maxLength={120} value={f.renterName} onChange={set('renterName')} /></Field>
         <Field label="Telefone"><input className="input" value={f.renterPhone} onChange={set('renterPhone')} /></Field>
-        <Field label="Retirada *"><input type="date" className="input" required value={f.startedOn} onChange={set('startedOn')} /></Field>
-        <Field label="Devolução prevista"><input type="date" className="input" min={f.startedOn} value={f.expectedReturn} onChange={set('expectedReturn')} /></Field>
         <Field label="Valor (R$)"><input className="input" inputMode="decimal" value={f.amount} onChange={set('amount')} placeholder="opcional" /></Field>
         <Field label="Cobrança"><select className="input" value={f.billingPeriod} onChange={set('billingPeriod')}>{BILLING.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
         <Field label="CPF/CNPJ do locatário"><input className="input" value={f.renterDocument} onChange={set('renterDocument')} placeholder="opcional" /></Field>
@@ -272,45 +283,95 @@ function RentalForm({ date, onDone }: { date: string; onDone: () => void }) {
 function RentedCarts() {
   const qc = useQueryClient();
   const carts = useQuery({ queryKey: ['carts', 'rentable'], queryFn: () => api.get<RentableCart[]>('/carts/rentable') });
-  const [ret, setRet] = useState<RentableCart | null>(null);
+  const [ret, setRet] = useState<{ code: string; r: RentalLite } | null>(null);
   const [returnedOn, setReturnedOn] = useState(todayLocal());
   const [notes, setNotes] = useState('');
   const m = useMutation({
-    mutationFn: () => api.post(`/cart-rentals/${ret!.open_rental!.id}/return`, { returnedOn, returnNotes: notes || null }),
+    mutationFn: () => api.post(`/cart-rentals/${ret!.r.id}/return`, { returnedOn, returnNotes: notes || null }),
     onSuccess: () => { setRet(null); setNotes(''); void qc.invalidateQueries({ queryKey: ['carts'] }); void qc.invalidateQueries({ queryKey: ['calendar'] }); },
   });
-  const rented = (carts.data ?? []).filter((c) => c.open_rental);
   const today = todayLocal();
+  const all = (carts.data ?? []).flatMap((c) => (c.rentals ?? []).map((r) => ({ cart: c, r })));
+  const rented = all.filter((x) => x.r.started_on <= today);
+  const next = all.filter((x) => x.r.started_on > today).sort((a, b) => a.r.started_on.localeCompare(b.r.started_on));
+  const [cancel, setCancel] = useState<{ code: string; r: RentalLite } | null>(null);
+  const [reason, setReason] = useState('');
+  const cm = useMutation({
+    mutationFn: () => api.post(`/cart-rentals/${cancel!.r.id}/cancel`, { reason }),
+    onSuccess: () => { setCancel(null); setReason(''); void qc.invalidateQueries({ queryKey: ['carts'] }); void qc.invalidateQueries({ queryKey: ['calendar'] }); },
+  });
   return (
     <div className="card mt-4 p-3">
       <div className="mb-2 font-semibold">Carrinhos alugados agora ({rented.length})</div>
+      <DayAvailability />
       {!rented.length ? <p className="text-sm text-slate-500">Nenhum carrinho alugado.</p> : (
         <ul className="divide-y divide-slate-100 text-sm">
-          {rented.map((c) => {
-            const r = c.open_rental!;
+          {rented.map(({ cart: c, r }) => {
             const late = !!r.expected_return && r.expected_return < today;
             return (
-              <li key={c.id} className="flex flex-wrap items-center gap-2 py-2">
+              <li key={r.id} className="flex flex-wrap items-center gap-2 py-2">
                 <span className="font-medium">{c.code}</span><span>— {r.renter_name}{r.renter_phone ? ` · ${r.renter_phone}` : ''}</span>
                 <span className="text-xs text-slate-500">desde {formatDate(r.started_on)}{r.expected_return ? ` · devolução ${formatDate(r.expected_return)}` : ''}</span>
                 {late && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-700">atrasado</span>}
-                <button className="btn-secondary ml-auto px-2 py-1 text-xs" onClick={() => { setRet(c); setReturnedOn(todayLocal()); }}><Undo2 className="h-3.5 w-3.5" /> Registrar devolução</button>
+                <button className="btn-secondary ml-auto px-2 py-1 text-xs" onClick={() => { setRet({ code: c.code, r }); setReturnedOn(todayLocal()); }}><Undo2 className="h-3.5 w-3.5" /> Registrar devolução</button>
               </li>
             );
           })}
         </ul>
       )}
+      {next.length > 0 && (
+        <>
+          <div className="mb-1 mt-3 font-semibold">Próximas reservas ({next.length})</div>
+          <ul className="divide-y divide-slate-100 text-sm">
+            {next.map(({ cart: c, r }) => (
+              <li key={r.id} className="flex flex-wrap items-center gap-2 py-2">
+                <span className="font-medium">{c.code}</span><span>— {r.renter_name}{r.renter_phone ? ` · ${r.renter_phone}` : ''}</span>
+                <span className="text-xs text-slate-500">{formatDate(r.started_on)}{r.expected_return && r.expected_return !== r.started_on ? ` a ${formatDate(r.expected_return)}` : ''}</span>
+                <button className="btn-ghost ml-auto px-2 py-1 text-xs text-red-700" onClick={() => setCancel({ code: c.code, r })}>Cancelar reserva</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <Modal open={!!cancel} title={`Cancelar reserva — ${cancel?.code ?? ''}`} onClose={() => setCancel(null)}>
+        {cancel && (
+          <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); cm.mutate(); }}>
+            {cm.error && <Alert>{errorMessage(cm.error)}</Alert>}
+            <p>{cancel.r.renter_name} — {formatDate(cancel.r.started_on)}. Os dias voltam a ficar livres; a reserva fica no histórico como cancelada.</p>
+            <Field label="Motivo *"><input className="input" autoFocus required minLength={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+            <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setCancel(null)}>Voltar</button><button className="btn-danger" disabled={cm.isPending}>Cancelar reserva</button></div>
+          </form>
+        )}
+      </Modal>
       <Modal open={!!ret} title={`Devolução — ${ret?.code ?? ''}`} onClose={() => setRet(null)}>
         {ret && (
           <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
             {m.error && <Alert>{errorMessage(m.error)}</Alert>}
-            <p>{ret.open_rental!.renter_name} — retirado em {formatDate(ret.open_rental!.started_on)}.</p>
-            <Field label="Data da devolução"><input type="date" className="input" required min={ret.open_rental!.started_on} max={todayLocal()} value={returnedOn} onChange={(e) => setReturnedOn(e.target.value)} /></Field>
+            <p>{ret.r.renter_name} — retirado em {formatDate(ret.r.started_on)}.</p>
+            <Field label="Data da devolução"><input type="date" className="input" required min={ret.r.started_on} max={todayLocal()} value={returnedOn} onChange={(e) => setReturnedOn(e.target.value)} /></Field>
             <Field label="Observação (estado do carrinho, etc.)"><input className="input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
             <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setRet(null)}>Cancelar</button><button className="btn-primary" disabled={m.isPending}>Registrar devolução</button></div>
           </form>
         )}
       </Modal>
+    </div>
+  );
+}
+
+/** Faixa com os carrinhos livres nos próximos 14 dias. */
+function DayAvailability() {
+  const today = todayLocal();
+  const end = new Date(`${today}T12:00:00Z`); end.setUTCDate(end.getUTCDate() + 13);
+  const q = useQuery({ queryKey: ['carts', 'availability', 'days', today], queryFn: () => api.get<{ day: string; total: number; free: number }[]>(`/carts/availability/days?from=${today}&to=${end.toISOString().slice(0, 10)}`) });
+  if (!q.data?.length) return null;
+  return (
+    <div className="mb-2 flex gap-1 overflow-x-auto pb-1">
+      {q.data.map((d) => (
+        <div key={d.day} className="min-w-[56px] rounded border border-slate-200 px-1.5 py-1 text-center text-[11px]">
+          <div className="text-slate-500">{d.day.slice(8, 10)}/{d.day.slice(5, 7)}</div>
+          <div className={clsx('font-bold', d.free === 0 ? 'text-red-700' : d.free < d.total ? 'text-amber-700' : 'text-emerald-700')}>{d.free}/{d.total}</div>
+        </div>
+      ))}
     </div>
   );
 }

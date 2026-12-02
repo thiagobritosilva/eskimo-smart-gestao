@@ -51,7 +51,8 @@ export async function listLocationsSummary(db: Queryable) {
             coalesce(f.registered_at, ct.registered_at) AS registered_at,
             (SELECT jsonb_build_object('id', r.id, 'renter_name', r.renter_name, 'started_on', r.started_on,
                                        'expected_return', r.expected_return)
-               FROM cart_rentals r WHERE r.cart_id = loc.id AND r.returned_on IS NULL) AS open_rental,
+               FROM cart_rentals r WHERE r.cart_id = loc.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
+                 AND r.started_on <= (now() AT TIME ZONE 'America/Sao_Paulo')::date ORDER BY r.started_on LIMIT 1) AS open_rental,
             count(bal.product_id)::int AS products_count,
             coalesce(sum(bal.qty), 0)::text AS total_qty,
             round(coalesce(sum(bal.qty * p.avg_cost), 0), 2)::text AS cost_value,

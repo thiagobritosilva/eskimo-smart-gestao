@@ -113,12 +113,19 @@ export async function listCalendar(actor: Actor, from: string, to: string) {
       const who = `${r.cart_code} — ${r.renter_name}`;
       const desc = [r.renter_phone ? `Tel. ${r.renter_phone}` : null, r.notes].filter(Boolean).join(' · ') || null;
       const amount = r.amount && seesValue(r) ? r.amount : undefined;
-      if (inRange(r.started_on)) items.push({ id: `aluguel:${r.id}:retirada`, eventId: null, kind: 'aluguel', title: `Aluguel ${who} (retirada)`, description: desc, start: day(r.started_on), end: null, allDay: true, amount, link: '/agenda?aluguel=1' });
-      if (r.returned_on) {
-        if (inRange(r.returned_on)) items.push({ id: `aluguel:${r.id}:devolvido`, eventId: null, kind: 'aluguel', title: `Devolvido ${who}`, description: desc, start: day(r.returned_on), end: null, allDay: true, link: '/agenda?aluguel=1' });
-      } else if (r.expected_return && inRange(r.expected_return)) {
-        const late = r.expected_return < today;
-        items.push({ id: `aluguel:${r.id}:previsto`, eventId: null, kind: 'aluguel', title: `${late ? 'ATRASADO — ' : ''}Devolução prevista ${who}`, description: desc, start: day(r.expected_return), end: null, allDay: true, link: '/agenda?aluguel=1' });
+      const end = r.returned_on ?? r.expected_return;
+      const oneDay = !!end && end === r.started_on;
+      if (inRange(r.started_on)) {
+        const tag = oneDay ? (r.returned_on ? ' (1 dia · devolvido)' : ' (1 dia)') : ' (retirada)';
+        items.push({ id: `aluguel:${r.id}:retirada`, eventId: null, kind: 'aluguel', title: `Aluguel ${who}${tag}`, description: desc, start: day(r.started_on), end: null, allDay: true, amount, link: '/agenda?aluguel=1' });
+      }
+      if (!oneDay) {
+        if (r.returned_on) {
+          if (inRange(r.returned_on)) items.push({ id: `aluguel:${r.id}:devolvido`, eventId: null, kind: 'aluguel', title: `Devolvido ${who}`, description: desc, start: day(r.returned_on), end: null, allDay: true, link: '/agenda?aluguel=1' });
+        } else if (r.expected_return && inRange(r.expected_return)) {
+          const late = r.expected_return < today;
+          items.push({ id: `aluguel:${r.id}:previsto`, eventId: null, kind: 'aluguel', title: `${late ? 'ATRASADO — ' : ''}Devolução prevista ${who}`, description: desc, start: day(r.expected_return), end: null, allDay: true, link: '/agenda?aluguel=1' });
+        }
       }
     }
   }

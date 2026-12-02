@@ -52,14 +52,38 @@ describe('carrinhos de picolé', () => {
     expect(list.find((c: { code: string }) => c.code === 'CARR-08').stock_qty).toBe('30.000');
   });
 
-  it('aluga sem valor (não lança nada no financeiro) e impede segundo aluguel em aberto', async () => {
-    const a = await rent(gerente.cookie, 'CARR-01', { renterName: 'João Ambulante', renterPhone: '(11) 90000-0000' });
+  it('aluga por dia: sem valor não lança nada; o mesmo carrinho aceita outras datas, mas não dias sobrepostos', async () => {
+    const a = await rent(gerente.cookie, 'CARR-01', { renterName: 'João Ambulante', renterPhone: '(11) 90000-0000', expectedReturn: '2031-07-02' });
     expect(a.statusCode, a.body).toBe(201);
     expect(a.json().titleId).toBeNull();
-    const b = await rent(gerente.cookie, 'CARR-01', { renterName: 'Outra pessoa' });
+    // mesmo dia (ou sobreposto): recusado, com o nome de quem reservou
+    const b = await rent(gerente.cookie, 'CARR-01', { renterName: 'Outra pessoa', startedOn: '2031-07-02' });
     expect(b.statusCode).toBe(422);
+    expect(b.json().error.message).toMatch(/CARR-01 já está reservado para João Ambulante de 01\/07\/2031 a 02\/07\/2031/);
+    // outro dia: aceito (aluguel por dia; sem devolução prevista = 1 dia)
+    const c = await rent(gerente.cookie, 'CARR-01', { renterName: 'Reserva futura', startedOn: '2031-07-10' });
+    expect(c.statusCode, c.body).toBe(201);
+    // o banco também impede sobreposição
+    await expect(getPool().query(
+      `INSERT INTO cart_rentals (cart_id, renter_name, started_on, expected_return, idempotency_key) VALUES ($1, 'Teste direto', '2031-07-10', '2031-07-10', $2)`, [loc['CARR-01'], randomUUID()],
+    )).rejects.toThrow(/cart_rentals_sem_sobreposicao/);
+    // reservas futuras não deixam o carrinho "alugado" hoje: aparecem como próximas reservas
     const list = (await call(owner.cookie, { method: 'GET', url: '/api/carts' })).json();
-    expect(list.find((c: { code: string }) => c.code === 'CARR-01').open_rental.renter_name).toBe('João Ambulante');
+    const c1 = list.find((x: { code: string }) => x.code === 'CARR-01');
+    expect(c1.open_rental).toBeNull();
+    expect(c1.upcoming.map((u: { renter_name: string }) => u.renter_name)).toEqual(['João Ambulante', 'Reserva futura']);
+    // disponibilidade por dia: 01/07 e 10/07 com um a menos; 05/07 com todos
+    const days = (await call(gerente.cookie, { method: 'GET', url: '/api/carts/availability/days?from=2031-07-01&to=2031-07-10' })).json() as { day: string; total: number; free: number }[];
+    const d = (x: string) => days.find((y) => y.day === x)!;
+    expect(d('2031-07-01').free).toBe(d('2031-07-05').free - 1);
+    expect(d('2031-07-10').free).toBe(d('2031-07-05').free - 1);
+    // carrinhos livres para um período: CARR-01 aparece com o conflito
+    const av = (await call(gerente.cookie, { method: 'GET', url: '/api/carts/availability?from=2031-07-02&to=2031-07-03' })).json();
+    expect(av.find((x: { code: string }) => x.code === 'CARR-01').conflict).toMatchObject({ renter_name: 'João Ambulante' });
+    // cancelar a reserva futura libera o dia
+    const cancel = await call(gerente.cookie, { method: 'POST', url: `/api/cart-rentals/${c.json().id}/cancel`, payload: { reason: 'Cliente desistiu' } });
+    expect(cancel.statusCode, cancel.body).toBe(200);
+    expect((await rent(gerente.cookie, 'CARR-01', { renterName: 'Outro cliente', startedOn: '2031-07-10' })).statusCode).toBe(201);
   });
 
   it('com valor: gera conta a receber em "Aluguel de carrinhos" (Outras receitas), uma única vez', async () => {
@@ -88,7 +112,7 @@ describe('carrinhos de picolé', () => {
 
   it('devolução: registrada uma vez, histórico imutável, carrinho volta a ficar livre', async () => {
     const list = (await call(owner.cookie, { method: 'GET', url: '/api/carts' })).json();
-    const rentalId = list.find((c: { code: string }) => c.code === 'CARR-01').open_rental.id;
+    const rentalId = list.find((c: { code: string }) => c.code === 'CARR-01').upcoming[0].id;
     const antes = await call(owner.cookie, { method: 'POST', url: `/api/cart-rentals/${rentalId}/return`, payload: { returnedOn: '2031-06-30' } });
     expect(antes.statusCode).toBe(400);
     const ok = await call(owner.cookie, { method: 'POST', url: `/api/cart-rentals/${rentalId}/return`, payload: { returnedOn: '2031-07-03', returnNotes: 'Sem avarias' } });
@@ -98,8 +122,10 @@ describe('carrinhos de picolé', () => {
     await expect(getPool().query(`UPDATE cart_rentals SET renter_name = 'Alterado' WHERE id = $1`, [rentalId])).rejects.toThrow();
     await expect(getPool().query(`DELETE FROM cart_rentals WHERE id = $1`, [rentalId])).rejects.toThrow();
     const hist = (await call(owner.cookie, { method: 'GET', url: `/api/carts/${loc['CARR-01']}/rentals` })).json();
-    expect(hist[0]).toMatchObject({ renter_name: 'João Ambulante', returned_on: '2031-07-03', return_notes: 'Sem avarias' });
+    expect(hist.find((h: { renter_name: string }) => h.renter_name === 'João Ambulante')).toMatchObject({ returned_on: '2031-07-03', return_notes: 'Sem avarias' });
     expect((await rent(gerente.cookie, 'CARR-01', { renterName: 'Novo locatário', startedOn: '2031-07-05' })).statusCode).toBe(201);
+    // depois de devolvido em 03/07, os dias 04/07 em diante voltam a ficar livres
+    expect((await rent(gerente.cookie, 'CARR-01', { renterName: 'Mais um', startedOn: '2031-07-04' })).statusCode).toBe(201);
   });
 
   it('situação: alugado não vai para manutenção; inativo exige carrinho vazio; manutenção não aluga', async () => {

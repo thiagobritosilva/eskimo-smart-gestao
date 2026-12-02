@@ -648,3 +648,15 @@ com impacto e estratégia de preservação de dados.
 - **Agenda:** aluguéis aparecem como retirada, devolução prevista (ou "ATRASADO") e devolvido; botão "Aluguel de carrinho"
   e lista "Carrinhos alugados agora" com "Registrar devolução". O valor só aparece para o financeiro e para quem lançou.
 - **Tela inicial do funcionário:** atalho "Aluguel de carrinho" e "Agenda".
+
+## 0047_aluguel_carrinho_por_dia — Aluguel de carrinho por dia (reservas) (2026-12-02)
+- **Antes:** um aluguel "em aberto" deixava o carrinho ocupado de hoje até a devolução; uma reserva futura bloqueava
+  todos os dias e o carrinho aparecia como "Alugado" já hoje.
+- **Agora:** cada aluguel ocupa só os dias reservados (retirada → devolução prevista; sem previsão = 1 dia; devolução feita
+  encerra o período). O mesmo carrinho aceita várias reservas em datas diferentes. O banco impede dias sobrepostos
+  (restrição de exclusão `cart_rentals_sem_sobreposicao`, extensão `btree_gist`); o índice "um aluguel em aberto" saiu.
+- **Cancelar reserva** (com motivo): colunas `cancelled_at/by`, `cancel_reason`; conta a receber vinculada é cancelada
+  junto (exige o financeiro). A trava do histórico passa a permitir só devolução **ou** cancelamento, uma vez.
+- **Disponibilidade por dia:** `/carts/availability/days` (livres/total por dia) e `/carts/availability` (carrinhos livres no
+  período). Tela Carrinhos: faixa dos próximos 14 dias, situação do dia escolhido, próximas reservas com cancelamento.
+  Agenda: formulário mostra só carrinhos livres nos dias escolhidos; lista de aluguéis em andamento e próximas reservas.
