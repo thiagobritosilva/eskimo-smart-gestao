@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Banknote, Bike, CreditCard, LogOut, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Settings2, Tag, Trash2, UserRound, X } from 'lucide-react';
+import { ArrowLeft, Banknote, Bike, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Settings2, Tag, Trash2, UserRound, X } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
@@ -580,7 +580,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
           run={(reason) => api.post(`/pos/terminals/${terminalId}/cancel-opening`, { reason })}
           onDone={() => void state.refetch()} />
       )}
-      <Modal open={dialog === 'close'} dismissible={false} title={`Fechar ${st.terminal.name}`} onClose={() => setDialog(null)}>
+      <Modal open={dialog === 'close'} size="lg" dismissible={false} title={`Fechar ${st.terminal.name}`} onClose={() => setDialog(null)}>
         {dialog === 'close' && <CloseRegister terminalId={terminalId} hasCart={cart.length > 0} onClosed={(r) => { setDialog(null); setClosed({ result: r }); }} />}
       </Modal>
     </div>
@@ -678,7 +678,7 @@ function BusyRegister({ state, onChangeTerminal, onClosed }: { state: State; onC
           run={(reason) => api.post(`/pos/terminals/${state.terminal.id}/cancel-opening`, { reason })}
           onDone={() => void qc.invalidateQueries({ queryKey: ['pos'] })} />
       )}
-      <Modal open={closing} dismissible={false} title={`Fechar caixa aberto por ${who}`} onClose={() => setClosing(false)}>
+      <Modal open={closing} size="lg" dismissible={false} title={`Fechar caixa aberto por ${who}`} onClose={() => setClosing(false)}>
         {closing && <CloseRegister terminalId={state.terminal.id} hasCart={false} otherName={who} onClosed={(r) => { setClosing(false); onClosed(r); }} />}
       </Modal>
     </div>
@@ -923,7 +923,6 @@ function SessionSales({ terminalId, owner }: { terminalId: string; owner: boolea
 
 const DENOMS = ['200', '100', '50', '20', '10', '5', '2', '1', '0.50', '0.25', '0.10', '0.05'];
 export interface CloseResult { expected: string; counted: string; difference: string; sessionNumber: string; sessionId: string; kept: string; cashFund: string; handover: { amount: string } | null; external?: { total: string } | null }
-type ExtKey = 'cash' | 'debit' | 'credit' | 'pix' | 'other';
 /** Enter vai para o próximo campo do formulário; no último, executa `last` (avançar de passo). Nunca fecha o caixa. */
 const enterToNext = (last: () => void) => (e: ReactKeyboardEvent<HTMLInputElement>) => {
   if (e.key !== 'Enter') return;
@@ -932,38 +931,41 @@ const enterToNext = (last: () => void) => (e: ReactKeyboardEvent<HTMLInputElemen
   const i = inputs.indexOf(e.currentTarget);
   if (i >= 0 && i < inputs.length - 1) inputs[i + 1]!.focus(); else last();
 };
-const EXT_FIELDS: [ExtKey, string][] = [['cash', 'Dinheiro'], ['debit', 'Cartão de débito'], ['credit', 'Cartão de crédito'], ['pix', 'Pix'], ['other', 'Outros']];
+interface ClosingCheck { sessionId: string; sessionNumber: string; methods: { code: string; name: string; count: number; amount: string }[]; total: string; cancelled: { count: number; amount: string } }
 
 /**
- * Fechamento em 3 passos: (1) vendas feitas no outro sistema, (2) dinheiro na gaveta, (3) conferir e confirmar.
+ * Fechamento em 3 passos: (1) conferir as vendas do turno — totais por forma preenchidos pelo sistema, o caixa não altera,
+ * só comenta a forma ou a venda que não confere; (2) dinheiro na gaveta (contagem às cegas); (3) finalizar.
  * Enter só avança de passo; o caixa só fecha no botão "Confirmar e fechar o caixa".
  */
 function CloseRegister({ terminalId, hasCart, onClosed, otherName }: { terminalId: string; hasCart: boolean; onClosed: (r: CloseResult) => void; otherName?: string }) {
   const owner = useIsOwner();
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [ext, setExt] = useState<Record<ExtKey, string>>({ cash: '', debit: '', credit: '', pix: '', other: '' });
+  const check = useQuery({ queryKey: ['pos', 'closing-check', terminalId], queryFn: () => api.get<ClosingCheck>(`/pos/terminals/${terminalId}/closing-check`) });
+  const [mNotes, setMNotes] = useState<Record<string, string>>({});
+  const [openNote, setOpenNote] = useState<string | null>(null);
   const [byNote, setByNote] = useState(false);
   const [qty, setQty] = useState<Record<string, string>>({});
   const [counted, setCounted] = useState('');
   const [notes, setNotes] = useState('');
-  const [review, setReview] = useState(false);
-  const extC = (k: ExtKey) => cents(toDecimal(ext[k]) || '0');
-  const extTotal = EXT_FIELDS.reduce((t, [k]) => t + extC(k), 0);
   const noteTotal = DENOMS.reduce((t, d) => t + Math.round(Number(d) * 100) * (parseInt(qty[d] || '0', 10) || 0), 0);
   const total = byNote ? noteTotal : cents(toDecimal(counted) || '0');
   const countedFilled = byNote ? Object.values(qty).some((v) => v !== '') : counted.trim() !== '';
+  const filledNotes = Object.entries(mNotes).filter(([, v]) => v.trim().length >= 3);
+  const shortNote = Object.values(mNotes).some((v) => v.trim().length > 0 && v.trim().length < 3);
   const m = useMutation({
     mutationFn: () => api.post<CloseResult>(`/pos/terminals/${terminalId}/close`, {
       counted: (total / 100).toFixed(2), notes: notes.trim() || null,
       denominations: byNote ? DENOMS.filter((d) => parseInt(qty[d] || '0', 10) > 0).map((d) => ({ value: d, qty: parseInt(qty[d]!, 10) })) : null,
-      external: extTotal > 0 ? Object.fromEntries(EXT_FIELDS.map(([k]) => [k, (extC(k) / 100).toFixed(2)])) : null,
+      external: null,
+      methodNotes: filledNotes.map(([methodCode, note]) => ({ methodCode, note: note.trim() })),
     }),
     onSuccess: onClosed,
   });
   const money = (c: number) => formatMoney((c / 100).toFixed(2));
   const Steps = () => (
     <div className="mb-4 flex items-center gap-2 text-xs">
-      {(['Outro sistema', 'Dinheiro na gaveta', 'Conferir'] as const).map((l, i) => (
+      {(['Conferir vendas', 'Dinheiro na gaveta', 'Finalizar'] as const).map((l, i) => (
         <div key={l} className="flex flex-1 items-center gap-1.5">
           <span className={clsx('flex h-6 w-6 shrink-0 items-center justify-center rounded-full font-bold', step === i + 1 ? 'bg-brand-600 text-white' : step > i + 1 ? 'bg-emerald-600 text-white' : 'bg-slate-200 text-slate-500')}>{step > i + 1 ? '✓' : i + 1}</span>
           <span className={clsx('truncate', step === i + 1 ? 'font-semibold text-ink-900' : 'text-slate-500')}>{l}</span>
@@ -973,24 +975,44 @@ function CloseRegister({ terminalId, hasCart, onClosed, otherName }: { terminalI
   );
 
   if (step === 1) return (
-    <form onSubmit={(e) => { e.preventDefault(); setStep(2); }}>
+    <div>
       <Steps />
-      <h3 className="text-base font-semibold text-ink-900">Vendas feitas no outro sistema</h3>
-      <p className="mb-3 text-sm text-slate-500">Copie os totais do relatório do outro sistema / maquininha. Deixe em branco o que não houve.</p>
-      <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-        {EXT_FIELDS.map(([k, l], i) => (
-          <label key={k} className="flex items-center justify-between gap-3 px-3 py-2">
-            <span className="text-sm text-slate-700">{l}</span>
-            <input autoFocus={i === 0} className="input w-36 py-1.5 text-right text-base" inputMode="decimal" placeholder="0,00" value={ext[k]} onChange={(e) => setExt({ ...ext, [k]: e.target.value })} onKeyDown={enterToNext(() => setStep(2))} />
-          </label>
-        ))}
-        <div className="flex items-center justify-between bg-slate-50 px-3 py-2 font-semibold"><span>Total</span><span className="tabular-nums">{money(extTotal)}</span></div>
+      <h3 className="text-base font-semibold text-ink-900">Confira as vendas do turno</h3>
+      <p className="mb-3 text-sm text-slate-500">Os valores vêm do sistema e <b>não podem ser alterados</b>. Se algo não confere com a maquininha ou o Pix, deixe um comentário na forma de pagamento ou na venda — os proprietários corrigem.</p>
+      {check.isLoading && <Spinner />}
+      {check.error && <Alert>{errorMessage(check.error)}</Alert>}
+      {check.data && (
+        <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 text-sm">
+          {check.data.methods.map((x) => (
+            <div key={x.code} className="px-3 py-2">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-slate-700">{x.name} <span className="text-xs text-slate-400">({x.count} {x.code === 'ifood' ? 'pedido(s)' : 'venda(s)'})</span></span>
+                <span className="flex items-center gap-2">
+                  <span className="tabular-nums font-semibold">{formatMoney(x.amount)}</span>
+                  <button type="button" className={clsx('btn-ghost px-2 py-1 text-xs', mNotes[x.code]?.trim() && 'text-amber-700')} onClick={() => setOpenNote(openNote === x.code ? null : x.code)}>
+                    <MessageSquareText className="h-3.5 w-3.5" /> {mNotes[x.code]?.trim() ? 'Comentado' : 'Comentar'}
+                  </button>
+                </span>
+              </div>
+              {(openNote === x.code || !!mNotes[x.code]) && (
+                <input autoFocus={openNote === x.code} className="input mt-1 py-1.5 text-sm" maxLength={500} value={mNotes[x.code] ?? ''} onChange={(e) => setMNotes({ ...mNotes, [x.code]: e.target.value })}
+                  placeholder={`Ex.: na maquininha deu ${x.code === 'credito' ? 'R$ 20,00 a mais no crédito' : 'outro valor'}; venda nº … foi em outra forma`} />
+              )}
+            </div>
+          ))}
+          <div className="flex items-center justify-between bg-slate-50 px-3 py-2 font-semibold"><span>Total do turno</span><span className="tabular-nums">{formatMoney(check.data.total)}</span></div>
+          {check.data.cancelled.count > 0 && <div className="px-3 py-1.5 text-xs text-slate-500">{check.data.cancelled.count} venda(s) cancelada(s): {formatMoney(check.data.cancelled.amount)} (fora do total)</div>}
+        </div>
+      )}
+      {shortNote && <div className="mt-2 text-xs text-red-700">Escreva o comentário com pelo menos 3 letras (ou apague).</div>}
+      <div className="mt-3 rounded-lg border border-slate-200 p-2">
+        <div className="mb-1 text-xs font-semibold uppercase text-slate-500">Vendas do turno — comente uma venda específica</div>
+        <SessionSales terminalId={terminalId} owner={owner} />
       </div>
-      <div className="mt-4 flex justify-between gap-2">
-        <button type="button" className="btn-ghost text-sm" onClick={() => { setExt({ cash: '', debit: '', credit: '', pix: '', other: '' }); setStep(2); }}>Não vendi no outro sistema</button>
-        <button className="btn-primary">Próximo</button>
+      <div className="mt-4 flex justify-end gap-2">
+        <button className="btn-primary" disabled={!check.data || shortNote} onClick={() => setStep(2)}>Conferido — próximo</button>
       </div>
-    </form>
+    </div>
   );
 
   if (step === 2) return (
@@ -1026,11 +1048,10 @@ function CloseRegister({ terminalId, hasCart, onClosed, otherName }: { terminalI
       {hasCart && <div className="mb-3"><Alert kind="warning">Há uma venda em andamento na tela. Finalize ou limpe antes de fechar.</Alert></div>}
       <div className="space-y-3 text-sm">
         <div className="rounded-xl border border-slate-200 p-3">
-          <div className="mb-1 flex items-center justify-between"><span className="font-semibold">Outro sistema</span><button className="text-xs text-brand-700 underline" onClick={() => setStep(1)}>alterar</button></div>
-          {extTotal === 0 ? <div className="text-slate-500">Nenhuma venda informada.</div> : <>
-            {EXT_FIELDS.filter(([k]) => extC(k) > 0).map(([k, l]) => <div key={k} className="flex justify-between"><span>{l}</span><span className="tabular-nums">{money(extC(k))}</span></div>)}
-            <div className="mt-1 flex justify-between border-t border-slate-100 pt-1 font-semibold"><span>Total</span><span className="tabular-nums">{money(extTotal)}</span></div>
-          </>}
+          <div className="mb-1 flex items-center justify-between"><span className="font-semibold">Vendas conferidas</span><button className="text-xs text-brand-700 underline" onClick={() => setStep(1)}>rever</button></div>
+          <div className="flex justify-between"><span>Total do turno (sistema)</span><span className="tabular-nums">{formatMoney(check.data?.total ?? '0')}</span></div>
+          {filledNotes.length ? filledNotes.map(([code, n]) => <div key={code} className="mt-1 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">💬 {check.data?.methods.find((x) => x.code === code)?.name ?? code}: {n}</div>)
+            : <div className="text-xs text-slate-500">Sem comentários nas formas de pagamento.</div>}
         </div>
         <div className="rounded-xl border-2 border-brand-600 p-3">
           <div className="flex items-center justify-between"><span className="font-semibold">Dinheiro contado na gaveta</span><button className="text-xs text-brand-700 underline" onClick={() => setStep(2)}>alterar</button></div>
@@ -1039,10 +1060,6 @@ function CloseRegister({ terminalId, hasCart, onClosed, otherName }: { terminalI
         <Field label={otherName ? `Motivo (caixa de ${otherName}) *` : 'Observação (opcional)'}>
           <input className="input" maxLength={300} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={otherName ? 'Ex.: operador esqueceu de fechar' : ''} />
         </Field>
-        <div className="rounded-lg border border-slate-200 px-2 py-1">
-          <button type="button" className="btn-ghost w-full justify-start px-1 py-1 text-xs" onClick={() => setReview(!review)}>{review ? '▾' : '▸'} Vendas registradas neste caixa (comentar Pix/cartão errado)</button>
-          {review && <div className="mt-2"><SessionSales terminalId={terminalId} owner={owner} /></div>}
-        </div>
       </div>
       {m.error && <div className="mt-3"><Alert>{errorMessage(m.error)}</Alert></div>}
       <div className="mt-4 flex justify-between gap-2">

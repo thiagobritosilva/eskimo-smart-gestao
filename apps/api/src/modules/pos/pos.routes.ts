@@ -100,8 +100,18 @@ export async function posRoutes(app: FastifyInstance) {
         pix: money.nullable().optional(), other: money.nullable().optional(),
         salesCount: z.number().int().min(0).max(100000).nullable().optional(), notes: z.string().trim().max(300).nullable().optional(),
       }).nullable().optional(),
+      // comentário do caixa numa forma de pagamento (os totais vêm do sistema; o caixa não altera)
+      methodNotes: z.array(z.object({ methodCode: z.string().regex(/^[a-z_]+$/), note: z.string().trim().max(500) })).max(20).nullable().optional(),
     }), req.body);
-    return svc.closeSession(actorOf(req), id, b.counted, b.notes ?? null, b.denominations ?? null, b.external ?? null);
+    return svc.closeSession(actorOf(req), id, b.counted, b.notes ?? null, b.denominations ?? null, b.external ?? null, b.methodNotes ?? null);
+  });
+  // conferência do fechamento: totais por forma preenchidos pelo sistema (quem abriu, gerente ou proprietário)
+  app.get('/pos/terminals/:id/closing-check', { preHandler: operate }, async (req) => {
+    const actor = actorOf(req);
+    const { id } = parse(idParams, req.params);
+    const st = await svc.terminalState(id);
+    if (st.session && st.session.opened_by !== actor.userId && !seesAll(actor)) throw Errors.forbidden('Somente quem abriu o caixa, o gerente ou o proprietário conferem este fechamento.');
+    return svc.closingCheck(id);
   });
 
   app.get('/pos/products/lookup', { preHandler: operate }, async (req) => {
@@ -172,6 +182,12 @@ export async function posRoutes(app: FastifyInstance) {
     return svc.correctSalePayment(actorOf(req), id, b);
   });
   app.get('/pos/sale-notes', { preHandler: requirePermission('finance.view') }, async () => svc.listOpenSaleNotes());
+  app.get('/pos/method-notes', { preHandler: requirePermission('finance.view') }, async () => svc.listOpenMethodNotes());
+  app.post('/pos/method-notes/:id/resolve', { preHandler: requireAuth() }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    const b = parse(z.object({ resolution: z.string().trim().min(3, 'Informe a resolução.').max(300) }), req.body);
+    return svc.resolveMethodNote(actorOf(req), id, b.resolution);
+  });
   app.post('/pos/sale-notes/:id/resolve', { preHandler: requireAuth() }, async (req) => {
     const { id } = parse(idParams, req.params);
     const b = parse(z.object({ resolution: z.string().trim().min(3, 'Informe a resolução.').max(300) }), req.body);

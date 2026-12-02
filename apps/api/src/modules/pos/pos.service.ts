@@ -190,7 +190,8 @@ export async function setPosParams(actor: Actor, input: { cashFund: string }) {
 /** Totais vendidos no OUTRO sistema durante o turno (fase de implantação), informados no fechamento. */
 export interface ExternalDeclaration { cash?: string | null; debit?: string | null; credit?: string | null; pix?: string | null; other?: string | null; salesCount?: number | null; notes?: string | null }
 
-export async function closeSession(actor: Actor, terminalId: string, counted: string, notes: string | null, denominations?: Denomination[] | null, external?: ExternalDeclaration | null) {
+export interface MethodNote { methodCode: string; note: string }
+export async function closeSession(actor: Actor, terminalId: string, counted: string, notes: string | null, denominations?: Denomination[] | null, external?: ExternalDeclaration | null, methodNotes?: MethodNote[] | null) {
   need(actor, 'pos.operate');
   const { terminal, session } = await terminalWithSession(getPool(), terminalId);
   if (!session) throw Errors.businessRule('O caixa já está fechado.');
@@ -221,6 +222,20 @@ export async function closeSession(actor: Actor, terminalId: string, counted: st
       if (ext.cash > 0) await externalCashInDb(db, fin, session.id, fromCents(ext.cash));
       await writeAudit(db, actor.audit, { action: 'pos.external_sales_declared', entity: 'cash_session', entityId: session.id,
         metadata: { cash: fromCents(ext.cash), debit: fromCents(ext.debit), credit: fromCents(ext.credit), pix: fromCents(ext.pix), other: fromCents(ext.other), total: fromCents(extTotal) } });
+    }
+    // comentários do caixa nas formas de pagamento (conferência automática): grava com o valor que o sistema mostrou
+    const mnotes = (methodNotes ?? []).filter((n) => n.note.trim().length >= 3);
+    if (mnotes.length) {
+      const sums = await sessionMethodTotals(db, session.id);
+      for (const n of mnotes) {
+        const m = sums.find((x) => x.code === n.methodCode);
+        if (!m) throw Errors.badRequest('Forma de pagamento do comentário não encontrada neste caixa.');
+        await db.query(
+          `INSERT INTO cash_session_method_notes (session_id, method_code, method_name, system_amount, system_count, note, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [session.id, m.code, m.name, m.amount, m.count, n.note.trim(), actor.userId],
+        );
+      }
+      await writeAudit(db, actor.audit, { action: 'pos.method_notes', entity: 'cash_session', entityId: session.id, metadata: { notes: mnotes.map((n) => n.methodCode) } });
     }
     const r = await closeCashSessionInDb(db, fin, session.id, counted,
       other ? `Fechado por outro usuário (caixa de ${session.opened_by_name}): ${notes}` : notes ?? `Fechamento do ${terminal.name}`);
@@ -319,8 +334,14 @@ export async function sessionReport(sessionId: string) {
     `SELECT cash::text, debit::text, credit::text, pix::text, other::text, (cash + debit + credit + pix + other)::text AS total, sales_count, notes, created_at
      FROM cash_session_declarations WHERE session_id = $1`, [sessionId],
   )).rows[0] ?? null;
+  const methodNotes = (await db.query(
+    `SELECT n.id, n.method_code, n.method_name, n.system_amount::text, n.system_count, n.note, n.created_at, u.name AS by_name,
+            n.resolved_at, ru.name AS resolved_by_name, n.resolution
+     FROM cash_session_method_notes n JOIN users u ON u.id = n.created_by LEFT JOIN users ru ON ru.id = n.resolved_by
+     WHERE n.session_id = $1 ORDER BY n.created_at`, [sessionId],
+  )).rows;
   return {
-    external: declared,
+    external: declared, methodNotes,
     session: s, methods, sales, movements: moves.filter((m) => !m.description.startsWith('Entrega ao financeiro')), handover,
     saleList: await sessionSaleDetails(sessionId),
     ifood: { count: ifoodOrders.filter((o) => !o.cancelled).length, amount: fromCents(ifoodTotal), orders: ifoodOrders },
@@ -831,6 +852,59 @@ export async function sessionSaleDetails(sessionId: string) {
 }
 
 /** Comentários pendentes (para o financeiro): venda, caixa, operador. */
+/** Totais do turno por forma de pagamento (vendas concluídas) + iFood — o que o caixa confere no fechamento. */
+export async function sessionMethodTotals(db: { query: ReturnType<typeof getPool>['query'] }, sessionId: string) {
+  const rows = (await db.query<{ code: string; name: string; count: number; amount: string }>(
+    `SELECT pm.code, pm.name, count(DISTINCT x.sale_id)::int AS count, coalesce(sum(x.amount), 0)::numeric(14,2)::text AS amount
+     FROM payment_methods pm
+     LEFT JOIN (SELECT p.method_code, p.sale_id, p.amount FROM sale_payments p JOIN sales v ON v.id = p.sale_id
+                WHERE v.cash_session_id = $1 AND v.status = 'concluida') x ON x.method_code = pm.code
+     GROUP BY pm.code, pm.name, pm.sort_order
+     HAVING pm.code IN ('dinheiro', 'pix', 'debito', 'credito') OR count(x.sale_id) > 0
+     ORDER BY CASE pm.code WHEN 'dinheiro' THEN 1 WHEN 'pix' THEN 2 WHEN 'debito' THEN 3 WHEN 'credito' THEN 4 ELSE 5 END, pm.sort_order`, [sessionId],
+  )).rows;
+  const ifood = (await db.query<{ count: number; amount: string }>(
+    `SELECT count(*)::int AS count, coalesce(sum(items_amount - store_discount), 0)::numeric(14,2)::text AS amount FROM ifood_orders WHERE cash_session_id = $1 AND cancelled_at IS NULL`, [sessionId],
+  )).rows[0]!;
+  return [...rows, { code: 'ifood', name: 'iFood', count: ifood.count, amount: ifood.amount }];
+}
+
+/** Conferência do fechamento: totais por forma (somente leitura para o caixa). */
+export async function closingCheck(terminalId: string) {
+  const db = getPool();
+  const { session } = await terminalWithSession(db, terminalId);
+  if (!session) throw Errors.businessRule('O caixa já está fechado.');
+  const methods = await sessionMethodTotals(db, session.id);
+  const cancelled = (await db.query<{ n: number; v: string }>(
+    `SELECT count(*)::int AS n, coalesce(sum(net_amount), 0)::text AS v FROM sales WHERE cash_session_id = $1 AND status = 'cancelada'`, [session.id],
+  )).rows[0]!;
+  const total = methods.reduce((t, m) => t + toCents(m.amount), 0);
+  return { sessionId: session.id, sessionNumber: session.number, methods, total: fromCents(total), cancelled: { count: cancelled.n, amount: cancelled.v } };
+}
+
+export async function listOpenMethodNotes() {
+  const { rows } = await getPool().query(
+    `SELECT n.id, n.method_code, n.method_name, n.system_amount::text, n.system_count, n.note, n.created_at, u.name AS by_name,
+            n.session_id, cs.number::text AS session_number, t.name AS terminal_name
+     FROM cash_session_method_notes n JOIN users u ON u.id = n.created_by JOIN cash_sessions cs ON cs.id = n.session_id
+     LEFT JOIN pos_terminals t ON t.cash_account_id = cs.account_id
+     WHERE n.resolved_at IS NULL ORDER BY n.created_at`,
+  );
+  return rows;
+}
+
+export async function resolveMethodNote(actor: Actor, noteId: string, resolution: string) {
+  if (!canFix(actor)) throw Errors.forbidden('Somente o financeiro ou o Proprietário resolvem comentários do fechamento.');
+  return withTransaction(async (db) => {
+    const n = (await db.query<{ session_id: string; resolved_at: string | null }>('SELECT session_id, resolved_at FROM cash_session_method_notes WHERE id = $1 FOR UPDATE', [noteId])).rows[0];
+    if (!n) throw Errors.notFound('Comentário não encontrado.');
+    if (n.resolved_at) throw Errors.conflict('Comentário já resolvido.');
+    await db.query('UPDATE cash_session_method_notes SET resolved_at = now(), resolved_by = $2, resolution = $3 WHERE id = $1', [noteId, actor.userId, resolution]);
+    await writeAudit(db, actor.audit, { action: 'pos.method_note_resolved', entity: 'cash_session', entityId: n.session_id, metadata: { noteId, resolution } });
+    return { resolved: true };
+  });
+}
+
 export async function listOpenSaleNotes() {
   const { rows } = await getPool().query(
     `SELECT n.id, n.note, n.created_at, u.name AS by_name, v.id AS sale_id, v.document_number AS sale_number, v.sold_at, v.net_amount::text,

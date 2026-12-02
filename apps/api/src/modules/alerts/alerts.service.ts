@@ -296,6 +296,25 @@ async function timeAdjustmentsPending(db: Queryable): Promise<AlertGroup[]> {
   }];
 }
 
+/** Comentários dos caixas (no fechamento por forma de pagamento ou em vendas) aguardando o Proprietário/financeiro. */
+async function cashierNotes(db: Queryable): Promise<AlertGroup[]> {
+  const { rows } = await db.query<{ id: string; label: string; note: string; created_at: string }>(
+    `SELECT n.id, 'Fechamento ' || coalesce(t.name, 'caixa') || ' nº ' || cs.number || ' · ' || n.method_name AS label, n.note, (n.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS created_at, n.created_at AS ts
+     FROM cash_session_method_notes n JOIN cash_sessions cs ON cs.id = n.session_id LEFT JOIN pos_terminals t ON t.cash_account_id = cs.account_id WHERE n.resolved_at IS NULL
+     UNION ALL
+     SELECT n.id, 'Venda nº ' || v.document_number AS label, n.note, (n.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text, n.created_at
+     FROM sale_notes n JOIN sales v ON v.id = n.sale_id WHERE n.resolved_at IS NULL
+     ORDER BY ts`,
+  );
+  if (!rows.length) return [];
+  return [{
+    key: 'cashier_notes', title: 'Comentários dos caixas para conferir', severity: 'atencao',
+    description: 'O caixa conferiu o fechamento e sinalizou algo (forma de pagamento ou venda). Corrija se preciso e marque como resolvido.',
+    count: rows.length, link: '/financeiro?aba=caixa',
+    rows: rows.slice(0, LIMIT).map((r) => ({ id: r.id, label: r.label, detail: r.note, date: r.created_at, link: '/financeiro?aba=caixa', severity: 'atencao' as Severity })),
+  }];
+}
+
 async function cartsLate(db: Queryable): Promise<AlertGroup[]> {
   const { rows } = await db.query<{ id: string; code: string; renter_name: string; expected_return: string; days: number }>(
     `SELECT r.id, l.code, r.renter_name, r.expected_return::text, ($1::date - r.expected_return)::int AS days
@@ -372,7 +391,7 @@ export async function listAlerts(db: Queryable, permissions: string[], isOwner =
   }
   if (can('stock.view')) groups.push(...(await stockAlerts(db, params)), ...(await cartsLate(db)));
   if (can('products.view')) groups.push(...(await productsNeedGtin(db)));
-  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)));
+  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)));
   if (can('sales.view')) groups.push(...(await pdvIssues(db)));
   groups.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
   const actionable = groups.filter((g) => g.severity !== 'info');

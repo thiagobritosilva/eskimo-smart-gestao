@@ -694,3 +694,16 @@ com impacto e estratégia de preservação de dados.
   de vencimento > data da venda, o que impedia registrar boleto para o próprio dia.
 - Agora o vencimento pode ser **hoje** (só data passada é recusada). A venda continua a prazo: título em aberto, duplicata na NF-e
   e `indicador_pagamento` 1. Vendas antigas (campo nulo) seguem a regra anterior.
+
+## 0052_fechamento_comentario_forma — fechamento de caixa com conferência automática (2026-12-02)
+- **Passo 1 do fechamento agora é "Conferir vendas":** os totais do turno por forma de pagamento (dinheiro, Pix, débito,
+  crédito, outras usadas e iFood) vêm **preenchidos pelo sistema** e não podem ser alterados pelo caixa
+  (`GET /pos/terminals/:id/closing-check` — quem abriu, gerente ou Proprietário). A lista das vendas do turno aparece logo
+  abaixo, com "Comentar" em cada venda (comentário de venda já existente, `sale_notes`).
+- **Comentário por forma de pagamento:** tabela `cash_session_method_notes` (imutável; só a resolução, uma vez, pelo
+  financeiro/Proprietário), gravada **na mesma transação do fechamento**, com o valor e a quantidade que o sistema mostrou ao caixa.
+  Aparece no relatório do turno, no comprovante impresso, no painel "Comentários dos caixas" do Financeiro, na conciliação
+  e no novo aviso do Proprietário "Comentários dos caixas para conferir" (formas e vendas).
+- Passo "Vendas feitas no outro sistema" **removido** da tela (a implantação terminou; o servidor continua aceitando para histórico).
+- Passo 2 (dinheiro na gaveta, contagem às cegas) e passo 3 (finalizar) seguem iguais. Nenhum valor é alterado pelo caixa;
+  correções continuam pelo financeiro/Proprietário ("Corrigir pagamento", com motivo e auditoria).

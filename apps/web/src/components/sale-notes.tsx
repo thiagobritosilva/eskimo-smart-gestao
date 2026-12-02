@@ -153,11 +153,56 @@ export function SessionSaleList({ sales }: { sales: SaleDetail[] }) {
   );
 }
 
+export interface MethodNote { id: string; method_code: string; method_name: string; system_amount: string; system_count: number; note: string; created_at: string; by_name: string; resolved_at?: string | null; resolved_by_name?: string | null; resolution?: string | null }
+
+function ResolveMethodNote({ note, onDone }: { note: MethodNote; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [resolution, setResolution] = useState('');
+  const m = useMutation({
+    mutationFn: () => api.post(`/pos/method-notes/${note.id}/resolve`, { resolution }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['cash-report'] }); void qc.invalidateQueries({ queryKey: ['method-notes'] }); void qc.invalidateQueries({ queryKey: ['alerts'] }); onDone(); },
+  });
+  return (
+    <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      <div className="rounded-lg bg-slate-50 p-2 text-sm"><b>{note.method_name}</b> (sistema: {formatMoney(note.system_amount)}) — “{note.note}”</div>
+      <Field label="Resolução *"><input autoFocus className="input" required minLength={3} maxLength={300} value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="Ex.: conferido no extrato da maquininha; venda nº 12 corrigida para crédito." /></Field>
+      <p className="text-xs text-slate-500">Se for preciso trocar a forma de pagamento de uma venda, use "Corrigir pagamento" na lista de vendas do turno.</p>
+      <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={onDone}>Voltar</button><button className="btn-primary" disabled={m.isPending}>Marcar como resolvido</button></div>
+    </form>
+  );
+}
+
+/** Comentários do caixa nas formas de pagamento (feitos no fechamento). */
+export function MethodNotesList({ notes }: { notes: MethodNote[] }) {
+  const canFix = useCanFixSales();
+  const [resolving, setResolving] = useState<MethodNote | null>(null);
+  if (!notes.length) return null;
+  return (
+    <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+      <div className="mb-1 flex items-center gap-1 font-semibold"><MessageSquareText className="h-4 w-4" /> Comentários do caixa no fechamento</div>
+      {notes.map((n) => (
+        <div key={n.id} className={clsx('mt-1 rounded px-2 py-1 text-xs', n.resolved_at ? 'bg-emerald-50 text-emerald-800' : 'bg-white text-amber-900')}>
+          <b>{n.method_name}</b> (sistema: {formatMoney(n.system_amount)}, {n.system_count} venda(s)) — {n.note} — {n.by_name}
+          {n.resolved_at ? <div>✔ Resolvido{n.resolved_by_name ? ` por ${n.resolved_by_name}` : ''}: {n.resolution}</div>
+            : canFix && <button className="ml-2 underline" onClick={() => setResolving(n)}>Marcar resolvido</button>}
+        </div>
+      ))}
+      <Modal open={!!resolving} title="Resolver comentário do fechamento" onClose={() => setResolving(null)}>
+        {resolving && <ResolveMethodNote note={resolving} onDone={() => setResolving(null)} />}
+      </Modal>
+    </div>
+  );
+}
+
+interface OpenMethodNote extends MethodNote { session_id: string; session_number: string; terminal_name: string | null }
+
 interface OpenNote { id: string; note: string; created_at: string; by_name: string; sale_id: string; sale_number: string; sold_at: string; net_amount: string; session_id: string | null; session_number: string | null; terminal_name: string | null }
 
 /** Painel do financeiro: comentários dos caixas aguardando análise. */
 export function OpenSaleNotesPanel() {
   const list = useQuery({ queryKey: ['sale-notes'], queryFn: () => api.get<OpenNote[]>('/pos/sale-notes') });
+  const mlist = useQuery({ queryKey: ['method-notes'], queryFn: () => api.get<OpenMethodNote[]>('/pos/method-notes') });
   const [session, setSession] = useState<string | null>(null);
   const modal = (
     <Modal open={!!session} size="xl" title="Relatório do caixa" onClose={() => setSession(null)}>
@@ -165,13 +210,23 @@ export function OpenSaleNotesPanel() {
     </Modal>
   );
   // o relatório aberto continua na tela mesmo quando o último comentário é resolvido
-  if (!list.data?.length) return modal;
+  const mnotes = mlist.data ?? [];
+  if (!list.data?.length && !mnotes.length) return modal;
   return (
     <section className="space-y-2">
-      <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500"><MessageSquareText className="h-4 w-4" /> Comentários dos caixas nas vendas</h3>
-      <Alert kind="warning">{list.data.length} comentário(s) aguardando o financeiro. Abra o turno para corrigir a forma de pagamento ou marcar como resolvido.</Alert>
+      <h3 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500"><MessageSquareText className="h-4 w-4" /> Comentários dos caixas (fechamento e vendas)</h3>
+      <Alert kind="warning">{(list.data?.length ?? 0) + mnotes.length} comentário(s) aguardando o financeiro. Abra o turno para corrigir a forma de pagamento ou marcar como resolvido.</Alert>
       <div className="card divide-y divide-slate-100 text-sm">
-        {list.data.map((n) => (
+        {mnotes.map((n) => (
+          <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+            <div>
+              <div><span className="font-medium">Fechamento · {n.method_name}</span> · sistema {formatMoney(n.system_amount)} · {n.terminal_name ?? 'Caixa'} (sessão {n.session_number})</div>
+              <div className="text-slate-600">“{n.note}” — {n.by_name}, {formatDateTime(n.created_at)}</div>
+            </div>
+            <button className="btn-secondary px-2 py-1 text-xs" onClick={() => setSession(n.session_id)}><CheckCircle2 className="h-3.5 w-3.5" /> Abrir turno</button>
+          </div>
+        ))}
+        {(list.data ?? []).map((n) => (
           <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
             <div>
               <div><span className="font-medium">Venda nº {n.sale_number}</span> · {formatMoney(n.net_amount)} · {formatDateTime(n.sold_at)} · {n.terminal_name ?? 'Caixa'}{n.session_number ? ` (sessão ${n.session_number})` : ''}</div>

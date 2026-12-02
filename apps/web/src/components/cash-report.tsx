@@ -4,7 +4,7 @@ import { Printer } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/format';
 import { Alert, Spinner } from './ui';
-import { SessionSaleList, type SaleDetail } from './sale-notes';
+import { MethodNotesList, SessionSaleList, type MethodNote, type SaleDetail } from './sale-notes';
 
 export interface CashReport {
   session: {
@@ -19,6 +19,7 @@ export interface CashReport {
   grandTotal: string;
   external?: { cash: string; debit: string; credit: string; pix: string; other: string; total: string; sales_count: number | null; notes: string | null } | null;
   saleList?: SaleDetail[];
+  methodNotes?: MethodNote[];
   handover?: { number: string; status: string; declared_amount: string; kept_amount: string; denominations: { value: string; qty: number }[] | null; received_amount: string | null; difference: string | null; reason: string | null; confirmed_by_name: string | null } | null;
 }
 const KIND: Record<string, string> = { sangria: 'Sangria', suprimento: 'Suprimento', transferencia: 'Transferência', estorno: 'Estorno', ajuste_caixa: 'Ajuste (quebra/sobra)' };
@@ -54,6 +55,7 @@ export function printCashReport(r: CashReport) {
     <table>${row('Dinheiro', `R$ ${num(r.external.cash)}`)}${row('Débito', `R$ ${num(r.external.debit)}`)}${row('Crédito', `R$ ${num(r.external.credit)}`)}${row('Pix', `R$ ${num(r.external.pix)}`)}${Number(r.external.other) ? row('Outros', `R$ ${num(r.external.other)}`) : ''}
     ${row(`Total outro sistema${r.external.sales_count != null ? ` (${r.external.sales_count} venda(s))` : ''}`, `R$ ${num(r.external.total)}`, true)}</table>
     ${r.external.notes ? `<div class="sm">${esc(r.external.notes)}</div>` : ''}<hr>` : ''}
+    ${r.methodNotes?.length ? `<div class="b">COMENTÁRIOS DO CAIXA NO FECHAMENTO</div>${r.methodNotes.map((n) => `<div class="sm">${esc(n.method_name)} (R$ ${num(n.system_amount)}): ${esc(n.note)}</div>`).join('')}<hr>` : ''}
     <div class="b">iFOOD DESPACHADO NO TURNO</div>
     <table>${r.ifood.orders.filter((o) => !o.cancelled).map((o) => row(`#${o.order_code} ${dt(o.sold_at).slice(-5)}`, `R$ ${num(o.amount)}`)).join('') || '<tr><td class="sm">Nenhum pedido</td></tr>'}
     ${row(`Total iFood (${r.ifood.count} pedido(s))`, `R$ ${num(r.ifood.amount)}`, true)}</table>
@@ -133,6 +135,7 @@ export function CashReportView({ sessionId }: { sessionId: string }) {
         {diff != null && <div className={`flex justify-between font-semibold ${diff === 0 ? 'text-emerald-700' : 'text-red-600'}`}><span>{diff === 0 ? 'Sem diferença' : diff > 0 ? 'Sobra' : 'Falta'}</span><span className="tabular-nums">{formatMoney(Math.abs(diff).toFixed(2))}</span></div>}
         {s.status === 'cancelada' && <div className="text-red-600">Abertura cancelada: {s.cancel_reason}</div>}
       </div>
+      {!!r.methodNotes?.length && <MethodNotesList notes={r.methodNotes} />}
       {r.saleList && <SessionSaleList sales={r.saleList} />}
       {r.handover && (
         <div className="rounded-xl border-2 border-slate-300 p-3">
