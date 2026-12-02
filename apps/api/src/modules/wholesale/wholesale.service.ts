@@ -2,6 +2,7 @@ import { getPool, withTransaction } from '../../db/pool.js';
 import { requireOwnerActor } from '../../lib/actor.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
+import { isValidCnpj, isValidCpf } from '../../lib/document.js';
 import { fromCents, toCents, todaySP } from '../../lib/money.js';
 import { cancelTitleInDb, createTitleInDb, reverseTransactionInDb } from '../finance/finance.service.js';
 import { cancelNfeInDb, emitNfeForSale } from '../fiscal/nfe.service.js';
@@ -63,7 +64,23 @@ export async function listClients(q?: string) {
 export async function saveClient(actor: Actor, id: string | null, raw: Partial<ClientFiscalInput>) {
   need(actor);
   const input = normalize(raw);
+  if (input.document) {
+    if (input.document.length === 11 ? !isValidCpf(input.document) : input.document.length === 14 ? !isValidCnpj(input.document) : true) {
+      throw Errors.badRequest(input.document.length === 11 || input.document.length === 14
+        ? `${input.document.length === 11 ? 'CPF' : 'CNPJ'} inválido (dígitos verificadores não conferem). Confira o número.`
+        : `CPF tem 11 dígitos e CNPJ tem 14 — foram digitados ${input.document.length}.`);
+    }
+  }
+  if (input.cep && input.cep.length !== 8) throw Errors.badRequest(`CEP tem 8 dígitos — foram digitados ${input.cep.length}.`);
   return withTransaction(async (db) => {
+    if (input.name !== undefined || input.district !== undefined) {
+      const name = (input.name ?? (await db.query<{ name: string }>('SELECT name FROM ext_clients WHERE id = $1', [id])).rows[0]?.name ?? '').trim();
+      const district = input.district !== undefined ? input.district?.trim() || '' : (id ? (await db.query<{ d: string | null }>('SELECT district AS d FROM ext_clients WHERE id = $1', [id])).rows[0]?.d ?? '' : '');
+      const same = (await db.query<{ name: string }>(
+        `SELECT name FROM ext_clients WHERE lower(name) = lower($1) AND lower(coalesce(district, '')) = lower($2) AND ($3::uuid IS NULL OR id <> $3)`, [name, district, id],
+      )).rows[0];
+      if (same) throw Errors.conflict(`Já existe um cliente "${same.name}"${district ? ` no bairro ${district}` : ''}. Use outro nome (ex.: acrescente a unidade ou o bairro).`);
+    }
     if (input.document) {
       const dup = (await db.query<{ id: string; name: string }>('SELECT id, name FROM ext_clients WHERE document = $1 AND ($2::uuid IS NULL OR id <> $2)', [input.document, id])).rows[0];
       if (dup) throw Errors.conflict(`CNPJ/CPF já cadastrado para "${dup.name}".`);

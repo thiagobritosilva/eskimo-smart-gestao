@@ -4,6 +4,7 @@ import { actorOf } from '../../lib/actor.js';
 import { requirePermission } from '../../lib/http.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './wholesale.service.js';
+import * as imp from './clients.import.js';
 
 const money = z.string().regex(/^\d{1,9}(\.\d{1,2})?$/, 'Valor inválido.');
 const qty = z.string().regex(/^\d{1,7}(\.\d{1,3})?$/, 'Quantidade inválida.');
@@ -17,7 +18,7 @@ const client = z.object({
   street: opt(z.string().max(120)), streetNumber: opt(z.string().max(20)), complement: opt(z.string().max(60)),
   district: opt(z.string().max(60)), city: opt(z.string().max(60)), uf: opt(z.string().regex(/^[A-Za-z]{2}$/, 'UF inválida.')),
   cep: opt(z.string().max(10)), ibgeCode: opt(z.string().regex(/^\d{7}$/, 'Código IBGE com 7 dígitos.')),
-  phone: opt(z.string().max(30)), email: opt(z.string().email().max(120)), contact: opt(z.string().max(80)), notes: opt(z.string().max(500)),
+  phone: opt(z.string().max(30)), email: z.string().trim().max(120).transform((v) => v || null).refine((v) => v === null || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), 'E-mail inválido.').nullable().optional(), contact: opt(z.string().max(80)), notes: opt(z.string().max(500)),
   isActive: z.boolean().optional(),
 });
 
@@ -25,6 +26,11 @@ export async function wholesaleRoutes(app: FastifyInstance) {
   const can = requirePermission('wholesale.manage');
   app.get('/wholesale/options', { preHandler: can }, async () => svc.wholesaleOptions());
   app.get('/wholesale/clients', { preHandler: can }, async (req) => svc.listClients(parse(z.object({ q: z.string().max(80).optional() }), req.query).q));
+  // importação de clientes do sistema anterior (XML): prévia e confirmação
+  app.post('/wholesale/clients/import/preview', { preHandler: can, bodyLimit: 10 * 1024 * 1024 }, async (req) =>
+    imp.previewLegacyClients(parse(z.object({ xml: z.string().min(10).max(9 * 1024 * 1024) }), req.body).xml));
+  app.post('/wholesale/clients/import', { preHandler: can, bodyLimit: 10 * 1024 * 1024 }, async (req) =>
+    { const b = parse(z.object({ xml: z.string().min(10).max(9 * 1024 * 1024), skip: z.array(z.number().int().positive()).max(100000).default([]) }), req.body); return imp.importLegacyClients(actorOf(req), b.xml, b.skip); });
   app.post('/wholesale/clients', { preHandler: can }, async (req) => svc.saveClient(actorOf(req), null, parse(client, req.body)));
   app.put('/wholesale/clients/:id', { preHandler: can }, async (req) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);

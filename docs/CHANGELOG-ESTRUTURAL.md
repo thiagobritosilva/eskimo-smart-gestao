@@ -660,3 +660,13 @@ com impacto e estratégia de preservação de dados.
 - **Disponibilidade por dia:** `/carts/availability/days` (livres/total por dia) e `/carts/availability` (carrinhos livres no
   período). Tela Carrinhos: faixa dos próximos 14 dias, situação do dia escolhido, próximas reservas com cancelamento.
   Agenda: formulário mostra só carrinhos livres nos dias escolhidos; lista de aluguéis em andamento e próximas reservas.
+
+## 0048_clientes_importados — Importação de clientes do sistema anterior; correção ao salvar cliente (2026-12-02)
+- **Correção:** salvar cliente com CPF/CNPJ de tamanho errado ou CEP incompleto dava "erro interno" (restrição do banco);
+  nome repetido dava "Registro duplicado". Agora: mensagem clara, validação dos dígitos verificadores do CPF/CNPJ,
+  CEP com 8 dígitos, aviso de nome já existente (no mesmo bairro) e e-mail em branco aceito.
+- **Importar XML do sistema anterior** (Vendas a clientes › Clientes): lê o XML exportado (ex.: "fat009_1" — código, razão
+  social, nome fantasia, CNPJ/CPF, logradouro, bairro, cidade, telefone, última venda). Prévia antes de gravar, com avisos
+  (CPF/CNPJ inválido ou repetido no arquivo → importa sem documento; nome repetido → acrescenta o código) e opção de
+  desmarcar registros (genéricos como "consumidor" já vêm desmarcados). Brasília → município/UF/IBGE preenchidos.
+- **`ext_clients.legacy_code`** (único): código no sistema anterior — reenviar o mesmo arquivo não duplica (também confere CNPJ/CPF).

@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Pencil, Plus, RefreshCw, Trash2, XCircle } from 'lucide-react';
+import { FileText, Pencil, Plus, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
 import clsx from 'clsx';
 import { ProductPicker } from '../components/stock';
 import type { Product } from '../lib/types';
@@ -347,13 +347,18 @@ function SaleForm({ onDone }: { onDone: (id: string) => void }) {
 function Clients() {
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState<Client | 'new' | null>(null);
+  const [importing, setImporting] = useState(false);
   const list = useQuery({ queryKey: ['wholesale', 'clients', q], queryFn: () => api.get<Client[]>(`/wholesale/clients${qs({ q })}`) });
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-2">
         <Field label="Buscar (nome, razão social ou CNPJ/CPF)"><input className="input w-72" value={q} onChange={(e) => setQ(e.target.value)} /></Field>
-        <button className="btn-secondary ml-auto" onClick={() => setEdit('new')}><Plus className="h-4 w-4" /> Novo cliente</button>
+        <button className="btn-secondary ml-auto" onClick={() => setImporting(true)}><Upload className="h-4 w-4" /> Importar XML do sistema anterior</button>
+        <button className="btn-secondary" onClick={() => setEdit('new')}><Plus className="h-4 w-4" /> Novo cliente</button>
       </div>
+      <Modal open={importing} size="xl" title="Importar clientes do sistema anterior (XML)" dismissible={false} onClose={() => setImporting(false)}>
+        {importing && <ImportClients onDone={() => setImporting(false)} />}
+      </Modal>
       <p className="text-xs text-slate-500">São os mesmos pontos de venda das Vendas externas — aqui ficam os dados fiscais exigidos na NF-e.</p>
       {list.isLoading ? <Spinner /> : (
         <div className="card divide-y divide-slate-100">
@@ -373,6 +378,82 @@ function Clients() {
       <Modal open={!!edit} size="lg" title={edit === 'new' ? 'Novo cliente' : 'Editar cliente'} dismissible={false} onClose={() => setEdit(null)}>
         {edit && <ClientForm client={edit === 'new' ? undefined : edit} onDone={() => setEdit(null)} />}
       </Modal>
+    </div>
+  );
+}
+
+interface LegacyRow {
+  line: number; code: string | null; name: string; legalName: string | null; document: string | null; docNote: string | null; phone: string | null;
+  street: string | null; district: string | null; city: string | null; uf: string | null; lastSale: string | null; action: 'criar' | 'ja_importado' | 'ja_cadastrado'; note: string | null; finalName: string;
+}
+/** Importa os clientes do XML exportado pelo sistema anterior: prévia, desmarcar o que não quiser e confirmar. */
+function ImportClients({ onDone }: { onDone: () => void }) {
+  const qc = useQueryClient();
+  const [xml, setXml] = useState<string | null>(null);
+  const [fileName, setFileName] = useState('');
+  const [skip, setSkip] = useState<Set<number>>(new Set());
+  const preview = useMutation({
+    mutationFn: (x: string) => api.post<{ rows: LegacyRow[]; summary: { total: number; criar: number; jaCadastrados: number; semDocumento: number; comAvisos: number } }>('/wholesale/clients/import/preview', { xml: x }),
+    // sugestão: desmarcar registros genéricos do sistema anterior (consumidor final, lançamentos)
+    onSuccess: (d) => setSkip(new Set(d.rows.filter((r) => r.action === 'criar' && /^(ao )?consumidor|lan[cç]amento|receita federal/i.test(r.name)).map((r) => r.line))),
+  });
+  const run = useMutation({
+    mutationFn: () => api.post<{ created: number }>('/wholesale/clients/import', { xml, skip: [...skip] }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['wholesale'] }); void qc.invalidateQueries({ queryKey: ['external'] }); },
+  });
+  const onFile = async (f: File | undefined) => {
+    if (!f) return;
+    const text = await f.text();
+    setFileName(f.name); setXml(text); preview.mutate(text);
+  };
+  const rows = preview.data?.rows ?? [];
+  const toCreate = rows.filter((r) => r.action === 'criar' && !skip.has(r.line));
+  if (run.data) return (
+    <div className="space-y-3 text-sm">
+      <Alert kind="success">{run.data.created} cliente(s) importado(s). Complete número, CEP e inscrição estadual de quem for receber NF-e (aparecem como "Faltam dados fiscais").</Alert>
+      <div className="flex justify-end"><button className="btn-primary" onClick={onDone}>Concluir</button></div>
+    </div>
+  );
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-slate-600">Envie o arquivo XML de clientes exportado do sistema anterior. Nada é gravado antes de você conferir a prévia. Enviar o mesmo arquivo de novo não duplica (o sistema guarda o código antigo e o CNPJ/CPF).</p>
+      <input type="file" accept=".xml,text/xml,application/xml" onChange={(e) => void onFile(e.target.files?.[0])} />
+      {fileName && <div className="text-xs text-slate-500">{fileName}</div>}
+      {preview.isPending && <Spinner />}
+      {preview.error && <Alert>{errorMessage(preview.error)}</Alert>}
+      {preview.data && (
+        <>
+          <div className="flex flex-wrap gap-2 text-xs">
+            <span className="rounded-full bg-slate-100 px-2 py-1">{preview.data.summary.total} no arquivo</span>
+            <span className="rounded-full bg-emerald-100 px-2 py-1 text-emerald-800">{toCreate.length} serão importados</span>
+            {preview.data.summary.jaCadastrados > 0 && <span className="rounded-full bg-slate-200 px-2 py-1">{preview.data.summary.jaCadastrados} já cadastrados</span>}
+            {preview.data.summary.comAvisos > 0 && <span className="rounded-full bg-amber-100 px-2 py-1 text-amber-900">{preview.data.summary.comAvisos} com aviso</span>}
+          </div>
+          <div className="max-h-[50vh] overflow-auto rounded-lg border border-slate-200">
+            <table className="min-w-full text-xs">
+              <thead className="sticky top-0 bg-slate-50"><tr><th className="px-2 py-1" /><th className="px-2 py-1 text-left">Cliente</th><th className="px-2 py-1 text-left">CNPJ/CPF</th><th className="px-2 py-1 text-left">Endereço</th><th className="px-2 py-1 text-left">Telefone</th><th className="px-2 py-1 text-left">Situação</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {rows.map((r) => (
+                  <tr key={r.line} className={clsx(r.action !== 'criar' && 'text-slate-400', skip.has(r.line) && 'opacity-50')}>
+                    <td className="px-2 py-1">{r.action === 'criar' && <input type="checkbox" checked={!skip.has(r.line)} onChange={(e) => { const n = new Set(skip); if (e.target.checked) n.delete(r.line); else n.add(r.line); setSkip(n); }} />}</td>
+                    <td className="px-2 py-1"><div className="font-medium">{r.finalName}</div>{r.legalName && r.legalName !== r.name && <div className="text-slate-500">{r.legalName}</div>}{r.code && <div className="text-slate-400">cód. {r.code}</div>}</td>
+                    <td className="px-2 py-1">{fmtDoc(r.document) || '—'}</td>
+                    <td className="px-2 py-1">{[r.street, r.district, r.city && `${r.city}${r.uf ? `/${r.uf}` : ''}`].filter(Boolean).join(' · ')}</td>
+                    <td className="px-2 py-1">{r.phone ?? ''}</td>
+                    <td className="px-2 py-1">{r.action === 'criar' ? (r.docNote ? <span className="text-amber-800">{r.docNote}</span> : r.finalName !== r.name ? <span className="text-amber-800">Nome repetido: importado como acima</span> : <span className="text-emerald-700">novo</span>) : r.note}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-slate-500">O arquivo não traz número, CEP nem inscrição estadual: depois de importar, complete esses dados de quem for receber NF-e. Em Brasília o município e o código IBGE são preenchidos sozinhos.</p>
+          {run.error && <Alert>{errorMessage(run.error)}</Alert>}
+          <div className="flex justify-end gap-2">
+            <button className="btn-secondary" onClick={onDone}>Cancelar</button>
+            <button className="btn-primary" disabled={!toCreate.length || run.isPending} onClick={() => run.mutate()}>{run.isPending ? 'Importando…' : `Importar ${toCreate.length} cliente(s)`}</button>
+          </div>
+        </>
+      )}
     </div>
   );
 }
