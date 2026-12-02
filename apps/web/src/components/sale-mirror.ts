@@ -73,7 +73,12 @@ export function printSaleMirror(s: MirrorSale) {
       <td class="r">${money(i.gross_amount ?? i.net_amount)}</td><td class="r">${money(i.discount_amount)}</td>
       <td class="r">0,00</td><td class="r">0,00</td><td class="r">0,00</td><td class="r">0,00</td><td class="r">0,00</td></tr>`;
   }).join('');
-  const dups = s.installments.map((p, k) => `<div class="dup"><span>${String(k + 1).padStart(3, '0')}</span><span>${ymdBR(p.due_date)}</span><span>R$ ${money(p.amount)}</span></div>`).join('');
+  const rentInst = s.cart_rental && !s.cart_rental.cancelled ? s.cart_rental.installments ?? [] : [];
+  const dups = s.installments.map((p, k) => {
+    const r = rentInst.find((x) => x.due_date === p.due_date);
+    const boleto = r ? ` <span style="font-size:7px">(boleto R$ ${money(Number(p.amount) + Number(r.amount))} c/ locação R$ ${money(r.amount)})</span>` : '';
+    return `<div class="dup"><span>${String(k + 1).padStart(3, '0')}</span><span>${ymdBR(p.due_date)}</span><span>R$ ${money(p.amount)}${boleto}</span></div>`;
+  }).join('');
   const infCpl = [
     s.notes, s.delivered ? 'Entrega pela loja (frete por conta do emitente).' : 'Retirada pelo cliente.',
     s.operator_name ? `Vendedor: ${s.operator_name}.` : null, `Venda interna nº ${s.number}.`,

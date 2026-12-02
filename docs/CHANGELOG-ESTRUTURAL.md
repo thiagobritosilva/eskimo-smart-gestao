@@ -717,3 +717,6 @@ com impacto e estratégia de preservação de dados.
 - Compatível: parcelas que somam só a venda continuam aceitas (aluguel vence com a 1ª parcela).
 - Espelho e tela da venda mostram a **cobrança ao cliente** (valor de cada boleto = parte da venda + parte do aluguel, por
   vencimento) e, separadas, as **duplicatas da nota** (só a parte da venda, já com o frete).
+- **Ajuste (pedido do usuário):** os boletos ficam **exatamente com os valores digitados**. Em vez do rateio proporcional,
+  o aluguel sai inteiro do(s) **último(s)** boleto(s); a sobra de cada boleto é a duplicata da NF-e (as duplicatas nunca passam
+  do valor da nota — Lei 5.474/68). No espelho, cada duplicata mostra também o valor do boleto ao cliente.

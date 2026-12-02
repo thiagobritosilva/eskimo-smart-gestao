@@ -214,18 +214,26 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
       </table>
       <div>
         <div className="mb-1 text-xs font-semibold uppercase text-slate-500">Recebimento ({s.installments[0]?.method_name})</div>
-        {s.installments.map((i, n) => {
-          const rp = s.cart_rental && !s.cart_rental.cancelled ? (s.cart_rental.installments ?? []).find((r) => r.due_date === i.due_date) : undefined;
-          return (
-            <div key={n} className="flex justify-between border-b border-slate-100 py-1">
-              <span>{s.installments.length > 1 ? `Parcela ${n + 1} · ` : ''}vence {formatDate(i.due_date)}</span>
-              <span className="text-right">
-                {rp ? <><b>{formatMoney((Number(i.amount) + Number(rp.amount)).toFixed(2))}</b> <span className="text-xs text-slate-500">(venda {formatMoney(i.amount)} + aluguel {formatMoney(rp.amount)})</span></> : formatMoney(i.amount)}
-                {' · '}{i.title_status === 'cancelado' ? 'cancelado' : Number(i.settled) >= Number(i.amount) ? 'recebido' : 'em aberto'}
-              </span>
-            </div>
-          );
-        })}
+        {(() => {
+          // boletos ao cliente: parte da venda + parte do aluguel com o mesmo vencimento
+          const rent = s.cart_rental && !s.cart_rental.cancelled ? s.cart_rental.installments ?? [] : [];
+          const dates = [...new Set([...s.installments.map((i) => i.due_date), ...rent.map((r) => r.due_date)])].sort();
+          return dates.map((d, n) => {
+            const i = s.installments.find((x) => x.due_date === d);
+            const rp = rent.find((x) => x.due_date === d);
+            const total = Number(i?.amount ?? 0) + Number(rp?.amount ?? 0);
+            return (
+              <div key={d} className="flex justify-between border-b border-slate-100 py-1">
+                <span>{dates.length > 1 ? `Parcela ${n + 1} · ` : ''}vence {formatDate(d)}</span>
+                <span className="text-right">
+                  <b>{formatMoney(total.toFixed(2))}</b>
+                  {rp && <span className="text-xs text-slate-500"> (venda {formatMoney(i?.amount ?? '0')} + aluguel {formatMoney(rp.amount)})</span>}
+                  {i && <>{' · '}{i.title_status === 'cancelado' ? 'cancelado' : Number(i.settled) >= Number(i.amount) ? 'recebido' : 'em aberto'}</>}
+                </span>
+              </div>
+            );
+          });
+        })()}
       </div>
       <div className="flex flex-wrap gap-2">
         <button className="btn-secondary" onClick={() => printSaleMirror(s as unknown as MirrorSale)}><Printer className="h-4 w-4" /> Imprimir espelho da nota (cliente)</button>
@@ -467,7 +475,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
             ))}
             {parts.some((p) => !p.dueDate || p.dueDate < todayYMD()) && <div className="text-xs text-red-700">Informe o vencimento de cada parcela (pode ser hoje, não pode ser data passada).</div>}
             {partsSum !== toReceive && <div className="text-xs text-red-700">As parcelas somam {formatMoney(partsSum / 100)}; o total a receber é {formatMoney(toReceive / 100)}{rentCents > 0 ? ` (venda ${formatMoney(net / 100)} + aluguel ${formatMoney(rentCents / 100)})` : ''}.</div>}
-            {rentCents > 0 && <div className="text-xs text-slate-500">Cada boleto inclui a venda e o aluguel. No sistema, cada parcela é repartida na proporção: a parte da venda vai como duplicata na NF-e; a do aluguel fica em "Aluguel de carrinhos".</div>}
+            {rentCents > 0 && <div className="text-xs text-slate-500">Os boletos ficam com os valores que você digitar (venda + aluguel). O aluguel sai inteiro do último boleto; o restante de cada boleto é a duplicata da NF-e (a nota não pode ter duplicatas acima do seu valor).</div>}
           </div>
         )}
       </section>

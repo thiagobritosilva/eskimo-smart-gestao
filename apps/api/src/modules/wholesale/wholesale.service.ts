@@ -168,7 +168,7 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     const methods = new Set((await db.query<{ code: string }>('SELECT code FROM payment_methods WHERE is_active')).rows.map((r) => r.code));
     if (!methods.has(input.payment.methodCode)) throw Errors.badRequest('Forma de pagamento inválida.');
     // a prazo: as parcelas (boletos) cobrem o total a receber = venda com frete + aluguel do carrinho (se houver).
-    // Cada parcela é repartida proporcionalmente: parte da venda (duplicata da NF-e) e parte do aluguel (fora da NF-e).
+    // Parte da venda = duplicatas da NF-e; parte do aluguel (fora da NF-e) sai dos últimos boletos.
     const rentC = input.cartRental ? toCents(input.cartRental.amount) : 0;
     let saleInst: { dueDate: string; amount: string }[] = [];
     let rentInst: { dueDate: string; amount: string }[] | null = null;
@@ -183,14 +183,11 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
       }
       if (inst.some((i) => i.dueDate < todaySP())) throw Errors.badRequest('Venda a prazo: o vencimento não pode ser anterior a hoje.');
       if (rentC && sum === net + rentC) {
-        let acc = 0;
-        const parts = inst.map((i, k) => {
-          const a = toCents(i.amount);
-          const sp = k === inst.length - 1 ? net - acc : Math.min(a, Math.round((a * net) / (net + rentC)));
-          acc += sp;
-          return { dueDate: i.dueDate, sale: sp, rent: a - sp };
-        });
-        if (parts.some((x) => x.sale < 0 || x.rent < 0)) throw Errors.badRequest('Não foi possível repartir as parcelas entre venda e aluguel. Ajuste os valores das parcelas.');
+        // boletos ficam como o usuário digitou; o aluguel sai inteiro dos últimos boletos (de trás para frente),
+        // assim os primeiros boletos coincidem com as duplicatas da nota
+        let left = rentC;
+        const parts = inst.map((i) => ({ dueDate: i.dueDate, a: toCents(i.amount), sale: 0, rent: 0 }));
+        for (let k = parts.length - 1; k >= 0; k--) { const x = parts[k]!; x.rent = Math.min(x.a, left); left -= x.rent; x.sale = x.a - x.rent; }
         saleInst = parts.filter((x) => x.sale > 0).map((x) => ({ dueDate: x.dueDate, amount: fromCents(x.sale) }));
         rentInst = parts.filter((x) => x.rent > 0).map((x) => ({ dueDate: x.dueDate, amount: fromCents(x.rent) }));
       } else saleInst = inst; // parcelas só da venda (o aluguel vence com a 1ª parcela)
