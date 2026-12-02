@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, FileUp, Pencil, Plus, Tags } from 'lucide-react';
+import { Download, FileCheck2, FileUp, Pencil, Plus, Tags } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -271,7 +271,79 @@ function ImportProducts({ onClose }: { onClose: () => void }) {
   );
 }
 
-type Dialog = { kind: 'new' } | { kind: 'edit'; product: Product } | { kind: 'categories' } | { kind: 'import' } | null;
+/** Dados fiscais em lote: escolhe os produtos (filtro + marcação) e aplica NCM/CFOP/CSOSN/CEST/origem de uma vez. */
+function FiscalBulk({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient();
+  const list = useQuery({ queryKey: ['products', 'todos-ativos-fiscal'], queryFn: () => api.get<Product[]>(`/products${qs({ status: 'ativos' })}`) });
+  const [filter, setFilter] = useState('');
+  const [onlyMissing, setOnlyMissing] = useState(true);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const [f, setF] = useState({ ncm: '', cfop: '', taxCode: '', cest: '', taxOrigin: '' });
+  const missing = (p: Product) => !p.ncm || !p.cfop || !p.tax_code;
+  const norm = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const rows = (list.data ?? []).filter((p) => (!onlyMissing || missing(p)) && (!filter.trim() || norm(`${p.name} ${p.internal_code} ${p.category_name ?? ''}`).includes(norm(filter.trim()))));
+  const allSel = rows.length > 0 && rows.every((p) => sel.has(p.id));
+  const toggleAll = () => { const n = new Set(sel); rows.forEach((p) => { if (allSel) n.delete(p.id); else n.add(p.id); }); setSel(n); };
+  const body: Record<string, unknown> = { productIds: [...sel] };
+  if (f.ncm) body.ncm = f.ncm; if (f.cfop) body.cfop = f.cfop; if (f.taxCode) body.taxCode = f.taxCode; if (f.cest) body.cest = f.cest;
+  if (f.taxOrigin !== '') body.taxOrigin = Number(f.taxOrigin);
+  const hasField = Object.keys(body).length > 1;
+  const m = useMutation({
+    mutationFn: () => api.post<{ updated: number }>('/products/fiscal-bulk', body),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['products'] }); setSel(new Set()); },
+  });
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-slate-500">Marque os produtos e informe só os campos que quer aplicar — campos em branco não são alterados. Use os códigos da tabela do contador.</p>
+      <div className="grid gap-2 sm:grid-cols-5">
+        <Field label="NCM"><input className="input" inputMode="numeric" placeholder="21050010" value={f.ncm} onChange={(e) => setF({ ...f, ncm: e.target.value.replace(/\D/g, '').slice(0, 8) })} /></Field>
+        <Field label="CFOP"><input className="input" inputMode="numeric" placeholder="5405" value={f.cfop} onChange={(e) => setF({ ...f, cfop: e.target.value.replace(/\D/g, '').slice(0, 4) })} /></Field>
+        <Field label="CSOSN / CST"><input className="input" inputMode="numeric" placeholder="500" value={f.taxCode} onChange={(e) => setF({ ...f, taxCode: e.target.value.replace(/\D/g, '').slice(0, 3) })} /></Field>
+        <Field label="CEST"><input className="input" inputMode="numeric" placeholder="7 dígitos" value={f.cest} onChange={(e) => setF({ ...f, cest: e.target.value.replace(/\D/g, '').slice(0, 7) })} /></Field>
+        <Field label="Origem">
+          <select className="input" value={f.taxOrigin} onChange={(e) => setF({ ...f, taxOrigin: e.target.value })}>
+            <option value="">não alterar</option><option value="0">0 — Nacional</option><option value="1">1 — Estrangeira (imp. direta)</option><option value="2">2 — Estrangeira (mercado interno)</option>
+          </select>
+        </Field>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <input className="input max-w-xs" placeholder="Filtrar (ex.: picole fruta)" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <label className="flex items-center gap-2"><input type="checkbox" checked={onlyMissing} onChange={(e) => setOnlyMissing(e.target.checked)} /> Só os incompletos</label>
+        <span className="text-slate-500">{sel.size} selecionado(s)</span>
+      </div>
+      {list.isLoading ? <Spinner /> : (
+        <div className="max-h-[45vh] overflow-auto rounded-lg border border-slate-200">
+          <table className="min-w-full text-sm">
+            <thead className="sticky top-0 bg-slate-50 text-xs uppercase text-slate-500"><tr>
+              <th className="px-2 py-2"><input type="checkbox" aria-label="Marcar todos" checked={allSel} onChange={toggleAll} /></th>
+              <th className="px-2 py-2 text-left">Produto</th><th className="px-2 py-2 text-left">NCM</th><th className="px-2 py-2 text-left">CFOP</th><th className="px-2 py-2 text-left">CSOSN</th>
+            </tr></thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((p) => (
+                <tr key={p.id} className="cursor-pointer hover:bg-slate-50" onClick={() => { const n = new Set(sel); if (n.has(p.id)) n.delete(p.id); else n.add(p.id); setSel(n); }}>
+                  <td className="px-2 py-1.5 text-center"><input type="checkbox" readOnly checked={sel.has(p.id)} /></td>
+                  <td className="px-2 py-1.5">{p.name} <span className="text-xs text-slate-400">{p.internal_code}</span></td>
+                  <td className="px-2 py-1.5">{p.ncm ?? <span className="text-amber-700">—</span>}</td>
+                  <td className="px-2 py-1.5">{p.cfop ?? <span className="text-amber-700">—</span>}</td>
+                  <td className="px-2 py-1.5">{p.tax_code ?? <span className="text-amber-700">—</span>}</td>
+                </tr>
+              ))}
+              {!rows.length && <tr><td colSpan={5} className="px-3 py-6 text-center text-slate-500">{onlyMissing ? 'Nenhum produto incompleto com esse filtro.' : 'Nenhum produto com esse filtro.'}</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      {m.data && <Alert kind="success">{m.data.updated} produto(s) atualizado(s).</Alert>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-secondary" onClick={onClose}>Fechar</button>
+        <button type="button" className="btn-primary" disabled={!sel.size || !hasField || m.isPending} onClick={() => m.mutate()}>{m.isPending ? 'Aplicando…' : `Aplicar a ${sel.size} produto(s)`}</button>
+      </div>
+    </div>
+  );
+}
+
+type Dialog = { kind: 'new' } | { kind: 'edit'; product: Product } | { kind: 'categories' } | { kind: 'import' } | { kind: 'fiscal' } | null;
 
 export function ProductsPage() {
   const { can } = useAuth();
@@ -307,6 +379,7 @@ export function ProductsPage() {
         actions={manage && (
           <>
             <button className="btn-secondary" onClick={() => setDialog({ kind: 'categories' })}><Tags className="h-4 w-4" /> Categorias</button>
+            <button className="btn-secondary" onClick={() => setDialog({ kind: 'fiscal' })}><FileCheck2 className="h-4 w-4" /> Dados fiscais em lote</button>
             <button className="btn-secondary" onClick={() => setDialog({ kind: 'import' })}><FileUp className="h-4 w-4" /> Importar planilha</button>
             <button className="btn-primary" onClick={() => setDialog({ kind: 'new' })}><Plus className="h-4 w-4" /> Novo produto</button>
           </>
@@ -363,6 +436,7 @@ export function ProductsPage() {
         {(dialog?.kind === 'new' || dialog?.kind === 'edit') && <ProductForm key={dialog.kind === 'edit' ? dialog.product.id : 'new'} product={dialog.kind === 'edit' ? dialog.product : undefined} onClose={close} />}
       </Modal>
       <Modal open={dialog?.kind === 'categories'} title="Categorias" onClose={close}>{dialog?.kind === 'categories' && <CategoriesManager />}</Modal>
+      <Modal open={dialog?.kind === 'fiscal'} title="Dados fiscais em lote" onClose={close} size="xl">{dialog?.kind === 'fiscal' && <FiscalBulk onClose={close} />}</Modal>
       <Modal open={dialog?.kind === 'import'} title="Importar produtos" onClose={close} size="lg">{dialog?.kind === 'import' && <ImportProducts onClose={close} />}</Modal>
     </>
   );

@@ -731,3 +731,10 @@ com impacto e estratégia de preservação de dados.
 - **Não dispensa a nota:** a venda aparece como "Só espelho · NF-e não emitida" e, com a emissão ligada, no novo aviso do
   Proprietário **"Vendas a clientes sem NF-e"** (também lista NF-e pendente/rejeitada) até ser emitida pelo botão
   "Emitir NF-e" da venda. A mercadoria só pode circular com a NF-e autorizada.
+
+## Produtos: dados fiscais em lote (sem migration) (2026-12-02)
+- **Produtos › "Dados fiscais em lote"** (quem cadastra produtos): filtro por nome/código/categoria, "só os incompletos",
+  marcar todos ou um a um, e aplicar **NCM, CFOP, CSOSN/CST, CEST e origem** de uma vez (`POST /products/fiscal-bulk`).
+  Só os campos preenchidos são alterados; mesma validação do cadastro; tudo numa transação; cada produto auditado
+  (`product.updated`) + resumo `product.fiscal_bulk`.
+- A mensagem "Produto(s) sem dados fiscais" da NF-e/NFC-e agora indica onde completar.

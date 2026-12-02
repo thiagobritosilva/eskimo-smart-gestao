@@ -38,7 +38,7 @@ export async function buildNfcePayload(db: Queryable, saleId: string, env: Fisca
      FROM sale_items i LEFT JOIN products p ON p.id = i.product_id WHERE i.sale_id = $1 ORDER BY i.line_no`, [saleId],
   )).rows;
   const missing = items.filter((i) => !i.ncm || !i.cfop || !i.tax_code).map((i) => i.description);
-  if (missing.length) throw Errors.businessRule(`Produto(s) sem dados fiscais (NCM, CFOP ou CSOSN/CST): ${missing.join(', ')}. Complete o cadastro do produto e reenvie.`);
+  if (missing.length) throw Errors.businessRule(`Produto(s) sem dados fiscais (NCM, CFOP ou CSOSN/CST): ${missing.join(', ')}. Complete em Produtos › Dados fiscais em lote (ou no cadastro do produto) e reenvie.`);
   const pays = (await db.query<{ method_code: string; amount: string; change_amount: string | null }>(
     'SELECT method_code, amount::text, change_amount::text FROM sale_payments WHERE sale_id = $1 ORDER BY method_code', [saleId],
   )).rows;

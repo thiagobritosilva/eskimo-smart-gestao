@@ -92,6 +92,13 @@ export async function productsRoutes(app: FastifyInstance) {
     return svc.createProduct(body, req.auth!.id, auditCtx(req));
   });
 
+  // dados fiscais em lote (NCM, CEST, CFOP, CSOSN/CST, origem) para vários produtos de uma vez
+  app.post('/products/fiscal-bulk', { preHandler: requirePermission('products.manage') }, async (req) => {
+    const b = parse(z.object({ productIds: z.array(uuidSchema).min(1).max(1000) })
+      .merge(productSchema.pick({ ncm: true, cest: true, cfop: true, taxCode: true, taxOrigin: true })).strict(), req.body);
+    const { productIds, ...fields } = b;
+    return svc.bulkFiscal(productIds, fields, req.auth!.id, auditCtx(req));
+  });
   app.patch('/products/:id', { preHandler: requirePermission('products.manage') }, async (req) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);
     const body = parse(productSchema.partial().strict(), req.body);

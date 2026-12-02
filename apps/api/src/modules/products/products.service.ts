@@ -220,6 +220,24 @@ export async function updateProduct(
   return existingTx ? run(existingTx) : withTransaction(run);
 }
 
+/** Dados fiscais em lote: aplica só os campos informados aos produtos escolhidos (cada um auditado). */
+export async function bulkFiscal(
+  ids: string[],
+  fields: Pick<Partial<ProductInput>, 'ncm' | 'cest' | 'cfop' | 'taxCode' | 'taxOrigin'>,
+  userId: string,
+  ctx: AuditContext,
+) {
+  const input = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<ProductInput>;
+  if (!Object.keys(input).length) throw Errors.badRequest('Informe ao menos um dado fiscal para aplicar.');
+  return withTransaction(async (db) => {
+    const found = await db.query<{ id: string }>('SELECT id FROM products WHERE id = ANY($1::uuid[])', [ids]);
+    if (found.rowCount !== new Set(ids).size) throw Errors.badRequest('Produto não encontrado na seleção.');
+    for (const id of new Set(ids)) await updateProduct(id, input, userId, ctx, db);
+    await writeAudit(db, ctx, { action: 'product.fiscal_bulk', entity: 'product', metadata: { count: new Set(ids).size, fields: input } });
+    return { updated: new Set(ids).size };
+  });
+}
+
 // ---------------- Categorias ----------------
 export async function listCategories() {
   const { rows } = await getPool().query(
