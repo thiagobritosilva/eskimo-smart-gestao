@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../../lib/actor.js';
-import { requirePermission } from '../../lib/http.js';
+import { requireOwner, requirePermission } from '../../lib/http.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './wholesale.service.js';
 import * as imp from './clients.import.js';
@@ -56,6 +56,11 @@ export async function wholesaleRoutes(app: FastifyInstance) {
       notes: z.string().max(500).nullable().optional(),
     }), req.body);
     return svc.createWholesaleSale(actorOf(req), b);
+  });
+  // emitir a NF-e de uma venda que ficou sem nota (ex.: venda feita antes de ligar a emissão) — Proprietário
+  app.post('/wholesale/sales/:id/emit-nfe', { preHandler: [can, requireOwner('Somente o Proprietário emite a NF-e manualmente.')] }, async (req) => {
+    const { id } = parse(z.object({ id: uuidSchema }), req.params);
+    return svc.emitNfeNow(actorOf(req), id);
   });
   app.post('/wholesale/sales/:id/cancel', { preHandler: can }, async (req) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);

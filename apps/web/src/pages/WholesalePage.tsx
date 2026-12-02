@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Pencil, Plus, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
+import { FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
 import clsx from 'clsx';
 import { ProductPicker } from '../components/stock';
 import type { Product } from '../lib/types';
@@ -9,6 +9,7 @@ import { api, errorMessage, qs } from '../lib/api';
 import { useIsOwner } from '../lib/auth';
 import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, todayYMD, toDecimal } from '../lib/format';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
+import { printSaleMirror, type MirrorSale } from '../components/sale-mirror';
 
 interface Client {
   id: string; name: string; legal_name: string | null; person_type: 'PJ' | 'PF' | null; document: string | null; ie: string | null; ie_indicator: '1' | '2' | '9' | null;
@@ -30,6 +31,9 @@ interface SaleDetail {
   id: string; number: string; sold_at: string; gross_amount: string; discount_amount: string; net_amount: string; status: string; stock_status: string; stock_pending_reason: string | null;
   operator_name: string | null; cancel_reason: string | null; delivered: boolean | null; client_name: string; legal_name: string | null; client_document: string | null;
   location_code: string | null; location_name: string | null;
+  client_ie: string | null; client_ie_indicator: string | null; client_street: string | null; client_number: string | null; client_complement: string | null;
+  client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
+  company: MirrorSale['company'];
   items: { line_no: number; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
   installments: { due_date: string; amount: string; settled: string; method_name: string | null; title_status: string }[];
   fiscal: Fiscal | null;
@@ -120,6 +124,7 @@ function SaleView({ id }: { id: string }) {
   const [reason, setReason] = useState('');
   const refresh = () => { void qc.invalidateQueries({ queryKey: ['wholesale'] }); };
   const retry = useMutation({ mutationFn: () => api.post(`/fiscal/documents/${q.data!.fiscal!.id}/retry`), onSettled: refresh });
+  const emit = useMutation({ mutationFn: () => api.post(`/wholesale/sales/${id}/emit-nfe`), onSettled: refresh });
   const doCancel = useMutation({ mutationFn: () => api.post(`/wholesale/sales/${id}/cancel`, { reason: reason.trim() }), onSuccess: () => { setCancel(false); refresh(); } });
   if (q.isLoading || !q.data) return <Spinner />;
   const s = q.data;
@@ -157,6 +162,11 @@ function SaleView({ id }: { id: string }) {
           </div>
         ))}
       </div>
+      <div className="flex flex-wrap gap-2">
+        <button className="btn-secondary" onClick={() => printSaleMirror(s as unknown as MirrorSale)}><Printer className="h-4 w-4" /> Imprimir espelho da nota (cliente)</button>
+        {isOwner && s.status !== 'cancelada' && !f && <button className="btn-secondary" disabled={emit.isPending} onClick={() => emit.mutate()}><FileText className="h-4 w-4" /> {emit.isPending ? 'Emitindo…' : 'Emitir NF-e'}</button>}
+      </div>
+      {emit.isError && <Alert>{errorMessage(emit.error)}</Alert>}
       {f && (
         <div className="rounded-lg border border-slate-200 p-3">
           <div className="font-medium">NF-e {f.number ? `nº ${f.number} série ${f.series}` : ''} {f.environment === 'homologacao' && <span className="text-xs text-amber-700">(homologação — sem valor fiscal)</span>}</div>

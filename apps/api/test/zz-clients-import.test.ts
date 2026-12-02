@@ -50,9 +50,9 @@ describe('Clientes — salvar e importar', () => {
     expect(rows).toHaveLength(5);
     expect(rows[0]).toMatchObject({ document: '27481396000192', phone: '(61) 3573-0087', city: 'Brasília', uf: 'DF', action: 'criar' });
     expect(rows[1]).toMatchObject({ document: null, docNote: expect.stringMatching(/Mesmo CNPJ\/CPF/) });
-    expect(rows[2].docNote).toMatch(/inválido/);
+    expect(rows[2]!.docNote).toMatch(/inválido/);
     expect(rows[3]).toMatchObject({ finalName: 'PESSOA FICTICIA', document: '41836295782', city: 'Goiania', uf: null });
-    expect(rows[4].finalName).toBe(`BAR & LANCHE ${tag}`);
+    expect(rows[4]!.finalName).toBe(`BAR & LANCHE ${tag}`);
     // importa sem o "AO CONSUMIDOR"
     const im = await post('/wholesale/clients/import', { xml, skip: [3] });
     expect(im.statusCode, im.body).toBe(200);

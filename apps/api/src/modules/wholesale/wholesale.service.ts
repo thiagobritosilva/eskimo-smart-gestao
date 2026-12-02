@@ -211,11 +211,16 @@ export async function getWholesaleSale(id: string) {
   const s = (await db.query(
     `SELECT s.id, s.document_number AS number, s.sold_at, s.gross_amount::text, s.discount_amount::text, s.net_amount::text, s.status, s.stock_status,
             s.stock_pending_reason, s.operator_name, s.cancel_reason, s.delivered, s.client_id, c.name AS client_name, c.legal_name, c.document AS client_document,
-            l.code AS location_code, l.name AS location_name
+            c.ie AS client_ie, c.ie_indicator AS client_ie_indicator, c.street AS client_street, c.street_number AS client_number, c.complement AS client_complement,
+            c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,
+            l.code AS location_code, l.name AS location_name,
+            (SELECT t.notes FROM sale_payments p JOIN financial_titles t ON t.id = p.settled_title_id WHERE p.sale_id = s.id LIMIT 1) AS notes
      FROM sales s LEFT JOIN ext_clients c ON c.id = s.client_id LEFT JOIN locations l ON l.id = s.stock_location_id
      WHERE s.id = $1 AND s.document_model = 'NFE'`, [id],
   )).rows[0];
   if (!s) throw Errors.notFound('Venda não encontrada.');
+  // dados da empresa (emitente) para o espelho impresso
+  const company = (await db.query<{ value: Record<string, string | null> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
   const items = (await db.query(
     `SELECT line_no, external_code, description, unit, quantity::text, unit_price::text, gross_amount::text, discount_amount::text, net_amount::text FROM sale_items WHERE sale_id = $1 ORDER BY line_no`, [id],
   )).rows;
@@ -224,7 +229,24 @@ export async function getWholesaleSale(id: string) {
      FROM sale_payments p JOIN financial_titles t ON t.id = p.settled_title_id JOIN financial_installments i ON i.title_id = t.id
      LEFT JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = $1 ORDER BY i.due_date`, [id],
   )).rows;
-  return { ...s, items, installments, fiscal: await documentForSale(id) };
+  return {
+    ...s, items, installments, fiscal: await documentForSale(id),
+    company: { name: company.legalName || company.tradeName || null, tradeName: company.tradeName ?? null, document: company.document ?? null,
+      stateRegistration: company.stateRegistration ?? null, address: company.address ?? null, city: company.city ?? null, phone: company.phone ?? null },
+  };
+}
+
+/** Emite (ou tenta de novo) a NF-e de uma venda a cliente sem nota autorizada. Exige a emissão configurada. */
+export async function emitNfeNow(actor: Actor, saleId: string) {
+  const { getFiscalConfig } = await import('../fiscal/fiscal.service.js');
+  const cfg = await getFiscalConfig();
+  if (!cfg.enabled) throw Errors.businessRule('A emissão de nota fiscal ainda não está ligada. Configure em Configurações › Nota fiscal (certificado, token da Focus NFe e dados da empresa).');
+  const s = await getWholesaleSale(saleId);
+  if (s.status === 'cancelada') throw Errors.businessRule('Venda cancelada não emite nota.');
+  if (s.fiscal?.status === 'autorizada') return s;
+  await emitNfeForSale(saleId, { userId: actor.userId, force: true });
+  await writeAudit(getPool(), actor.audit, { action: 'wholesale.nfe_emit_manual', entity: 'sale', entityId: saleId });
+  return getWholesaleSale(saleId);
 }
 
 export async function listWholesaleSales(from: string | null, to: string | null, clientId: string | null) {
