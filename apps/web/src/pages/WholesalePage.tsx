@@ -48,6 +48,51 @@ const FISCAL: Record<string, { label: string; cls: string }> = {
   cancelada: { label: 'NF-e cancelada', cls: 'bg-slate-200 text-slate-600' },
 };
 const fmtDoc = (d: string | null) => !d ? '' : d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
+/** pesquisa sem acento/maiúsculas; números (CNPJ/CPF) com ou sem pontuação */
+const norm = (v: string) => v.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
+function matches(q: string, fields: (string | null | undefined)[]) {
+  const t = norm(q.trim());
+  if (!t) return true;
+  const d = q.replace(/\D/g, '');
+  return fields.some((f) => !!f && (norm(f).includes(t) || (d.length >= 3 && f.replace(/\D/g, '').includes(d))));
+}
+
+/** Seletor de cliente com pesquisa (nome, razão social, CNPJ/CPF, bairro). Enter escolhe o primeiro. */
+function ClientPicker({ clients, value, onChange }: { clients: Client[]; value: string; onChange: (id: string) => void }) {
+  const [q, setQ] = useState('');
+  const [open, setOpen] = useState(false);
+  const selected = clients.find((c) => c.id === value);
+  const results = clients.filter((c) => matches(q, [c.name, c.legal_name, c.document, c.district, c.city])).slice(0, 40);
+  return (
+    <div className="relative">
+      <input
+        className="input"
+        placeholder="Pesquisar cliente por nome, razão social ou CNPJ/CPF"
+        value={open ? q : selected ? `${selected.name}${selected.document ? ` — ${fmtDoc(selected.document)}` : ''}` : q}
+        onFocus={() => { setOpen(true); setQ(''); }}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (results[0]) { onChange(results[0].id); setOpen(false); (e.target as HTMLInputElement).blur(); } } }}
+      />
+      {open && (
+        <ul className="absolute z-50 mt-1 max-h-72 w-full overflow-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
+          {results.map((c) => (
+            <li key={c.id}>
+              <button type="button" className={clsx('w-full px-3 py-2 text-left text-sm hover:bg-brand-50', c.id === value && 'bg-brand-50')}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => { onChange(c.id); setOpen(false); }}>
+                <div className="font-medium">{c.name}{!c.fiscal_ok && <span className="ml-2 text-xs font-normal text-amber-700">faltam dados fiscais</span>}</div>
+                <div className="text-xs text-slate-500">{[c.legal_name && c.legal_name !== c.name ? c.legal_name : null, fmtDoc(c.document), c.district].filter(Boolean).join(' · ')}</div>
+              </button>
+            </li>
+          ))}
+          {!results.length && <li className="px-3 py-2 text-sm text-slate-500">Nenhum cliente encontrado. Use "+ Cliente" para cadastrar.</li>}
+          {results.length === 40 && <li className="px-3 py-1 text-xs text-slate-400">Mostrando os 40 primeiros — refine a pesquisa.</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 const cents = (v: string) => Math.round(Number(toDecimal(v) || 0) * 100);
 const brl = (c: number) => (c / 100).toFixed(2);
 const addDays = (n: number) => { const d = new Date(`${todayYMD()}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
@@ -92,19 +137,22 @@ function FiscalBadge({ status }: { status: string | null }) {
 function Sales({ onOpen }: { onOpen: (id: string) => void }) {
   const [from, setFrom] = useState(firstDayOfMonthYMD());
   const [to, setTo] = useState(todayYMD());
+  const [search, setSearch] = useState('');
   const q = useQuery({ queryKey: ['wholesale', 'sales', from, to], queryFn: () => api.get<SaleRow[]>(`/wholesale/sales${qs({ from, to })}`) });
-  const active = (q.data ?? []).filter((s) => s.status !== 'cancelada');
+  const rows = (q.data ?? []).filter((s) => matches(search, [s.client_name, s.client_document, s.number]));
+  const active = rows.filter((s) => s.status !== 'cancelada');
   const total = active.reduce((t, s) => t + Number(s.net_amount), 0);
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-3">
         <Field label="De"><input type="date" className="input" value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
         <Field label="Até"><input type="date" className="input" value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+        <Field label="Cliente (nome, CNPJ/CPF ou nº da venda)"><input className="input w-72" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Pesquisar…" /></Field>
         <div className="ml-auto text-sm text-slate-600">{active.length} venda(s) · <strong>{formatMoney(total)}</strong></div>
       </div>
-      {q.isLoading ? <Spinner /> : !q.data?.length ? <div className="card p-6 text-center text-sm text-slate-500">Nenhuma venda a cliente no período.</div> : (
+      {q.isLoading ? <Spinner /> : !rows.length ? <div className="card p-6 text-center text-sm text-slate-500">{q.data?.length ? 'Nenhuma venda encontrada para essa pesquisa.' : 'Nenhuma venda a cliente no período.'}</div> : (
         <div className="card divide-y divide-slate-100">
-          {q.data.map((s) => (
+          {rows.map((s) => (
             <button key={s.id} onClick={() => onOpen(s.id)} className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-left text-sm hover:bg-slate-50">
               <span className="w-16 font-mono text-slate-500">nº {s.number}</span>
               <span className="min-w-[10rem] flex-1"><strong className={clsx(s.status === 'cancelada' && 'line-through')}>{s.client_name}</strong>
@@ -266,10 +314,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
       <section className="space-y-2">
         <div className="flex items-end gap-2">
           <Field label="Cliente">
-            <select className="input min-w-[16rem]" value={clientId} onChange={(e) => setClientId(e.target.value)}>
-              <option value="">Selecione…</option>
-              {(clients.data ?? []).filter((c) => c.is_active).map((c) => <option key={c.id} value={c.id}>{c.name}{c.document ? ` — ${fmtDoc(c.document)}` : ''}</option>)}
-            </select>
+            <div className="min-w-[18rem] sm:min-w-[26rem]"><ClientPicker clients={(clients.data ?? []).filter((c) => c.is_active)} value={clientId} onChange={setClientId} /></div>
           </Field>
           <button type="button" className="btn-secondary" onClick={() => setNewClient(true)}><Plus className="h-4 w-4" /> Cliente</button>
         </div>
