@@ -3,7 +3,7 @@ import { writeAudit, type AuditContext } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
 import { focusRequest } from './focus.client.js';
-import { getFiscalConfig, readFiscalToken, type FiscalEnv } from './fiscal.service.js';
+import { getFiscalConfig, pisCofinsItemFields, readFiscalToken, type FiscalEnv } from './fiscal.service.js';
 
 /**
  * NFC-e (modelo 65) pela Focus NFe — fase 2: emissão, reenvio, consulta e cancelamento.
@@ -25,6 +25,7 @@ async function event(db: Queryable, documentId: string, kind: string, message: s
 
 /** Monta o JSON da NFC-e (formato Focus NFe) a partir da venda. Lança erro se faltar dado fiscal. */
 export async function buildNfcePayload(db: Queryable, saleId: string, env: FiscalEnv) {
+  const pisCofins = await pisCofinsItemFields();
   const s = (await db.query<{ sold_at: string; customer_name: string | null; customer_document: string | null; net_amount: string }>(
     `SELECT sold_at, customer_name, customer_document, net_amount::text FROM sales WHERE id = $1`, [saleId],
   )).rows[0];
@@ -72,6 +73,7 @@ export async function buildNfcePayload(db: Queryable, saleId: string, env: Fisca
         icms_origem: String(i.tax_origin ?? 0),
         icms_situacao_tributaria: i.tax_code,
       };
+      Object.assign(item, pisCofins);
       if (toCents(i.discount_amount) > 0) item.valor_desconto = i.discount_amount;
       if (i.cest) item.cest = i.cest;
       if (isGtin(i.ean)) { item.codigo_barras_comercial = digits(i.ean); item.codigo_barras_tributavel = digits(i.ean); }

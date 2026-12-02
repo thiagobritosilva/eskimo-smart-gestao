@@ -745,3 +745,8 @@ com impacto e estratégia de preservação de dados.
 - **`sales.buyer_presence`** ('1' na loja, '3' telefone/WhatsApp, '9' outro não presencial), escolhido no campo
   **"Pedido feito"** da venda a cliente. Padrão: entrega → 3, retirada → 1. Vendas antigas (nulo) seguem o mesmo padrão,
   então basta reenviar a nota rejeitada.
+
+## NF-e/NFC-e: grupo de PIS/COFINS por item (sem migration) (2026-12-02)
+- Correção da rejeição SEFAZ "NF-e sem grupo do PIS": cada item passa a levar PIS e COFINS. No **Simples Nacional**
+  (recolhidos no DAS): CST **49** (outras operações de saída), sem base/valor. Regime normal: emissão bloqueada localmente
+  com aviso, até o contador definir CST e alíquotas por produto.

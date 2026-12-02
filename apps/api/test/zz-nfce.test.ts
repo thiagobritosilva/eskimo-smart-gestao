@@ -102,7 +102,7 @@ describe('NFC-e pela Focus NFe (simulada)', () => {
     expect(post.auth).toBe(`Basic ${Buffer.from(`${TOKEN}:`).toString('base64')}`);
     expect(post.url).toMatch(/^https:\/\/homologacao\.focusnfe\.com\.br\/v2\/nfce\?ref=eskimo-h-/);
     expect(post.body).toMatchObject({ cnpj_emitente: '11222333000181', presenca_comprador: '1', valor_troco: '5.00', cpf_destinatario: '52998224725' });
-    expect(post.body.items[0]).toMatchObject({ numero_item: '1', codigo_ncm: '21050010', cfop: '5405', icms_situacao_tributaria: '500', cest: '2300100', quantidade_comercial: '2.0000', valor_bruto: '15.00' });
+    expect(post.body.items[0]).toMatchObject({ numero_item: '1', codigo_ncm: '21050010', cfop: '5405', icms_situacao_tributaria: '500', pis_situacao_tributaria: '49', cofins_situacao_tributaria: '49', cest: '2300100', quantidade_comercial: '2.0000', valor_bruto: '15.00' });
     expect(post.body.items[0].descricao).toMatch(/HOMOLOGACAO - SEM VALOR FISCAL/);
     expect(post.body.formas_pagamento).toEqual([{ forma_pagamento: '01', valor_pagamento: '20.00' }]);
     expect(v.body).not.toContain(TOKEN); // o token nunca volta ao navegador

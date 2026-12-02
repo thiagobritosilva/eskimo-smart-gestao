@@ -2,7 +2,7 @@ import { getPool, type Queryable } from '../../db/pool.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
 import { focusDownload, focusRequest } from './focus.client.js';
-import { getFiscalConfig, readFiscalToken, type FiscalEnv } from './fiscal.service.js';
+import { getFiscalConfig, pisCofinsItemFields, readFiscalToken, type FiscalEnv } from './fiscal.service.js';
 import { getDocument } from './nfce.service.js';
 
 /**
@@ -25,6 +25,7 @@ async function event(db: Queryable, documentId: string, kind: string, message: s
 }
 
 export async function buildNfePayload(db: Queryable, saleId: string, env: FiscalEnv) {
+  const pisCofins = await pisCofinsItemFields();
   const s = (await db.query<{ sold_at: string; client_id: string | null; delivered: boolean | null; freight_amount: string; buyer_presence: string | null }>('SELECT sold_at, client_id, delivered, freight_amount::text, buyer_presence FROM sales WHERE id = $1', [saleId])).rows[0];
   if (!s?.client_id) throw Errors.businessRule('Venda sem cliente.');
   const c = (await db.query<Record<string, string | null>>('SELECT * FROM ext_clients WHERE id = $1', [s.client_id])).rows[0]!;
@@ -92,6 +93,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
         valor_unitario_comercial: Number(i.unit_price).toFixed(4), valor_unitario_tributavel: Number(i.unit_price).toFixed(4),
         valor_bruto: i.gross_amount, icms_origem: String(i.tax_origin ?? 0), icms_situacao_tributaria: i.tax_code,
       };
+      Object.assign(it, pisCofins);
       if (toCents(i.discount_amount) > 0) it.valor_desconto = i.discount_amount;
       if (frete > 0) it.valor_frete = fromCents(frete);
       if (i.cest) it.cest = i.cest;

@@ -96,3 +96,15 @@ export async function readFiscalToken(env: FiscalEnv): Promise<string | null> {
   const r = (await getPool().query<{ value_enc: string }>('SELECT value_enc FROM fiscal_secrets WHERE key = $1', [KEY(env)])).rows[0];
   return r ? decryptSecret(r.value_enc) : null;
 }
+
+/**
+ * PIS/COFINS por item (grupo obrigatório na NF-e/NFC-e). Simples Nacional: recolhidos no DAS → CST 49
+ * ("outras operações de saída"), sem base nem valor. Regime normal exige CST e alíquotas do contador (não suportado).
+ */
+export async function pisCofinsItemFields(): Promise<Record<string, string>> {
+  const cfg = await getFiscalConfig();
+  if (cfg.regime === 'normal') {
+    throw Errors.businessRule('Regime normal: o PIS/COFINS de cada produto (CST e alíquotas) ainda não está configurado no sistema. Fale com o suporte/contador antes de emitir.');
+  }
+  return { pis_situacao_tributaria: '49', cofins_situacao_tributaria: '49' };
+}
