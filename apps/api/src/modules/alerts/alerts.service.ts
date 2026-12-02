@@ -315,6 +315,26 @@ async function cashierNotes(db: Queryable): Promise<AlertGroup[]> {
   }];
 }
 
+/** Vendas a clientes registradas sem NF-e (emissão adiada ou que falhou), com a emissão ligada. */
+async function wholesaleWithoutNfe(db: Queryable): Promise<AlertGroup[]> {
+  const cfg = (await db.query<{ enabled: boolean | null }>(`SELECT (value->>'enabled')::boolean AS enabled FROM app_settings WHERE key = 'fiscal.config'`)).rows[0];
+  if (!cfg?.enabled) return [];
+  const { rows } = await db.query<{ id: string; number: string; client: string | null; net: string; day: string; st: string | null }>(
+    `SELECT s.id, s.document_number AS number, c.name AS client, s.net_amount::text AS net, (s.sold_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS day, d.status AS st
+     FROM sales s JOIN pdv_connectors k ON k.id = s.connector_id AND k.mode = 'atacado'
+     LEFT JOIN ext_clients c ON c.id = s.client_id LEFT JOIN fiscal_documents d ON d.sale_id = s.id
+     WHERE s.document_model = 'NFE' AND s.status <> 'cancelada' AND (d.id IS NULL OR d.status IN ('pendente', 'rejeitada'))
+     ORDER BY s.sold_at`,
+  );
+  if (!rows.length) return [];
+  return [{
+    key: 'wholesale_without_nfe', title: 'Vendas a clientes sem NF-e', severity: 'atencao',
+    description: 'Vendas registradas só com o espelho (ou com nota rejeitada). A mercadoria só pode sair com a NF-e autorizada: abra a venda e use "Emitir NF-e".',
+    count: rows.length, link: '/vendas-clientes',
+    rows: rows.slice(0, LIMIT).map((r) => ({ id: r.id, label: `Venda nº ${r.number}${r.client ? ` · ${r.client}` : ''}`, detail: r.st === 'rejeitada' ? 'NF-e rejeitada' : r.st === 'pendente' ? 'NF-e pendente' : 'Só espelho — NF-e não emitida', value: r.net, date: r.day, link: '/vendas-clientes', severity: 'atencao' as Severity })),
+  }];
+}
+
 async function cartsLate(db: Queryable): Promise<AlertGroup[]> {
   const { rows } = await db.query<{ id: string; code: string; renter_name: string; expected_return: string; days: number }>(
     `SELECT r.id, l.code, r.renter_name, r.expected_return::text, ($1::date - r.expected_return)::int AS days
@@ -391,7 +411,7 @@ export async function listAlerts(db: Queryable, permissions: string[], isOwner =
   }
   if (can('stock.view')) groups.push(...(await stockAlerts(db, params)), ...(await cartsLate(db)));
   if (can('products.view')) groups.push(...(await productsNeedGtin(db)));
-  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)));
+  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)), ...(await wholesaleWithoutNfe(db)));
   if (can('sales.view')) groups.push(...(await pdvIssues(db)));
   groups.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
   const actionable = groups.filter((g) => g.severity !== 'info');

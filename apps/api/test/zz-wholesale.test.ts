@@ -320,4 +320,24 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     expect(post.body.duplicatas).toEqual([{ numero: '001', data_vencimento: d1, valor: '30.00' }, { numero: '002', data_vencimento: d2, valor: '10.00' }]);
     await call(owner.cookie, 'POST', `/wholesale/sales/${s.id}/cancel`, { reason: 'Teste de parcelas com aluguel' });
   });
+
+  it('só o espelho: registra sem emitir, fica pendente no aviso do Proprietário e emite depois', async () => {
+    calls.length = 0;
+    const v = await call(owner.cookie, 'POST', '/wholesale/sales', {
+      idempotencyKey: randomUUID(), clientId: clientPJ, delivered: false, items: [{ productId: prod, quantity: '2' }],
+      payment: { mode: 'avista', methodCode: 'pix', accountId }, emitNfe: false,
+    });
+    expect(v.statusCode, v.body).toBe(200);
+    expect(v.json().fiscal).toBeNull();
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0); // nada enviado à Focus
+    const alerts = (await call(owner.cookie, 'GET', '/alerts')).json();
+    const g = (alerts.groups ?? alerts).find((x: { key: string }) => x.key === 'wholesale_without_nfe');
+    expect(g?.rows.some((r: { id: string }) => r.id === v.json().id)).toBe(true);
+    const e = await call(owner.cookie, 'POST', `/wholesale/sales/${v.json().id}/emit-nfe`);
+    expect(e.statusCode, e.body).toBe(200);
+    expect(e.json().fiscal.status).toBe('autorizada');
+    const after = (await call(owner.cookie, 'GET', '/alerts')).json();
+    const g2 = (after.groups ?? after).find((x: { key: string }) => x.key === 'wholesale_without_nfe');
+    expect(g2?.rows.some((r: { id: string }) => r.id === v.json().id) ?? false).toBe(false);
+  });
 });

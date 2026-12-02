@@ -723,3 +723,11 @@ com impacto e estratégia de preservação de dados.
 - Espelho: com aluguel junto, o quadro passa a ser **"Fatura / boletos"** com apenas o valor total de cada boleto
   (sem discriminar venda/locação); informações complementares só dizem que a locação não integra a nota e é cobrada
   nos mesmos boletos. As duplicatas reais da NF-e (parte da venda) continuam no XML/DANFE autorizado.
+
+## Venda a cliente: emitir NF-e agora ou só o espelho (sem migration) (2026-12-02)
+- No formulário da venda (nova ou alteração): **"Emitir NF-e agora"** (padrão) ou **"Só o espelho (emitir a NF-e depois)"**
+  (`emitNfe: false`). A venda é registrada normalmente (estoque, financeiro, espelho); a NF-e não é enviada. Auditoria
+  `wholesale.nfe_deferred`.
+- **Não dispensa a nota:** a venda aparece como "Só espelho · NF-e não emitida" e, com a emissão ligada, no novo aviso do
+  Proprietário **"Vendas a clientes sem NF-e"** (também lista NF-e pendente/rejeitada) até ser emitida pelo botão
+  "Emitir NF-e" da venda. A mercadoria só pode circular com a NF-e autorizada.

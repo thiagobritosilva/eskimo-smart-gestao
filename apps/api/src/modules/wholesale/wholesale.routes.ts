@@ -39,6 +39,7 @@ const saleSchema = z.object({
         cartId: uuidSchema, startedOn: z.string().date(), expectedReturn: z.string().date().nullable().optional(), amount: money,
         billingPeriod: z.enum(['diaria', 'semanal', 'quinzenal', 'mensal', 'avulso']).nullable().optional(),
       }).nullable().optional(),
+      emitNfe: z.boolean().nullable().optional(),
     });
 
 export async function wholesaleRoutes(app: FastifyInstance) {

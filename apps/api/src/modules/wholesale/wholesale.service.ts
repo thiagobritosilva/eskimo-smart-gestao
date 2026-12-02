@@ -119,6 +119,8 @@ export interface WholesaleInput {
   freight?: string | null;
   /** aluguel de carrinho junto com a venda (fora da NF-e; conta a receber própria) */
   cartRental?: { cartId: string; startedOn: string; expectedReturn?: string | null; amount: string; billingPeriod?: 'diaria' | 'semanal' | 'quinzenal' | 'mensal' | 'avulso' | null } | null;
+  /** false = só registra e gera o espelho; a NF-e é emitida depois ("Emitir NF-e"). Padrão: emite na hora. */
+  emitNfe?: boolean | null;
 }
 
 type Tx = Parameters<Parameters<typeof withTransaction>[0]>[0];
@@ -126,7 +128,7 @@ type Tx = Parameters<Parameters<typeof withTransaction>[0]>[0];
 export async function createWholesaleSale(actor: Actor, input: WholesaleInput) {
   need(actor);
   const result = await withTransaction((db) => createWholesaleSaleInDb(db, actor, input));
-  if (!result.duplicate) await emitNfeForSale(result.saleId, { userId: actor.userId }).catch(() => null);
+  if (!result.duplicate) await emitOrDefer(actor, result.saleId, input);
   return getWholesaleSale(result.saleId);
 }
 
@@ -415,8 +417,17 @@ export async function replaceWholesaleSale(actor: Actor, saleId: string, input: 
     await writeAudit(db, actor.audit, { action: 'wholesale.sale_replaced', entity: 'sale', entityId: r.saleId, metadata: { replaces: saleId, oldNumber: old.document_number, reason } });
     return r;
   });
-  await emitNfeForSale(result.saleId, { userId: actor.userId }).catch(() => null);
+  await emitOrDefer(actor, result.saleId, input);
   return getWholesaleSale(result.saleId);
+}
+
+/** Emite a NF-e na hora ou, se pedido, deixa para depois (só espelho) — fica pendente nos avisos do Proprietário. */
+async function emitOrDefer(actor: Actor, saleId: string, input: WholesaleInput) {
+  if (input.emitNfe === false) {
+    await writeAudit(getPool(), actor.audit, { action: 'wholesale.nfe_deferred', entity: 'sale', entityId: saleId });
+    return;
+  }
+  await emitNfeForSale(saleId, { userId: actor.userId }).catch(() => null);
 }
 
 /** Tudo o que a tela de venda precisa, sob a mesma permissão (produtos, locais com saldo, contas e formas de pagamento). */

@@ -129,7 +129,7 @@ export function WholesalePage() {
 }
 
 function FiscalBadge({ status }: { status: string | null }) {
-  if (!status) return <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500">Sem nota</span>;
+  if (!status) return <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">Só espelho · NF-e não emitida</span>;
   const f = FISCAL[status] ?? { label: status, cls: 'bg-slate-100' };
   return <span className={clsx('rounded-full px-2 py-0.5 text-xs font-medium', f.cls)}>{f.label}</span>;
 }
@@ -305,6 +305,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
     return [...byDate.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, c]) => ({ dueDate: d, amount: fromDec((c / 100).toFixed(2)) }));
   });
   const [notes, setNotes] = useState(edit?.notes ?? '');
+  const [emitNow, setEmitNow] = useState(true); // false = só registra e gera o espelho (emitir a NF-e depois)
   const [freight, setFreight] = useState(edit ? fromDec(edit.freight_amount ?? '0') : '');
   // aluguel de carrinho junto com a venda (fora da NF-e)
   const er = edit?.cart_rental && !edit.cart_rental.cancelled ? edit.cart_rental : null;
@@ -345,6 +346,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
         items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity), unitPrice: l.unitPrice.trim() ? toDecimal(l.unitPrice) : null })),
         payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })) },
         freight: freight.trim() ? toDecimal(freight) : null,
+        emitNfe: emitNow,
         cartRental: rentOn ? { cartId: rent.cartId, startedOn: rent.startedOn, expectedReturn: rent.expectedReturn || null, amount: toDecimal(rent.amount), billingPeriod: 'diaria' } : null,
       };
       return edit ? api.post<SaleDetail>(`/wholesale/sales/${edit.id}/replace`, { reason: reason.trim(), sale }) : api.post<SaleDetail>('/wholesale/sales', sale);
@@ -480,6 +482,15 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
         )}
       </section>
 
+      <section className="space-y-2">
+        <div className="text-xs font-semibold uppercase text-slate-500">Nota fiscal</div>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={clsx('rounded-lg border px-3 py-2 text-sm', emitNow ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700' : 'border-slate-200')} onClick={() => setEmitNow(true)}>Emitir NF-e agora</button>
+          <button type="button" className={clsx('rounded-lg border px-3 py-2 text-sm', !emitNow ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700' : 'border-slate-200')} onClick={() => setEmitNow(false)}>Só o espelho (emitir a NF-e depois)</button>
+        </div>
+        {!emitNow && <p className="text-xs text-amber-800">A venda é registrada e o espelho fica disponível para o cliente. A NF-e é emitida depois, na venda, em "Emitir NF-e". A mercadoria só pode sair da loja com a NF-e autorizada — até lá a venda aparece em Notificações como pendente.</p>}
+      </section>
+
       <Field label="Observação (interna)"><input className="input" value={notes} maxLength={500} onChange={(e) => setNotes(e.target.value)} /></Field>
       {edit && (
         <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
@@ -493,7 +504,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
           <div className="text-base">Total da venda (NF-e): <strong>{formatMoney(net / 100)}</strong>{cents(freight) > 0 && <span className="text-xs text-slate-500"> · inclui frete {formatMoney(cents(freight) / 100)}</span>}</div>
           {rentCents > 0 && <div className="text-slate-600">Aluguel do carrinho (à parte): <strong>{formatMoney(rentCents / 100)}</strong> · Total a receber: <strong>{formatMoney((net + rentCents) / 100)}</strong></div>}
         </div>
-        <button className="btn-primary" disabled={!canSave}>{save.isPending ? (edit ? 'Alterando…' : 'Registrando e emitindo NF-e…') : edit ? 'Salvar alteração' : 'Registrar venda e emitir NF-e'}</button>
+        <button className="btn-primary" disabled={!canSave}>{save.isPending ? (edit ? 'Alterando…' : emitNow ? 'Registrando e emitindo NF-e…' : 'Registrando…') : edit ? 'Salvar alteração' : emitNow ? 'Registrar venda e emitir NF-e' : 'Registrar venda (só espelho)'}</button>
       </div>
     </form>
     {/* fora do <form> da venda: formulário dentro de formulário fazia o navegador enviar o errado (e recarregar a página) */}
