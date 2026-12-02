@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { listOrders } from '../pos/orders.service.js';
 import { getPool } from '../../db/pool.js';
 import { actorOf } from '../../lib/actor.js';
 import { requireOwner, requirePermission } from '../../lib/http.js';
@@ -236,6 +237,8 @@ export async function financeRoutes(app: FastifyInstance) {
   });
 
   // ----- Relatórios -----
+  // pedidos (pré-venda) abertos: previsão de entrada — não são títulos (recebe-se passando o pedido no caixa)
+  app.get('/finance/order-forecast', { preHandler: view }, async () => listOrders('aberto'));
   app.get('/finance/cash-flow', { preHandler: view }, async (req) => {
     const today = todaySP();
     const q = parse(

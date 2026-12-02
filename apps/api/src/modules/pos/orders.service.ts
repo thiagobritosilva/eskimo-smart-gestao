@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
-import { fromCents, toCents } from '../../lib/money.js';
+import { fromCents, toCents, todaySP } from '../../lib/money.js';
 import { OWNER_ROLE } from '../auth/permissions.js';
 import { createMovement, reverseMovement, type Actor } from '../stock/stock.service.js';
 
@@ -22,6 +22,8 @@ export interface OrderInput {
   customerDocument?: string | null;
   customerPhone?: string | null;
   notes?: string | null;
+  /** previsão de pagamento (Financeiro › previsão de entrada); padrão: hoje */
+  expectedPaymentDate?: string | null;
 }
 
 export async function reserveLocationId(db: { query: Db['query'] }) {
@@ -82,6 +84,8 @@ export async function createOrder(actor: Actor, input: OrderInput) {
       }
     }
 
+    const expected = input.expectedPaymentDate || todaySP();
+    if (expected < todaySP()) throw Errors.badRequest('A previsão de pagamento não pode ser data passada.');
     const id = randomUUID();
     const number = (await db.query<{ n: string }>(`SELECT nextval('pos_order_number_seq')::text AS n`)).rows[0]!.n;
     const mv = await createMovement(db, elevate(actor, 'stock.move'), {
@@ -89,10 +93,10 @@ export async function createOrder(actor: Actor, input: OrderInput) {
       idempotencyKey: `pedido:separar:${id}`, sourceType: 'pdv', sourceId: id, lines: moveLines,
     }, { skipPermission: true });
     await db.query(
-      `INSERT INTO pos_orders (id, number, terminal_id, customer_name, customer_document, customer_phone, notes, total_amount, reserve_movement_id, idempotency_key, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      `INSERT INTO pos_orders (id, number, terminal_id, customer_name, customer_document, customer_phone, notes, total_amount, reserve_movement_id, idempotency_key, created_by, expected_payment_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [id, number, t.id, input.customerName?.trim() || null, input.customerDocument || null, input.customerPhone?.trim() || null, input.notes?.trim() || null,
-        fromCents(total), mv.id, input.idempotencyKey, actor.userId],
+        fromCents(total), mv.id, input.idempotencyKey, actor.userId, expected],
     );
     for (const l of lines) {
       await db.query('INSERT INTO pos_order_items (order_id, line_no, product_id, quantity, unit_price) VALUES ($1, $2, $3, $4, $5)', [id, l.no, l.p.id, l.quantity, l.unitPrice]);
@@ -104,7 +108,7 @@ export async function createOrder(actor: Actor, input: OrderInput) {
 
 async function getOrderTx(db: { query: Db['query'] }, id: string) {
   const o = (await db.query(
-    `SELECT o.id, o.number::text, o.status, o.customer_name, o.customer_document, o.customer_phone, o.notes, o.total_amount::text, o.created_at,
+    `SELECT o.id, o.number::text, o.status, o.customer_name, o.customer_document, o.customer_phone, o.notes, o.total_amount::text, o.created_at, o.expected_payment_date::text,
             o.sold_at, o.cancelled_at, o.cancel_reason, o.sale_id, s.document_number AS sale_number, s.status AS sale_status,
             t.id AS terminal_id, t.code AS terminal_code, t.name AS terminal_name, u.name AS created_by_name, cu.name AS cancelled_by_name
      FROM pos_orders o JOIN pos_terminals t ON t.id = o.terminal_id JOIN users u ON u.id = o.created_by
@@ -123,7 +127,7 @@ export async function getOrder(id: string) { return getOrderTx(getPool(), id); }
 
 export async function listOrders(status: 'aberto' | 'vendido' | 'cancelado' | 'todos') {
   const { rows } = await getPool().query(
-    `SELECT o.id, o.number::text, o.status, o.customer_name, o.total_amount::text, o.created_at, o.sold_at, o.cancelled_at,
+    `SELECT o.id, o.number::text, o.status, o.customer_name, o.total_amount::text, o.created_at, o.sold_at, o.cancelled_at, o.expected_payment_date::text,
             t.code AS terminal_code, u.name AS created_by_name, s.document_number AS sale_number,
             (SELECT count(*)::int FROM pos_order_items i WHERE i.order_id = o.id) AS items_count
      FROM pos_orders o JOIN pos_terminals t ON t.id = o.terminal_id JOIN users u ON u.id = o.created_by LEFT JOIN sales s ON s.id = o.sale_id

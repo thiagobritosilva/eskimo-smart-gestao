@@ -2,19 +2,19 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Printer, ShoppingCart, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
-import { formatDateTime, formatMoney } from '../lib/format';
+import { formatDate, formatDateTime, formatMoney, todayYMD } from '../lib/format';
 import { printHtml } from '../lib/print';
 import { Alert, Field, Spinner } from './ui';
 
 /** Pedido (pré-venda) do caixa: mercadoria separada, sem pagamento e sem nota; vira venda quando o cliente aprovar. */
 export interface PosOrder {
   id: string; number: string; status: 'aberto' | 'vendido' | 'cancelado'; customer_name: string | null; customer_document: string | null; customer_phone: string | null;
-  notes: string | null; total_amount: string; created_at: string; sold_at: string | null; cancelled_at: string | null; cancel_reason: string | null;
+  notes: string | null; total_amount: string; created_at: string; expected_payment_date: string | null; sold_at: string | null; cancelled_at: string | null; cancel_reason: string | null;
   sale_id: string | null; sale_number: string | null; sale_status: string | null; terminal_code: string; terminal_name: string; created_by_name: string;
   items: { line_no: number; product_id: string; name: string; internal_code: string; unit_code: string; quantity: string; unit_price: string; total: string }[];
   company: { name: string | null; tradeName: string | null; document: string | null; address: string | null; city: string | null; phone: string | null };
 }
-interface OrderRow { id: string; number: string; status: string; customer_name: string | null; total_amount: string; created_at: string; terminal_code: string; created_by_name: string; sale_number: string | null; items_count: number }
+interface OrderRow { id: string; number: string; status: string; customer_name: string | null; total_amount: string; created_at: string; expected_payment_date: string | null; terminal_code: string; created_by_name: string; sale_number: string | null; items_count: number }
 
 const esc = (s: string | null | undefined) => (s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const m2 = (v: string | number) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -37,7 +37,7 @@ export function printOrder(o: PosOrder) {
         <div class="muted">${c.document ? `CNPJ ${esc(docF(c.document.replace(/\D/g, '')))} · ` : ''}${esc(c.address)} ${esc(c.city)}${c.phone ? ` · ${esc(c.phone)}` : ''}</div></div>
       <div style="text-align:right"><h1>PEDIDO Nº ${esc(o.number)}</h1><div class="muted">${esc(formatDateTime(o.created_at))} · Caixa ${esc(o.terminal_code)} · ${esc(o.created_by_name)}</div></div>
     </div>
-    <div class="box"><b>Cliente:</b> ${esc(o.customer_name) || '—'}${o.customer_document ? ` · ${esc(docF(o.customer_document))}` : ''}${o.customer_phone ? ` · ${esc(o.customer_phone)}` : ''}${o.notes ? `<div style="margin-top:4px"><b>Obs.:</b> ${esc(o.notes)}</div>` : ''}</div>
+    <div class="box"><b>Cliente:</b> ${esc(o.customer_name) || '—'}${o.customer_document ? ` · ${esc(docF(o.customer_document))}` : ''}${o.customer_phone ? ` · ${esc(o.customer_phone)}` : ''}${o.expected_payment_date ? `<div style="margin-top:4px"><b>Previsão de pagamento:</b> ${esc(formatDate(o.expected_payment_date))}</div>` : ''}${o.notes ? `<div style="margin-top:4px"><b>Obs.:</b> ${esc(o.notes)}</div>` : ''}</div>
     <table><thead><tr><th>Código</th><th>Produto</th><th class="r">Qtd</th><th class="r">Preço unit.</th><th class="r">Total</th></tr></thead><tbody>${rows}</tbody></table>
     <div class="tot">Total do pedido: R$ ${m2(o.total_amount)}</div>
     <div class="warn">PEDIDO PARA APROVAÇÃO DO CLIENTE — NÃO É DOCUMENTO FISCAL. A mercadoria fica separada e é entregue com a nota fiscal na finalização da venda.</div>
@@ -49,23 +49,24 @@ export function printOrder(o: PosOrder) {
 export function NewOrderForm({ terminalId, items, initialCustomer, onDone }: {
   terminalId: string; items: { productId: string; quantity: string }[]; initialCustomer?: { name: string; document: string } | null; onDone: (o: PosOrder | null) => void;
 }) {
-  const [f, setF] = useState({ name: initialCustomer?.name ?? '', document: initialCustomer?.document ?? '', phone: '', notes: '' });
+  const [f, setF] = useState({ name: initialCustomer?.name ?? '', document: initialCustomer?.document ?? '', phone: '', notes: '', expected: todayYMD() });
   const [key] = useState(() => crypto.randomUUID());
   const m = useMutation({
     mutationFn: () => api.post<PosOrder>('/pos/orders', {
       terminalId, idempotencyKey: key, items, customerName: f.name.trim() || null, customerDocument: f.document.replace(/\D/g, '') || null,
-      customerPhone: f.phone.trim() || null, notes: f.notes.trim() || null,
+      customerPhone: f.phone.trim() || null, notes: f.notes.trim() || null, expectedPaymentDate: f.expected || null,
     }),
     onSuccess: (o) => { printOrder(o); onDone(o); },
   });
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
-      <p className="text-sm text-slate-600">O pedido <b>separa a mercadoria no estoque</b> (garante que existe), mas <b>não é venda</b>: não recebe pagamento e não emite nota. Quando o cliente aprovar, abra <b>Pedidos</b> e passe no caixa — aí sai a venda com a nota.</p>
+      <p className="text-sm text-slate-600">O pedido <b>dá baixa no estoque na hora</b> (a mercadoria fica separada) e o valor entra no <b>Financeiro como previsão de entrada</b>. Não é venda: não recebe pagamento e não emite nota. Quando o cliente aprovar, abra <b>Pedidos</b> e passe no caixa — aí sai a venda com a nota.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Cliente"><input className="input" autoFocus maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Nome (opcional)" /></Field>
         <Field label="Telefone / WhatsApp"><input className="input" maxLength={30} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
         <Field label="CPF / CNPJ (opcional)"><input className="input" inputMode="numeric" value={f.document} onChange={(e) => setF({ ...f, document: e.target.value })} /></Field>
         <Field label="Observação"><input className="input" maxLength={500} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Field>
+        <Field label="Previsão de pagamento" hint="Entra no Financeiro como previsão de entrada."><input type="date" className="input" min={todayYMD()} value={f.expected} onChange={(e) => setF({ ...f, expected: e.target.value })} /></Field>
       </div>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
       <div className="flex justify-end gap-2">
@@ -115,7 +116,7 @@ export function OrdersList({ onCharge }: { onCharge: (o: PosOrder) => void }) {
                 <tr key={o.id}>
                   <td className="px-3 py-2 font-semibold">{o.number}</td>
                   <td className="px-3 py-2">{o.customer_name ?? '—'}<div className="text-xs text-slate-500">{o.items_count} item(ns) · {o.created_by_name}{o.status === 'vendido' ? ` · venda nº ${o.sale_number}` : o.status === 'cancelado' ? ' · cancelado' : ''}</div></td>
-                  <td className="whitespace-nowrap px-3 py-2">{formatDateTime(o.created_at)}</td>
+                  <td className="whitespace-nowrap px-3 py-2">{formatDateTime(o.created_at)}{o.expected_payment_date && <div className="text-xs text-slate-500">previsão {formatDate(o.expected_payment_date)}</div>}</td>
                   <td className="px-3 py-2 text-right font-semibold">{formatMoney(o.total_amount)}</td>
                   <td className="whitespace-nowrap px-3 py-2 text-right">
                     <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void load(o.id).then(printOrder).catch((e) => setErr(errorMessage(e)))}><Printer className="h-3.5 w-3.5" /> Imprimir</button>

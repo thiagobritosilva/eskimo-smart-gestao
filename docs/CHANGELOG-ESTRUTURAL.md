@@ -798,3 +798,10 @@ com impacto e estratégia de preservação de dados.
   Cancelar a venda de um pedido também devolve a mercadoria ao local de origem.
 - Tabelas `pos_orders` (imutável; só uma mudança de situação: vendido ou cancelado) e `pos_order_items` (imutável).
 - Aviso do Proprietário: "Pedidos separados aguardando o cliente" (atenção a partir de 3 dias).
+
+## 0056_pedido_previsao_financeiro — valor do pedido no Financeiro (previsão de entrada) (2026-12-02)
+- Pedido do caixa ganha **previsão de pagamento** (`pos_orders.expected_payment_date`, padrão hoje; não aceita data passada).
+- O valor dos pedidos abertos entra no Financeiro como **previsão de entrada**: soma no "previsto a receber" do **fluxo de caixa**
+  (na data prevista) e aparece no painel "Pedidos do caixa — previsão de entrada" em Contas a receber (`GET /finance/order-forecast`).
+- **Não** é título a receber nem receita na DRE e não pode ser baixado no Financeiro: o recebimento (com a NFC-e) acontece quando o
+  pedido passa no caixa — assim a venda não é contada duas vezes e não há recebimento sem nota. Pedido vendido ou cancelado sai da previsão.

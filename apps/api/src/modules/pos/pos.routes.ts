@@ -170,6 +170,7 @@ export async function posRoutes(app: FastifyInstance) {
       customerDocument: z.string().transform((v) => v.replace(/\D/g, '')).refine((v) => v === '' || /^(\d{11}|\d{14})$/.test(v), 'CPF (11) ou CNPJ (14 dígitos).').transform((v) => v || null).nullable().optional(),
       customerPhone: z.string().trim().max(30).nullable().optional(),
       notes: z.string().trim().max(500).nullable().optional(),
+      expectedPaymentDate: z.string().date().nullable().optional(),
     }), req.body);
     const r = await orders.createOrder(actorOf(req), b);
     reply.code(r.duplicate ? 200 : 201);

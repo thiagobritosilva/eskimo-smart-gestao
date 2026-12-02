@@ -429,7 +429,24 @@ function Statement() {
 interface CashFlowData {
   status: string; reason?: string; openingBalance: string | null; notes?: string[];
   overdue: { receber: string; pagar: string } | null;
+  ordersOpen?: { count: number; total: string };
   buckets: { period: string; realized: boolean; entradas: string; saidas: string; previstoReceber: string; previstoPagar: string; saldo: string }[];
+}
+
+/** Pedidos (pré-venda) do caixa aguardando o cliente: previsão de entrada (não é título; recebe-se no caixa com a nota). */
+function OrdersForecast() {
+  const q = useQuery({ queryKey: ['fin', 'order-forecast'], queryFn: () => api.get<{ id: string; number: string; customer_name: string | null; total_amount: string; created_at: string; expected_payment_date: string | null; terminal_code: string }[]>('/finance/order-forecast') });
+  if (!q.data?.length) return null;
+  const total = q.data.reduce((t, o) => t + num(o.total_amount), 0);
+  return (
+    <div className="card mb-4 p-3 text-sm">
+      <div className="mb-1 flex items-center justify-between"><span className="font-semibold">Pedidos do caixa — previsão de entrada</span><span className="font-semibold tabular-nums">{formatMoney(total)}</span></div>
+      <p className="mb-2 text-xs text-slate-500">Mercadoria separada aguardando o cliente aprovar. Não é conta a receber nem receita: o recebimento (e a nota) acontece quando o pedido passa no caixa. Entra no fluxo de caixa previsto.</p>
+      <div className="divide-y divide-slate-100">
+        {q.data.map((o) => <div key={o.id} className="flex justify-between py-1"><span>Pedido nº {o.number}{o.customer_name ? ` · ${o.customer_name}` : ''} <span className="text-xs text-slate-500">· previsão {o.expected_payment_date ? formatDate(o.expected_payment_date) : '—'} · caixa {o.terminal_code}</span></span><span className="tabular-nums">{formatMoney(o.total_amount)}</span></div>)}
+      </div>
+    </div>
+  );
 }
 
 function CashFlow() {
@@ -455,6 +472,7 @@ function CashFlow() {
       {error && <Alert>{errorMessage(error)}</Alert>}
       {isLoading ? <Spinner /> : data?.status !== 'ok' ? <Alert kind="info">{data?.reason}</Alert> : (
         <div className="space-y-4">
+          {!!data.ordersOpen?.count && <Alert kind="info">Previsto a receber inclui <b>{formatMoney(data.ordersOpen.total)}</b> de {data.ordersOpen.count} pedido(s) do caixa aguardando o cliente (pela data prevista de pagamento). Viram recebimento quando o pedido passa no caixa.</Alert>}
           <div className="card p-4">
             <div className="h-72">
               <ResponsiveContainer width="100%" height="100%">
@@ -768,7 +786,7 @@ export function FinancePage() {
       </div>
       {tab === 'geral' && <Overview go={go} />}
       {tab === 'pagar' && <Titles key="pagar" direction="pagar" />}
-      {tab === 'receber' && <Titles key="receber" direction="receber" />}
+      {tab === 'receber' && <><OrdersForecast /><Titles key="receber" direction="receber" /></>}
       {tab === 'fixas' && <RecurringTab />}
       {tab === 'caixa' && <CashTab />}
       {tab === 'conciliacao' && <ConciliationTab />}

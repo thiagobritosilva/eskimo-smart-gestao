@@ -72,4 +72,19 @@ describe('Pedido no caixa (pré-venda)', () => {
     const g = (alerts.groups ?? alerts).find((x: { key: string }) => x.key === 'pos_orders_open');
     expect(g?.count ?? 0).toBeGreaterThan(0); // o pedido aberto do 1º teste
   });
+
+  it('pedido aberto entra no Financeiro como previsão de entrada (fluxo previsto), sem título nem DRE', async () => {
+    const d = new Date(Date.now() + 5 * 86400000 - 3 * 3600000).toISOString().slice(0, 10);
+    const titlesBefore = (await getPool().query('SELECT count(*)::int AS n FROM financial_titles')).rows[0].n;
+    const o = await call(op.cookie, 'POST', '/pos/orders', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '1' }], expectedPaymentDate: d });
+    expect(o.statusCode, o.body).toBe(201);
+    expect(o.json().expected_payment_date).toBe(d);
+    expect((await getPool().query('SELECT count(*)::int AS n FROM financial_titles')).rows[0].n).toBe(titlesBefore);
+    const f = (await call(owner.cookie, 'GET', '/finance/order-forecast')).json();
+    expect(f.some((x: { id: string }) => x.id === o.json().id)).toBe(true);
+    const cf = (await call(owner.cookie, 'GET', `/finance/cash-flow?from=${d}&to=${d}&granularity=dia`)).json();
+    expect(Number(cf.buckets[0].previstoReceber)).toBeGreaterThanOrEqual(9);
+    expect(cf.ordersOpen.count).toBeGreaterThan(0);
+    expect((await call(op.cookie, 'POST', '/pos/orders', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '1' }], expectedPaymentDate: '2020-01-01' })).statusCode).toBe(400);
+  });
 });

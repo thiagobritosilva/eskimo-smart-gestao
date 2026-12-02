@@ -212,6 +212,18 @@ export async function cashFlow(f: { from: string; to: string; granularity: 'dia'
      GROUP BY 1`,
     [f.from, f.to, today],
   );
+  // Pedidos (pré-venda) abertos: previsão de entrada na data prevista de pagamento (não são títulos nem receita)
+  const ordersFc = f.accountId ? [] : (await db.query<{ b: string; v: string }>(
+    `SELECT ${bucket('greatest(coalesce(o.expected_payment_date, $3::date), $3::date)')} AS b, sum(o.total_amount)::text AS v
+     FROM pos_orders o WHERE o.status = 'aberto' AND greatest(coalesce(o.expected_payment_date, $3::date), $3::date) BETWEEN $1::date AND $2::date GROUP BY 1`,
+    [f.from, f.to, today],
+  )).rows;
+  for (const r of ordersFc) {
+    const cur = forecast.rows.find((x) => x.b === r.b);
+    if (cur) cur.receber = fromCents(toCents(cur.receber) + toCents(r.v));
+    else forecast.rows.push({ b: r.b, receber: r.v, pagar: '0' });
+  }
+  const ordersOpen = (await db.query<{ n: number; v: string }>(`SELECT count(*)::int AS n, coalesce(sum(total_amount), 0)::text AS v FROM pos_orders WHERE status = 'aberto'`)).rows[0]!;
   const overdue = f.accountId ? null : (await db.query<{ receber: string; pagar: string }>(
     `SELECT coalesce(sum(CASE WHEN t.direction = 'receber' THEN i.amount - i.settled END), 0)::text AS receber,
             coalesce(sum(CASE WHEN t.direction = 'pagar' THEN i.amount - i.settled END), 0)::text AS pagar
@@ -260,6 +272,7 @@ export async function cashFlow(f: { from: string; to: string; granularity: 'dia'
     openingBalance,
     buckets,
     overdue,
+    ordersOpen: { count: ordersOpen.n, total: ordersOpen.v },
     notes: [
       'Realizado = dinheiro que efetivamente entrou/saiu (regime de caixa).',
       'Previsto = parcelas em aberto pelo vencimento, a partir de hoje.',
