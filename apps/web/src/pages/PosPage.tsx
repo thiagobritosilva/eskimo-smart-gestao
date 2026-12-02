@@ -907,7 +907,7 @@ function ReceiptView({ r, onClose }: { r: ReceiptData; onClose: () => void }) {
 
 function SessionSales({ terminalId, owner }: { terminalId: string; owner: boolean }) {
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: ['pos', 'sales', terminalId], queryFn: () => api.get<{ id: string; number: string; sold_at: string; net_amount: string; status: string; payments: string | null; operator_name: string | null; notes?: SaleNote[] }[]>(`/pos/terminals/${terminalId}/sales`) });
+  const list = useQuery({ queryKey: ['pos', 'sales', terminalId], queryFn: () => api.get<{ id: string; number: string; sold_at: string; net_amount: string; status: string; payments: string | null; operator_name: string | null; notes?: SaleNote[]; order_number?: string | null; fiscal_deferred?: boolean; fiscal_status?: string | null }[]>(`/pos/terminals/${terminalId}/sales`) });
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [noteFor, setNoteFor] = useState<{ id: string; number: string } | null>(null);
   const [reason, setReason] = useState('');
@@ -935,6 +935,7 @@ function SessionSales({ terminalId, owner }: { terminalId: string; owner: boolea
               <tr key={s.id} className={clsx(s.status === 'cancelada' && 'text-slate-400 line-through')}>
                 <td className="px-3 py-2">{s.number}</td><td className="px-3 py-2">{formatDateTime(s.sold_at)}</td>
                 <td className="px-3 py-2">{s.payments}
+                  {s.order_number && <div className="text-xs no-underline"><span className="rounded bg-slate-100 px-1.5 text-slate-700">Pedido nº {s.order_number}</span>{s.fiscal_deferred && s.fiscal_status !== 'autorizada' && s.status !== 'cancelada' && <span className="ml-1 rounded bg-amber-100 px-1.5 font-semibold text-amber-900">nota pendente</span>}</div>}
                   {s.notes?.map((n) => <div key={n.id} className={clsx('mt-1 rounded px-2 py-0.5 text-xs no-underline', n.resolvedAt ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900')}>💬 {n.note}{n.resolvedAt ? ` — resolvido: ${n.resolution}` : ' — aguardando financeiro'}</div>)}
                 </td>
                 <td className="px-3 py-2 text-right font-semibold">{formatMoney(s.net_amount)}</td>

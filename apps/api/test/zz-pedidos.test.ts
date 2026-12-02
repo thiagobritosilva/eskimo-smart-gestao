@@ -93,4 +93,24 @@ describe('Pedido no caixa (pré-venda)', () => {
     expect(cf.ordersOpen.count).toBeGreaterThan(0);
     expect((await call(op.cookie, 'POST', '/pos/orders', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '1' }], expectedPaymentDate: '2020-01-01' })).statusCode).toBe(400);
   });
+
+  it('pedido pago entra no fechamento como venda do dia (dinheiro na gaveta, sem furo)', async () => {
+    // caixa novo, só com o pedido pago em dinheiro
+    const t2 = (await call(op.cookie, 'POST', '/pos/terminals', {})).json().id;
+    // fecha o caixa anterior do operador para abrir este
+    await call(op.cookie, 'POST', `/pos/terminals/${terminalId}/close`, { counted: '0.00' }).catch(() => null);
+    expect((await call(op.cookie, 'POST', `/pos/terminals/${t2}/open`, { counted: '100.00' })).statusCode).toBe(201);
+    const o = (await call(op.cookie, 'POST', '/pos/orders', { terminalId: t2, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '2' }] })).json();
+    const v = await call(op.cookie, 'POST', '/pos/sales', { terminalId: t2, idempotencyKey: randomUUID(), orderId: o.id, fiscalDeferred: true, items: [{ productId: prod, quantity: '2' }], payments: [{ methodCode: 'dinheiro', amount: '20.00' }] });
+    expect(v.statusCode, v.body).toBe(201);
+    const chk = (await call(op.cookie, 'GET', `/pos/terminals/${t2}/closing-check`)).json();
+    expect(chk.methods.find((m: { code: string }) => m.code === 'dinheiro')).toMatchObject({ amount: '18.00', count: 1 });
+    expect(chk.total).toBe('18.00');
+    const list = (await call(op.cookie, 'GET', `/pos/terminals/${t2}/sales`)).json();
+    expect(list[0]).toMatchObject({ order_number: o.number, fiscal_deferred: true });
+    // gaveta: 100 de fundo + 18 do pedido (troco de 2 devolvido) → fecha sem diferença
+    const c = await call(op.cookie, 'POST', `/pos/terminals/${t2}/close`, { counted: '118.00' });
+    expect(c.statusCode, c.body).toBe(200);
+    expect(c.json().difference).toBe('0.00');
+  });
 });

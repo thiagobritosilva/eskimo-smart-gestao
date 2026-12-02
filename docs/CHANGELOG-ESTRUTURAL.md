@@ -820,3 +820,8 @@ com impacto e estratégia de preservação de dados.
 - **Cancelar pedido** do caixa passa a ser só do Proprietário (antes: quem fez o pedido ou o gerente também). Botão oculto para os demais.
 - Já eram só do Proprietário: cancelar venda do caixa (cancela a NFC-e junto), cancelar/alterar venda a cliente (cancela a NF-e),
   cancelar abertura de caixa. Não há cancelamento de nota separado da venda.
+
+## Pedido pago no fechamento do caixa (sem migration) (2026-12-02)
+- Confirmado e testado: o pedido pago é **venda da sessão** em que foi recebido — entra nos totais por forma da conferência do
+  fechamento, o dinheiro entra no esperado da gaveta e o caixa fecha sem diferença. Pedido só separado (sem pagamento) não mexe no caixa.
+- Lista de vendas do turno (fechamento e "Vendas") mostra "Pedido nº X" e, se for o caso, "nota pendente".

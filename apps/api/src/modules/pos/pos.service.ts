@@ -710,7 +710,9 @@ export async function listSessionSales(terminalId: string) {
             CASE WHEN s.document_model = 'CUSTO' THEN coalesce(s.operator_name, '') || ' (venda a preço de custo)' ELSE s.operator_name END AS operator_name,
             (SELECT string_agg(pm.name, ' + ') FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = s.id) AS payments,
             coalesce((SELECT json_agg(json_build_object('id', n.id, 'note', n.note, 'at', n.created_at, 'resolvedAt', n.resolved_at, 'resolution', n.resolution) ORDER BY n.created_at)
-                      FROM sale_notes n WHERE n.sale_id = s.id), '[]') AS notes
+                      FROM sale_notes n WHERE n.sale_id = s.id), '[]') AS notes,
+            (SELECT o.number::text FROM pos_orders o WHERE o.id = s.pos_order_id) AS order_number, s.fiscal_deferred,
+            (SELECT d.status FROM fiscal_documents d WHERE d.sale_id = s.id) AS fiscal_status
      FROM sales s WHERE s.cash_session_id = $1 ORDER BY s.sold_at DESC LIMIT 200`, [session.id],
   );
   return rows;
