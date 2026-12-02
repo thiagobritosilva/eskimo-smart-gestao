@@ -335,6 +335,25 @@ async function wholesaleWithoutNfe(db: Queryable): Promise<AlertGroup[]> {
   }];
 }
 
+/** Pedidos pagos (entrega futura) com NFC-e ainda não autorizada. */
+async function deferredNfce(db: Queryable): Promise<AlertGroup[]> {
+  const cfg = (await db.query<{ enabled: boolean | null }>(`SELECT (value->>'enabled')::boolean AS enabled FROM app_settings WHERE key = 'fiscal.config'`)).rows[0];
+  if (!cfg?.enabled) return [];
+  const { rows } = await db.query<{ id: string; number: string; order_number: string | null; total: string; day: string; days: number; st: string | null }>(
+    `SELECT s.id, s.document_number AS number, o.number::text AS order_number, s.net_amount::text AS total, (s.sold_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS day,
+            ((now() AT TIME ZONE 'America/Sao_Paulo')::date - (s.sold_at AT TIME ZONE 'America/Sao_Paulo')::date)::int AS days, d.status AS st
+     FROM sales s LEFT JOIN pos_orders o ON o.id = s.pos_order_id LEFT JOIN fiscal_documents d ON d.sale_id = s.id
+     WHERE s.fiscal_deferred AND s.status = 'concluida' AND (d.id IS NULL OR d.status IN ('pendente', 'rejeitada')) ORDER BY s.sold_at`,
+  );
+  if (!rows.length) return [];
+  return [{
+    key: 'pos_deferred_nfce', title: 'Pedidos pagos com nota fiscal pendente', severity: rows.some((r) => r.days >= 1) ? 'critico' : 'atencao',
+    description: 'Pagamento recebido e mercadoria separada; a NFC-e deve ser emitida na entrega (Caixa › Pedidos › Emitir nota). A mercadoria não sai sem a nota.',
+    count: rows.length, link: '/caixa',
+    rows: rows.slice(0, LIMIT).map((r) => ({ id: r.id, label: `Pedido nº ${r.order_number ?? '—'} · venda nº ${r.number}`, detail: r.st === 'rejeitada' ? 'NFC-e rejeitada' : r.days ? `nota pendente há ${r.days} dia(s)` : 'nota pendente', value: r.total, date: r.day, link: '/caixa', severity: (r.days >= 1 ? 'critico' : 'atencao') as Severity })),
+  }];
+}
+
 /** Pedidos (pré-venda) com mercadoria separada aguardando o cliente. */
 async function openOrders(db: Queryable): Promise<AlertGroup[]> {
   const { rows } = await db.query<{ id: string; number: string; customer: string | null; total: string; day: string; days: number }>(
@@ -427,7 +446,7 @@ export async function listAlerts(db: Queryable, permissions: string[], isOwner =
   }
   if (can('stock.view')) groups.push(...(await stockAlerts(db, params)), ...(await cartsLate(db)));
   if (can('products.view')) groups.push(...(await productsNeedGtin(db)));
-  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)), ...(await wholesaleWithoutNfe(db)), ...(await openOrders(db)));
+  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)), ...(await wholesaleWithoutNfe(db)), ...(await openOrders(db)), ...(await deferredNfce(db)));
   if (can('sales.view')) groups.push(...(await pdvIssues(db)));
   groups.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
   const actionable = groups.filter((g) => g.severity !== 'info');

@@ -805,3 +805,13 @@ com impacto e estratégia de preservação de dados.
   (na data prevista) e aparece no painel "Pedidos do caixa — previsão de entrada" em Contas a receber (`GET /finance/order-forecast`).
 - **Não** é título a receber nem receita na DRE e não pode ser baixado no Financeiro: o recebimento (com a NFC-e) acontece quando o
   pedido passa no caixa — assim a venda não é contada duas vezes e não há recebimento sem nota. Pedido vendido ou cancelado sai da previsão.
+
+## 0057_pedido_pago_nota_pendente — pedido pago no caixa, nota na entrega (2026-12-02)
+- "Gerar pedido" tem duas saídas: **Só separar (cliente vai aprovar)** — como antes — e **Cliente pagou — receber agora**
+  (venda para entrega futura): o pedido é gerado (mercadoria separada/baixada) e o pagamento é recebido na hora no caixa
+  (venda real, entra no Financeiro e na gaveta), com impressão do **comprovante "PEDIDO PAGO"** ("não é documento fiscal; a nota
+  fiscal é emitida e entregue junto com a mercadoria").
+- **`sales.fiscal_deferred`**: a NFC-e dessa venda não é enviada na hora; fica **pendente** até "Emitir nota (entrega)" em
+  Caixa › Pedidos › Vendidos/pagos (`POST /pos/sales/:id/emit-nfce`, auditado). Só vale para venda de pedido.
+- Aviso do Proprietário **"Pedidos pagos com nota fiscal pendente"** (com a emissão ligada; crítico a partir de 1 dia), até a
+  NFC-e ser autorizada.

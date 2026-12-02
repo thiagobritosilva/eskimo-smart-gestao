@@ -389,6 +389,8 @@ export interface SaleInput {
   late?: { sessionId: string; soldAt: string; reason: string } | null;
   /** pedido (pré-venda) aprovado pelo cliente: a venda usa os itens e preços do pedido e baixa do local "Separado" */
   orderId?: string | null;
+  /** pedido pago (entrega futura): a NFC-e fica pendente e é emitida depois, na entrega ("Emitir nota") */
+  fiscalDeferred?: boolean | null;
 }
 
 // ------------------------------------------------------------------ desconto sócios (preço de custo com senha do sócio)
@@ -537,6 +539,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
 
     // pedido aprovado: itens e preços do pedido (o que o cliente aprovou); mercadoria já separada
     const order = input.orderId ? await lockOrderForSale(db, input.orderId) : null;
+    if (input.fiscalDeferred && !order) throw Errors.businessRule('Nota pendente só vale para pedido pago (entrega futura).');
     if (order) {
       if (input.late) throw Errors.businessRule('Pedido não pode ser lançado depois do fechamento do caixa.');
       if (input.ownerAuthorizationId) throw Errors.businessRule('Desconto sócios não se aplica a pedido.');
@@ -646,7 +649,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
       );
     }
     if (order) {
-      await db.query('UPDATE sales SET stock_location_id = $2, pos_order_id = $3 WHERE id = $1', [saleId, order.sep, order.id]);
+      await db.query('UPDATE sales SET stock_location_id = $2, pos_order_id = $3, fiscal_deferred = $4 WHERE id = $1', [saleId, order.sep, order.id, !!input.fiscalDeferred]);
       await db.query(`UPDATE pos_orders SET status = 'vendido', sale_id = $2, sold_at = now() WHERE id = $1`, [order.id, saleId]);
     }
     if (nonCash === 0) await db.query('UPDATE sales SET consolidated_at = now() WHERE id = $1', [saleId]);
@@ -658,13 +661,13 @@ export async function createSale(actor: Actor, input: SaleInput) {
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, {
       action: input.late ? 'pos.sale_late' : 'pos.sale', entity: 'sale', entityId: saleId,
-      metadata: { order: order ? order.number : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
+      metadata: { order: order ? order.number : undefined, fiscalDeferred: input.fiscalDeferred ? true : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
     });
     return { saleId, duplicate: false };
   });
   // NFC-e (quando a emissão estiver ligada): emitida logo após gravar a venda. Falha de comunicação não desfaz a venda:
   // a nota fica pendente e é reenviada automaticamente.
-  if (!result.duplicate) await emitForSale(result.saleId, { userId: actor.userId }).catch(() => null);
+  if (!result.duplicate && !input.fiscalDeferred) await emitForSale(result.saleId, { userId: actor.userId }).catch(() => null);
   return { ...(await getSaleReceipt(result.saleId)), duplicate: result.duplicate };
 }
 
@@ -936,4 +939,17 @@ export async function listOpenSaleNotes() {
      WHERE n.resolved_at IS NULL ORDER BY n.created_at`,
   );
   return rows;
+}
+
+/** Pedido pago: emite a NFC-e pendente (na entrega da mercadoria). */
+export async function emitDeferredNfce(actor: Actor, saleId: string) {
+  need(actor, 'pos.operate');
+  const { getFiscalConfig } = await import('../fiscal/fiscal.service.js');
+  if (!(await getFiscalConfig()).enabled) throw Errors.businessRule('A emissão de nota fiscal não está ligada (Configurações › Nota fiscal).');
+  const s = (await getPool().query<{ status: string; document_model: string; document_number: string }>('SELECT status, document_model, document_number FROM sales WHERE id = $1', [saleId])).rows[0];
+  if (!s || s.document_model !== 'CAIXA') throw Errors.notFound('Venda do caixa não encontrada.');
+  if (s.status === 'cancelada') throw Errors.businessRule('Venda cancelada não emite nota.');
+  const doc = await emitForSale(saleId, { userId: actor.userId, force: true });
+  await writeAudit(getPool(), actor.audit, { action: 'pos.nfce_emit_deferred', entity: 'sale', entityId: saleId, metadata: { number: s.document_number } });
+  return doc;
 }

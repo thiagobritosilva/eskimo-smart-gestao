@@ -192,4 +192,28 @@ describe('NFC-e pela Focus NFe (simulada)', () => {
     const l = (await call(owner.cookie, 'GET', '/fiscal/documents?status=autorizada')).json();
     expect(l.length).toBeGreaterThanOrEqual(3);
   });
+
+  it('pedido pago (entrega futura): recebe na hora, NFC-e pendente com aviso e emitida depois pelo botão', async () => {
+    mode = 'autoriza';
+    const o = await call(op.cookie, 'POST', '/pos/orders', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prodOk, quantity: '2' }], customerName: 'Cliente Pedido Pago' });
+    expect(o.statusCode, o.body).toBe(201);
+    calls.length = 0;
+    const v = await sell([{ productId: prodOk, quantity: '2' }], [{ methodCode: 'pix', amount: '15.00' }], { orderId: o.json().id, fiscalDeferred: true });
+    expect(v.statusCode, v.body).toBe(201);
+    expect(v.json().fiscal).toBeNull();
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    // sem pedido não dá para adiar a nota
+    expect((await sell([{ productId: prodOk, quantity: '1' }], [{ methodCode: 'pix', amount: '7.50' }], { fiscalDeferred: true })).statusCode).toBe(422);
+    const al = (await call(owner.cookie, 'GET', '/alerts')).json();
+    const g = (al.groups ?? al).find((x: { key: string }) => x.key === 'pos_deferred_nfce');
+    expect(g?.rows.some((r: { id: string }) => r.id === v.json().id)).toBe(true);
+    const list = (await call(op.cookie, 'GET', '/pos/orders?status=vendido')).json();
+    expect(list.find((x: { id: string }) => x.id === o.json().id)).toMatchObject({ fiscal_deferred: true, fiscal_status: null });
+    const e = await call(op.cookie, 'POST', `/pos/sales/${v.json().id}/emit-nfce`);
+    expect(e.statusCode, e.body).toBe(200);
+    expect(e.json().status).toBe('autorizada');
+    const al2 = (await call(owner.cookie, 'GET', '/alerts')).json();
+    const g2 = (al2.groups ?? al2).find((x: { key: string }) => x.key === 'pos_deferred_nfce');
+    expect(g2?.rows.some((r: { id: string }) => r.id === v.json().id) ?? false).toBe(false);
+  });
 });

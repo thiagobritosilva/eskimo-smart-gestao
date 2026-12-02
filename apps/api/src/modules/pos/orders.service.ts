@@ -109,7 +109,8 @@ export async function createOrder(actor: Actor, input: OrderInput) {
 async function getOrderTx(db: { query: Db['query'] }, id: string) {
   const o = (await db.query(
     `SELECT o.id, o.number::text, o.status, o.customer_name, o.customer_document, o.customer_phone, o.notes, o.total_amount::text, o.created_at, o.expected_payment_date::text,
-            o.sold_at, o.cancelled_at, o.cancel_reason, o.sale_id, s.document_number AS sale_number, s.status AS sale_status,
+            o.sold_at, o.cancelled_at, o.cancel_reason, o.sale_id, s.document_number AS sale_number, s.status AS sale_status, s.fiscal_deferred,
+            (SELECT d.status FROM fiscal_documents d WHERE d.sale_id = s.id) AS fiscal_status,
             t.id AS terminal_id, t.code AS terminal_code, t.name AS terminal_name, u.name AS created_by_name, cu.name AS cancelled_by_name
      FROM pos_orders o JOIN pos_terminals t ON t.id = o.terminal_id JOIN users u ON u.id = o.created_by
      LEFT JOIN users cu ON cu.id = o.cancelled_by LEFT JOIN sales s ON s.id = o.sale_id WHERE o.id = $1`, [id],
@@ -128,7 +129,8 @@ export async function getOrder(id: string) { return getOrderTx(getPool(), id); }
 export async function listOrders(status: 'aberto' | 'vendido' | 'cancelado' | 'todos') {
   const { rows } = await getPool().query(
     `SELECT o.id, o.number::text, o.status, o.customer_name, o.total_amount::text, o.created_at, o.sold_at, o.cancelled_at, o.expected_payment_date::text,
-            t.code AS terminal_code, u.name AS created_by_name, s.document_number AS sale_number,
+            t.code AS terminal_code, u.name AS created_by_name, s.document_number AS sale_number, s.id AS sale_id, s.status AS sale_status, s.fiscal_deferred,
+            (SELECT d.status FROM fiscal_documents d WHERE d.sale_id = s.id) AS fiscal_status,
             (SELECT count(*)::int FROM pos_order_items i WHERE i.order_id = o.id) AS items_count
      FROM pos_orders o JOIN pos_terminals t ON t.id = o.terminal_id JOIN users u ON u.id = o.created_by LEFT JOIN sales s ON s.id = o.sale_id
      WHERE ($1 = 'todos' OR o.status = $1) ORDER BY o.created_at DESC LIMIT 300`, [status],

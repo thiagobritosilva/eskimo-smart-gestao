@@ -155,6 +155,7 @@ export async function posRoutes(app: FastifyInstance) {
       customerDocument: z.string().transform((v) => v.replace(/\D/g, '')).refine((v) => v === '' || /^(\d{11}|\d{14})$/.test(v), 'CPF (11) ou CNPJ (14 dígitos).').transform((v) => v || null).nullable().optional(),
       ownerAuthorizationId: uuidSchema.nullable().optional(),
       orderId: uuidSchema.nullable().optional(),
+      fiscalDeferred: z.boolean().nullable().optional(),
     }), req.body);
     const r = await svc.createSale(actorOf(req), b);
     reply.code(r.duplicate ? 200 : 201);
@@ -178,6 +179,7 @@ export async function posRoutes(app: FastifyInstance) {
   });
   app.get('/pos/orders', { preHandler: operate }, async (req) =>
     orders.listOrders(parse(z.object({ status: z.enum(['aberto', 'vendido', 'cancelado', 'todos']).default('aberto') }), req.query).status));
+  app.post('/pos/sales/:id/emit-nfce', { preHandler: operate }, async (req) => svc.emitDeferredNfce(actorOf(req), parse(idParams, req.params).id));
   app.get('/pos/orders/:id', { preHandler: operate }, async (req) => orders.getOrder(parse(idParams, req.params).id));
   app.post('/pos/orders/:id/cancel', { preHandler: operate }, async (req) => {
     const { id } = parse(idParams, req.params);

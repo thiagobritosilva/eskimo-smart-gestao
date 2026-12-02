@@ -11,7 +11,7 @@ import { Alert, Field, Logo, Modal, Spinner } from '../components/ui';
 import { CashReportView, printCashReport, type CashReport } from '../components/cash-report';
 import { OrderForm } from './IfoodPage';
 import { SaleNoteForm, type SaleNote } from '../components/sale-notes';
-import { NewOrderForm, OrdersList, type PosOrder } from '../components/pos-orders';
+import { NewOrderForm, OrdersList, printOrder, type PosOrder } from '../components/pos-orders';
 import { printNfce, type FiscalDoc } from '../components/nfce-danfe';
 import { printHtml } from '../lib/print';
 
@@ -326,7 +326,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
   const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders'>(null);
   // pedido aprovado carregado no caixa: itens e preços travados (do pedido)
-  const [order, setOrder] = useState<{ id: string; number: string } | null>(null);
+  const [order, setOrder] = useState<{ id: string; number: string; deferred?: boolean } | null>(null);
   const [customer, setCustomer] = useState<{ name: string; document: string } | null>(null);
   // resultado do fechamento: fica na tela mesmo depois que a atualização automática perceber o caixa fechado
   const [closed, setClosed] = useState<{ result: CloseResult; other?: boolean } | null>(null);
@@ -396,9 +396,18 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       discount: !ownerDisc && disc ? (disc / 100).toFixed(2) : null, discountReason: ownerDisc ? null : discount?.reason || null, payments,
       ownerAuthorizationId: ownerDisc?.authorizationId ?? null,
       customerName: customer?.name.trim() || null, customerDocument: customer?.document.replace(/\D/g, '') || null,
-      orderId: order?.id ?? null,
+      orderId: order?.id ?? null, fiscalDeferred: order?.deferred ? true : null,
     }),
     onSuccess: (r) => {
+      if (order?.deferred) {
+        // pedido pago: comprovante do pedido para o cliente; a nota sai na entrega (Pedidos › Emitir nota)
+        const num = order.number;
+        void api.get<PosOrder>(`/pos/orders/${order.id}`).then(printOrder).catch(() => null);
+        setMsg({ kind: 'warning', text: `Pedido nº ${num} PAGO: pagamento recebido. Nota fiscal pendente — emita na entrega da mercadoria em Pedidos › Emitir nota.` });
+        setOrder(null); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setSaleKey(crypto.randomUUID()); setDialog(null);
+        void qc.invalidateQueries({ queryKey: ['pos'] });
+        return;
+      }
       setOrder(null);
       setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
       if (autoPrint) printReceipt(r);
@@ -418,13 +427,13 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
     },
     onError: (err) => setMsg({ kind: 'error', text: errorMessage(err) }),
   });
-  const chargeOrder = (o: PosOrder) => {
+  const chargeOrder = (o: PosOrder, deferred = false) => {
     setOwnerDisc(null); setDiscount(null);
     setCart(o.items.map((i) => ({ product: { id: i.product_id, internal_code: i.internal_code, barcode: null, name: i.name, unit_code: i.unit_code, sale_price: i.unit_price, is_active: true, stock: i.quantity }, qty: Number(i.quantity) })));
     setCustomer(o.customer_name || o.customer_document ? { name: o.customer_name ?? '', document: o.customer_document ?? '' } : null);
-    setOrder({ id: o.id, number: o.number }); setSaleKey(crypto.randomUUID());
-    setMsg({ kind: 'warning', text: `Pedido nº ${o.number} carregado (mercadoria já separada). Confira e finalize: pagamento e nota fiscal saem agora.` });
-    setDialog(null);
+    setOrder({ id: o.id, number: o.number, deferred }); setSaleKey(crypto.randomUUID());
+    setMsg({ kind: 'warning', text: deferred ? `Pedido nº ${o.number}: receba o pagamento agora. A nota fiscal fica pendente para a entrega.` : `Pedido nº ${o.number} carregado (mercadoria já separada). Confira e finalize: pagamento e nota fiscal saem agora.` });
+    if (deferred) { sale.reset(); setDialog('pay'); } else setDialog(null);
   };
   const startCheckout = () => {
     if (!cart.length || missingCost.length > 0) return;
@@ -527,7 +536,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
                 <button className="ml-1 underline" onClick={() => setOwnerDisc(null)}>Remover desconto</button>
               </div>
             )}
-            {order && <div className="mt-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-xs text-emerald-900"><b>Pedido nº {order.number}</b> aprovado — itens e preços do pedido (mercadoria já separada).</div>}
+            {order && <div className="mt-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-xs text-emerald-900"><b>Pedido nº {order.number}</b> {order.deferred ? '— pedido pago: receba agora; nota fiscal na entrega.' : 'aprovado — itens e preços do pedido (mercadoria já separada).'}</div>}
             <div className="mt-2 text-xs uppercase text-slate-500">Total</div>
             <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(total)}</div>
           </div>
@@ -587,7 +596,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       </Modal>
       <Modal open={dialog === 'newOrder'} size="lg" title="Gerar pedido para o cliente aprovar" dismissible={false} onClose={() => setDialog(null)}>
         {dialog === 'newOrder' && <NewOrderForm terminalId={terminalId} initialCustomer={customer} items={cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty) }))}
-          onDone={(o) => { setDialog(null); if (o) { setCart([]); setCustomer(null); setMsg({ kind: 'warning', text: `Pedido nº ${o.number} gerado: mercadoria separada (${formatMoney(o.total_amount)}). Quando o cliente aprovar, abra Pedidos › Passar no caixa.` }); void qc.invalidateQueries({ queryKey: ['pos'] }); } }} />}
+          onDone={(o, paid) => { setDialog(null); if (o && paid) { chargeOrder(o, true); return; } if (o) { setCart([]); setCustomer(null); setMsg({ kind: 'warning', text: `Pedido nº ${o.number} gerado: mercadoria separada (${formatMoney(o.total_amount)}). Quando o cliente aprovar, abra Pedidos › Passar no caixa.` }); void qc.invalidateQueries({ queryKey: ['pos'] }); } }} />}
       </Modal>
       <Modal open={dialog === 'orders'} size="xl" title="Pedidos (pré-venda)" onClose={() => setDialog(null)}>
         {dialog === 'orders' && <OrdersList onCharge={(o) => { if (cart.length && !order && !confirm('Há itens no caixa. Substituir pelos itens do pedido?')) return; chargeOrder(o); }} />}
