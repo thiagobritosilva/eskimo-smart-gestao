@@ -310,6 +310,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
+    <>
     <form onSubmit={submit} className="space-y-5 text-sm">
       <section className="space-y-2">
         <div className="flex items-end gap-2">
@@ -419,10 +420,12 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
         <div className="text-base">Total: <strong>{formatMoney(net / 100)}</strong></div>
         <button className="btn-primary" disabled={!canSave}>{save.isPending ? (edit ? 'Alterando…' : 'Registrando e emitindo NF-e…') : edit ? 'Salvar alteração' : 'Registrar venda e emitir NF-e'}</button>
       </div>
-      <Modal open={newClient} size="lg" title="Novo cliente" dismissible={false} onClose={() => setNewClient(false)}>
-        {newClient && <ClientForm onDone={(c) => { setNewClient(false); if (c) setClientId(c.id); }} />}
-      </Modal>
     </form>
+    {/* fora do <form> da venda: formulário dentro de formulário fazia o navegador enviar o errado (e recarregar a página) */}
+    <Modal open={newClient} size="lg" title="Novo cliente" dismissible={false} onClose={() => setNewClient(false)}>
+      {newClient && <ClientForm onDone={(c) => { setNewClient(false); if (c) { setClientId(c.id); void clients.refetch(); } }} />}
+    </Modal>
+    </>
   );
 }
 
