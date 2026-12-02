@@ -832,3 +832,8 @@ com impacto e estratégia de preservação de dados.
   previsão de pagamento.
 - Pedido cujo pagamento não foi concluído (ex.: janela de pagamento fechada) fica em Pedidos › "Aguardando pagamento" →
   "Receber pagamento" (também com nota na entrega); o Proprietário pode cancelar. Aviso e painel do Financeiro renomeados.
+
+## Aviso de nova versão nas telas abertas (sem migration) (2026-12-02)
+- Telas que ficam abertas o dia todo (caixa) mantinham a versão antiga até recarregar. Agora, a cada 2 minutos e ao voltar para
+  a aba, o sistema compara o script publicado (index.html, sem cache) com o carregado; havendo versão nova, mostra a faixa
+  "Nova versão do sistema disponível" com o botão **Atualizar agora** (não recarrega sozinho, para não perder venda em andamento).
