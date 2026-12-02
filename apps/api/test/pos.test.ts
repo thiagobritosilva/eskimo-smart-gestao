@@ -332,7 +332,7 @@ describe('frente de caixa', () => {
     const perms = (await getPool().query(
       `SELECT array_agg(p.code ORDER BY p.code) AS c FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id JOIN roles r ON r.id = rp.role_id WHERE r.code = 'FUNCIONARIO'`,
     )).rows[0].c;
-    expect(perms).toEqual(['ifood.operate', 'pos.operate', 'timeclock.punch']);
+    expect(perms).toEqual(['carts.rent', 'ifood.operate', 'pos.operate', 'timeclock.punch']);
   });
 
   it('Estoquista também pode ser caixa: abre o próprio caixa e vende; continua sem financeiro', async () => {

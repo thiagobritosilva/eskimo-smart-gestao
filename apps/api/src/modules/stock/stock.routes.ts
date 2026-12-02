@@ -116,7 +116,8 @@ export async function stockRoutes(app: FastifyInstance) {
   app.get('/carts/:id/rentals', { preHandler: requirePermission('stock.view') }, async (req) =>
     carts.maskRentalValues(await carts.listRentals(parse(idParams, req.params).id), actorOf(req)),
   );
-  app.post('/carts/:id/rentals', { preHandler: requirePermission('freezers.manage') }, async (req, reply) => {
+  app.get('/carts/rentable', { preHandler: requirePermission('carts.rent') }, async () => carts.rentableCarts());
+  app.post('/carts/:id/rentals', { preHandler: requirePermission('carts.rent') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
     const body = parse(
       z.object({
@@ -137,7 +138,7 @@ export async function stockRoutes(app: FastifyInstance) {
     reply.code(r.duplicate ? 200 : 201);
     return r;
   });
-  app.post('/cart-rentals/:id/return', { preHandler: requirePermission('freezers.manage') }, async (req) => {
+  app.post('/cart-rentals/:id/return', { preHandler: requirePermission('carts.rent') }, async (req) => {
     const { id } = parse(idParams, req.params);
     const body = parse(z.object({ returnedOn: dateStr, returnNotes: z.string().trim().max(500).nullable().optional() }), req.body);
     return carts.returnRental(actorOf(req), id, body);

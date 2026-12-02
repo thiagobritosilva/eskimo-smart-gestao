@@ -79,6 +79,30 @@ describe('Agenda', () => {
     expect((await call(gerente.cookie, 'POST', '/calendar/reminders/dismiss', { eventId: occ.eventId, occurrenceStart: occ.occurrenceStart })).statusCode).toBe(404);
   });
 
+  it('aluguel de carrinho: qualquer perfil registra; aparece na agenda (retirada e devolução prevista)', async () => {
+    const carts = (await call(func.cookie, 'GET', '/carts/rentable')).json() as { id: string; code: string; status: string; open_rental: unknown }[];
+    const cart = carts.find((c) => c.status === 'operando' && !c.open_rental);
+    expect(cart).toBeDefined();
+    const start = '2027-06-10'; const back = '2027-06-12';
+    const r = await call(func.cookie, 'POST', `/carts/${cart!.id}/rentals`, { renterName: 'Locatário Ficticio', renterPhone: '61 90000-0000', startedOn: start, expectedReturn: back, amount: '150.00', idempotencyKey: `alug-${Date.now()}` });
+    expect(r.statusCode, r.body).toBe(201);
+    // funcionário não lança conta a receber (financeiro)
+    expect((await call(func.cookie, 'POST', `/carts/${cart!.id}/rentals`, { renterName: 'Outro', startedOn: start, amount: '10.00', createReceivable: true, idempotencyKey: `alug2-${Date.now()}` })).statusCode).toBe(403);
+    const f = await list(func.cookie, '2027-06-01', '2027-06-30');
+    const mine = f.filter((x) => x.kind === 'aluguel');
+    expect(mine.map((x) => x.title)).toEqual([`Aluguel ${cart!.code} — Locatário Ficticio (retirada)`, `Devolução prevista ${cart!.code} — Locatário Ficticio`]);
+    expect((mine[0] as { amount?: string }).amount).toBe('150.00'); // quem lançou vê o valor
+    // gerente (sem financeiro? vê se tiver) e outro funcionário: o valor some para quem não é do financeiro nem lançou
+    const other = await asRole(app, 'ESTOQUISTA');
+    const o = (await list(other.cookie, '2027-06-01', '2027-06-30')).filter((x) => x.kind === 'aluguel');
+    expect(o.length).toBe(2);
+    expect((o[0] as { amount?: string }).amount).toBeUndefined();
+    // devolução por qualquer perfil
+    expect((await call(other.cookie, 'POST', `/cart-rentals/${r.json().id}/return`, { returnedOn: '2027-06-12' })).statusCode).toBe(200);
+    const after = (await list(func.cookie, '2027-06-01', '2027-06-30')).filter((x) => x.kind === 'aluguel').map((x) => x.title);
+    expect(after).toEqual([`Aluguel ${cart!.code} — Locatário Ficticio (retirada)`, `Devolvido ${cart!.code} — Locatário Ficticio`]);
+  });
+
   it('vencimentos do financeiro aparecem só para quem vê o Financeiro', async () => {
     const today = ymd(new Date());
     const cats = (await call(owner.cookie, 'GET', '/finance/categories')).json();

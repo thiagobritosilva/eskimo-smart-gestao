@@ -78,11 +78,12 @@ describe('carrinhos de picolé', () => {
     expect(rows).toEqual([{ direction: 'receber', amount: '35.00', comp: '2031-07-01', name: 'Aluguel de carrinhos', dre_group: 'outras_receitas', due: '2031-07-02' }]);
   });
 
-  it('gerente (sem permissão do financeiro) não lança conta a receber; funcionário não aluga', async () => {
+  it('gerente (sem permissão do financeiro) não lança conta a receber; funcionário também registra aluguel (sem conta a receber)', async () => {
     const g = await rent(gerente.cookie, 'CARR-03', { renterName: 'Teste', amount: '10.00', createReceivable: true });
     expect(g.statusCode).toBe(403);
     const f = await rent(funcionario.cookie, 'CARR-03', { renterName: 'Teste' });
-    expect(f.statusCode).toBe(403);
+    expect(f.statusCode, f.body).toBe(201); // aluguel de carrinho: todos podem registrar (agenda)
+    expect((await app.inject({ method: 'POST', url: `/api/cart-rentals/${f.json().id}/return`, headers: { cookie: funcionario.cookie }, payload: { returnedOn: '2031-07-01' } })).statusCode).toBe(200); // devolução também
   });
 
   it('devolução: registrada uma vez, histórico imutável, carrinho volta a ficar livre', async () => {

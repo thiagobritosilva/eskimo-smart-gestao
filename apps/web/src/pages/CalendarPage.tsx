@@ -1,17 +1,18 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, BellRing, ChevronLeft, ChevronRight, Lock, Plus, Repeat, Users, Crown } from 'lucide-react';
+import { Bell, BellRing, ChevronLeft, ChevronRight, Crown, IceCreamCone, Lock, Plus, Repeat, Undo2, Users } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatMoney } from '../lib/format';
+import { formatDate, formatMoney, toDecimal } from '../lib/format';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 
 type Visibility = 'privado' | 'proprietarios' | 'equipe';
 type Recurrence = 'nenhuma' | 'semanal' | 'mensal' | 'anual';
 export interface CalItem {
-  id: string; eventId: string | null; kind: 'evento' | 'pagar' | 'receber'; title: string; description: string | null;
+  id: string; eventId: string | null; kind: 'evento' | 'pagar' | 'receber' | 'aluguel'; title: string; description: string | null;
   start: string; end: string | null; allDay: boolean; visibility?: Visibility; recurrence?: Recurrence; remindMinutes?: number | null;
   createdByName?: string; canEdit?: boolean; amount?: string; link?: string;
 }
@@ -33,6 +34,9 @@ const ymd = (y: number, m: number, d: number) => `${y}-${String(m + 1).padStart(
 const todayLocal = () => localDay(new Date().toISOString());
 
 export function CalendarPage() {
+  const { can } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const rentOpen = params.get('aluguel') === 'novo';
   const now = todayLocal();
   const [ym, setYm] = useState({ y: Number(now.slice(0, 4)), m: Number(now.slice(5, 7)) - 1 });
   const [selected, setSelected] = useState(now);
@@ -53,7 +57,9 @@ export function CalendarPage() {
   return (
     <>
       <PageHeader title="Agenda" subtitle="Compromissos, lembretes e vencimentos. Os lembretes aparecem no sistema e como notificação do navegador."
-        actions={<><BrowserNotifyButton /><button className="btn-primary" onClick={() => setForm({ date: selected })}><Plus className="h-4 w-4" /> Novo evento</button></>} />
+        actions={<><BrowserNotifyButton />
+          {can('carts.rent') && <button className="btn-secondary" onClick={() => setParams({ aluguel: 'novo' })}><IceCreamCone className="h-4 w-4" /> Aluguel de carrinho</button>}
+          <button className="btn-primary" onClick={() => setForm({ date: selected })}><Plus className="h-4 w-4" /> Novo evento</button></>} />
       <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
         <div className="card p-3">
           <div className="mb-3 flex items-center justify-between">
@@ -71,7 +77,7 @@ export function CalendarPage() {
                   <div className={clsx('mb-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full font-semibold', key === now ? 'bg-brand-600 text-white' : 'text-slate-700')}>{d}</div>
                   <div className="space-y-0.5">
                     {items.slice(0, 3).map((it) => (
-                      <div key={it.id} className={clsx('truncate rounded px-1 py-0.5 text-[11px]', it.kind === 'pagar' ? 'bg-red-50 text-red-800' : it.kind === 'receber' ? 'bg-emerald-50 text-emerald-800' : 'bg-sky-100 text-sky-900')}>
+                      <div key={it.id} className={clsx('truncate rounded px-1 py-0.5 text-[11px]', it.kind === 'pagar' ? 'bg-red-50 text-red-800' : it.kind === 'receber' ? 'bg-emerald-50 text-emerald-800' : it.kind === 'aluguel' ? (it.title.startsWith('ATRASADO') ? 'bg-red-200 text-red-900' : 'bg-amber-100 text-amber-900') : 'bg-sky-100 text-sky-900')}>
                         {!it.allDay && <span className="font-medium">{localTime(it.start)} </span>}{it.title}
                       </div>
                     ))}
@@ -86,6 +92,7 @@ export function CalendarPage() {
             <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded bg-sky-200" />Eventos</span>
             <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded bg-red-200" />Contas a pagar</span>
             <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded bg-emerald-200" />Contas a receber</span>
+            <span><span className="mr-1 inline-block h-2.5 w-2.5 rounded bg-amber-200" />Aluguel de carrinho</span>
           </div>
         </div>
         <div className="card p-3">
@@ -100,6 +107,10 @@ export function CalendarPage() {
           )}
         </div>
       </div>
+      {can('carts.rent') && <RentedCarts />}
+      <Modal open={rentOpen} size="lg" title="Aluguel de carrinho" dismissible={false} onClose={() => setParams({})}>
+        {rentOpen && <RentalForm date={selected} onDone={() => setParams({})} />}
+      </Modal>
       <Modal open={!!form} title={form?.event ? 'Editar evento' : 'Novo evento'} dismissible={false} onClose={() => setForm(null)}>
         {form && <EventForm date={form.date} event={form.event} onDone={() => setForm(null)} />}
       </Modal>
@@ -114,7 +125,7 @@ function DayItem({ it, onEdit }: { it: CalItem; onEdit: () => void }) {
       <div className="flex items-start gap-2">
         <div className="w-12 shrink-0 text-xs font-medium text-slate-500">{it.allDay ? 'dia todo' : localTime(it.start)}</div>
         <div className="min-w-0 flex-1">
-          <div className={clsx('font-medium', it.kind === 'pagar' && 'text-red-800', it.kind === 'receber' && 'text-emerald-800')}>{it.title}</div>
+          <div className={clsx('font-medium', it.kind === 'pagar' && 'text-red-800', it.kind === 'receber' && 'text-emerald-800', it.kind === 'aluguel' && 'text-amber-900')}>{it.title}</div>
           {it.description && <div className="text-xs text-slate-500">{it.description}</div>}
           <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
             {it.amount && <span className="font-semibold">{formatMoney(it.amount)}</span>}
@@ -125,7 +136,7 @@ function DayItem({ it, onEdit }: { it: CalItem; onEdit: () => void }) {
             {it.createdByName && it.visibility !== 'privado' && <span>por {it.createdByName}</span>}
           </div>
         </div>
-        {it.link && <Link to={it.link} className="btn-ghost px-2 py-1 text-xs">Abrir</Link>}
+        {it.link && it.kind !== 'aluguel' && <Link to={it.link} className="btn-ghost px-2 py-1 text-xs">Abrir</Link>}
         {it.canEdit && <button className="btn-ghost px-2 py-1 text-xs" onClick={onEdit}>Editar</button>}
       </div>
     </li>
@@ -204,5 +215,102 @@ function BrowserNotifyButton() {
       onClick={async () => setPerm(await Notification.requestPermission())}>
       <Bell className="h-4 w-4" /> {perm === 'denied' ? 'Notificações bloqueadas' : 'Ativar notificações'}
     </button>
+  );
+}
+
+// ------------------------------------------------------------------ aluguel de carrinho (todos os perfis)
+interface RentableCart { id: string; code: string; name: string; status: string; physical_location: string | null; open_rental: { id: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null } | null }
+const BILLING: [string, string][] = [['', '—'], ['diaria', 'Diária'], ['semanal', 'Semanal'], ['quinzenal', 'Quinzenal'], ['mensal', 'Mensal'], ['avulso', 'Avulso']];
+
+function RentalForm({ date, onDone }: { date: string; onDone: () => void }) {
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  const carts = useQuery({ queryKey: ['carts', 'rentable'], queryFn: () => api.get<RentableCart[]>('/carts/rentable') });
+  const [key] = useState(() => crypto.randomUUID());
+  const [f, setF] = useState({ cartId: '', renterName: '', renterPhone: '', renterDocument: '', startedOn: date, expectedReturn: '', amount: '', billingPeriod: '', notes: '', createReceivable: false });
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const free = (carts.data ?? []).filter((c) => c.status === 'operando' && !c.open_rental);
+  const m = useMutation({
+    mutationFn: () => api.post(`/carts/${f.cartId}/rentals`, {
+      idempotencyKey: key, renterName: f.renterName, renterPhone: f.renterPhone || null, renterDocument: f.renterDocument || null,
+      startedOn: f.startedOn, expectedReturn: f.expectedReturn || null, amount: f.amount.trim() ? toDecimal(f.amount) : null,
+      billingPeriod: f.billingPeriod || null, notes: f.notes || null, createReceivable: f.createReceivable && !!f.amount.trim(),
+    }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['calendar'] }); void qc.invalidateQueries({ queryKey: ['carts'] }); onDone(); },
+  });
+  if (carts.isLoading) return <Spinner />;
+  return (
+    <form className="space-y-3 text-sm" onSubmit={(e: FormEvent) => { e.preventDefault(); m.mutate(); }}>
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      {!free.length && <Alert kind="warning">Nenhum carrinho livre agora (todos alugados, em manutenção ou inativos).</Alert>}
+      <Field label="Carrinho *">
+        <select className="input" required value={f.cartId} onChange={set('cartId')}>
+          <option value="">Selecione…</option>
+          {free.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}{c.physical_location ? ` (${c.physical_location})` : ''}</option>)}
+        </select>
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Locatário (nome) *"><input className="input" required minLength={2} maxLength={120} value={f.renterName} onChange={set('renterName')} /></Field>
+        <Field label="Telefone"><input className="input" value={f.renterPhone} onChange={set('renterPhone')} /></Field>
+        <Field label="Retirada *"><input type="date" className="input" required value={f.startedOn} onChange={set('startedOn')} /></Field>
+        <Field label="Devolução prevista"><input type="date" className="input" min={f.startedOn} value={f.expectedReturn} onChange={set('expectedReturn')} /></Field>
+        <Field label="Valor (R$)"><input className="input" inputMode="decimal" value={f.amount} onChange={set('amount')} placeholder="opcional" /></Field>
+        <Field label="Cobrança"><select className="input" value={f.billingPeriod} onChange={set('billingPeriod')}>{BILLING.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Field>
+        <Field label="CPF/CNPJ do locatário"><input className="input" value={f.renterDocument} onChange={set('renterDocument')} placeholder="opcional" /></Field>
+      </div>
+      <Field label="Observação"><input className="input" maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
+      {can('finance.manage') && <label className="flex items-center gap-2"><input type="checkbox" checked={f.createReceivable} onChange={(e) => setF({ ...f, createReceivable: e.target.checked })} /> Lançar o valor em Contas a receber</label>}
+      <p className="text-xs text-slate-500">A retirada e a devolução prevista aparecem na agenda para todos. O valor só aparece para o financeiro e para quem lançou.</p>
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-secondary" onClick={onDone}>Cancelar</button>
+        <button className="btn-primary" disabled={!f.cartId || m.isPending}>Registrar aluguel</button>
+      </div>
+    </form>
+  );
+}
+
+function RentedCarts() {
+  const qc = useQueryClient();
+  const carts = useQuery({ queryKey: ['carts', 'rentable'], queryFn: () => api.get<RentableCart[]>('/carts/rentable') });
+  const [ret, setRet] = useState<RentableCart | null>(null);
+  const [returnedOn, setReturnedOn] = useState(todayLocal());
+  const [notes, setNotes] = useState('');
+  const m = useMutation({
+    mutationFn: () => api.post(`/cart-rentals/${ret!.open_rental!.id}/return`, { returnedOn, returnNotes: notes || null }),
+    onSuccess: () => { setRet(null); setNotes(''); void qc.invalidateQueries({ queryKey: ['carts'] }); void qc.invalidateQueries({ queryKey: ['calendar'] }); },
+  });
+  const rented = (carts.data ?? []).filter((c) => c.open_rental);
+  const today = todayLocal();
+  return (
+    <div className="card mt-4 p-3">
+      <div className="mb-2 font-semibold">Carrinhos alugados agora ({rented.length})</div>
+      {!rented.length ? <p className="text-sm text-slate-500">Nenhum carrinho alugado.</p> : (
+        <ul className="divide-y divide-slate-100 text-sm">
+          {rented.map((c) => {
+            const r = c.open_rental!;
+            const late = !!r.expected_return && r.expected_return < today;
+            return (
+              <li key={c.id} className="flex flex-wrap items-center gap-2 py-2">
+                <span className="font-medium">{c.code}</span><span>— {r.renter_name}{r.renter_phone ? ` · ${r.renter_phone}` : ''}</span>
+                <span className="text-xs text-slate-500">desde {formatDate(r.started_on)}{r.expected_return ? ` · devolução ${formatDate(r.expected_return)}` : ''}</span>
+                {late && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-700">atrasado</span>}
+                <button className="btn-secondary ml-auto px-2 py-1 text-xs" onClick={() => { setRet(c); setReturnedOn(todayLocal()); }}><Undo2 className="h-3.5 w-3.5" /> Registrar devolução</button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Modal open={!!ret} title={`Devolução — ${ret?.code ?? ''}`} onClose={() => setRet(null)}>
+        {ret && (
+          <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+            {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+            <p>{ret.open_rental!.renter_name} — retirado em {formatDate(ret.open_rental!.started_on)}.</p>
+            <Field label="Data da devolução"><input type="date" className="input" required min={ret.open_rental!.started_on} max={todayLocal()} value={returnedOn} onChange={(e) => setReturnedOn(e.target.value)} /></Field>
+            <Field label="Observação (estado do carrinho, etc.)"><input className="input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
+            <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setRet(null)}>Cancelar</button><button className="btn-primary" disabled={m.isPending}>Registrar devolução</button></div>
+          </form>
+        )}
+      </Modal>
+    </div>
   );
 }

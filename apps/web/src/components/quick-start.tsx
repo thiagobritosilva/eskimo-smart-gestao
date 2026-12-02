@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Bike, Clock, ScanBarcode } from 'lucide-react';
+import { Bike, CalendarDays, Clock, IceCreamCone, ScanBarcode } from 'lucide-react';
 import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 
@@ -64,6 +64,14 @@ export function QuickStartPage() {
           <Bike className="h-5 w-5 text-slate-400" /> Pedidos do iFood <span className="text-xs text-slate-400">(também pelo botão “Pedido iFood” dentro do caixa)</span>
         </Link>
       )}
+      {can('carts.rent') && (
+        <Link to="/agenda?aluguel=novo" className="card flex items-center gap-3 p-4 text-sm text-slate-600 hover:text-ink-900">
+          <IceCreamCone className="h-5 w-5 text-slate-400" /> Aluguel de carrinho <span className="text-xs text-slate-400">(registrar aluguel ou devolução — aparece na agenda)</span>
+        </Link>
+      )}
+      <Link to="/agenda" className="card flex items-center gap-3 p-4 text-sm text-slate-600 hover:text-ink-900">
+        <CalendarDays className="h-5 w-5 text-slate-400" /> Agenda
+      </Link>
       {!hasAny && <div className="card p-6 text-sm text-slate-500">Seu acesso ainda não tem funções liberadas. Fale com o responsável.</div>}
     </div>
   );

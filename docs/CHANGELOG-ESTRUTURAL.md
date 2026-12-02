@@ -641,3 +641,10 @@ com impacto e estratégia de preservação de dados.
 - **CPF na nota:** ao finalizar, o caixa pergunta se o cliente quer CPF/CNPJ na NFC-e antes do pagamento.
 - **Impressão:** recibo, NFC-e, relatório do caixa e comprovante de ponto passam a imprimir por um quadro oculto,
   acionado pelo sistema (antes o script de impressão dentro da janela era bloqueado pela política de segurança do site).
+
+## 0046_aluguel_carrinho_todos — Aluguel de carrinhos na agenda, para todos (2026-12-02)
+- **Permissão `carts.rent`** para todos os perfis (exceto o assistente de IA): registrar aluguel e devolução de carrinho.
+  Antes exigia `freezers.manage`. Lançar o valor em Contas a receber continua exigindo o financeiro (`finance.manage`).
+- **Agenda:** aluguéis aparecem como retirada, devolução prevista (ou "ATRASADO") e devolvido; botão "Aluguel de carrinho"
+  e lista "Carrinhos alugados agora" com "Registrar devolução". O valor só aparece para o financeiro e para quem lançou.
+- **Tela inicial do funcionário:** atalho "Aluguel de carrinho" e "Agenda".

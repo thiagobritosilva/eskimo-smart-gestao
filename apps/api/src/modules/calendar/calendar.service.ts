@@ -2,6 +2,7 @@ import { getPool, withTransaction, type Queryable } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import type { Actor } from '../stock/stock.service.js';
+import { rentalsForCalendar } from '../stock/carts.service.js';
 
 /**
  * Agenda: eventos com lembretes. Fuso de Brasília (UTC−3, sem horário de verão).
@@ -19,7 +20,7 @@ interface EventRow {
   recurrence: Recurrence; recurrence_until: string | null; remind_minutes: number | null; created_by: string; created_by_name: string;
 }
 export interface Occurrence {
-  id: string; eventId: string | null; kind: 'evento' | 'pagar' | 'receber'; title: string; description: string | null;
+  id: string; eventId: string | null; kind: 'evento' | 'pagar' | 'receber' | 'aluguel'; title: string; description: string | null;
   start: string; end: string | null; allDay: boolean; visibility?: Visibility; recurrence?: Recurrence; remindMinutes?: number | null;
   createdBy?: string; createdByName?: string; canEdit?: boolean; amount?: string; link?: string;
 }
@@ -101,6 +102,24 @@ export async function listCalendar(actor: Actor, from: string, to: string) {
         description: r.counterparty, start: new Date(`${r.due}T00:00:00-03:00`).toISOString(), end: null, allDay: true, amount: r.open,
         link: `/financeiro?aba=${r.direction === 'pagar' ? 'pagar' : 'receber'}`,
       });
+    }
+  }
+  if (actor.permissions.includes('carts.rent')) {
+    const today = new Date(Date.now() - TZ_MS).toISOString().slice(0, 10);
+    const day = (d: string) => new Date(`${d}T00:00:00-03:00`).toISOString();
+    const inRange = (d: string) => d >= from && d <= to;
+    const seesValue = (r: { created_by: string }) => actor.permissions.includes('finance.view') || r.created_by === actor.userId;
+    for (const r of await rentalsForCalendar(from, to)) {
+      const who = `${r.cart_code} — ${r.renter_name}`;
+      const desc = [r.renter_phone ? `Tel. ${r.renter_phone}` : null, r.notes].filter(Boolean).join(' · ') || null;
+      const amount = r.amount && seesValue(r) ? r.amount : undefined;
+      if (inRange(r.started_on)) items.push({ id: `aluguel:${r.id}:retirada`, eventId: null, kind: 'aluguel', title: `Aluguel ${who} (retirada)`, description: desc, start: day(r.started_on), end: null, allDay: true, amount, link: '/agenda?aluguel=1' });
+      if (r.returned_on) {
+        if (inRange(r.returned_on)) items.push({ id: `aluguel:${r.id}:devolvido`, eventId: null, kind: 'aluguel', title: `Devolvido ${who}`, description: desc, start: day(r.returned_on), end: null, allDay: true, link: '/agenda?aluguel=1' });
+      } else if (r.expected_return && inRange(r.expected_return)) {
+        const late = r.expected_return < today;
+        items.push({ id: `aluguel:${r.id}:previsto`, eventId: null, kind: 'aluguel', title: `${late ? 'ATRASADO — ' : ''}Devolução prevista ${who}`, description: desc, start: day(r.expected_return), end: null, allDay: true, link: '/agenda?aluguel=1' });
+      }
     }
   }
   items.sort((a, b) => a.start.localeCompare(b.start) || Number(b.allDay) - Number(a.allDay));

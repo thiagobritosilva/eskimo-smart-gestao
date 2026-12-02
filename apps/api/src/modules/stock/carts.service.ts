@@ -47,6 +47,30 @@ export async function listCarts() {
   return rows;
 }
 
+/** Carrinhos para o formulário de aluguel (todos os perfis): situação e aluguel em aberto — sem estoque nem valores. */
+export async function rentableCarts() {
+  const { rows } = await getPool().query(
+    `SELECT l.id, l.code, l.name, c.status, c.physical_location,
+            (SELECT jsonb_build_object('id', r.id, 'renter_name', r.renter_name, 'renter_phone', r.renter_phone, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text)
+             FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL) AS open_rental
+     FROM locations l JOIN carts c ON c.location_id = l.id WHERE c.status <> 'inativo' ORDER BY l.sort_order`,
+  );
+  return rows;
+}
+
+/** Aluguéis no período, para a agenda: retirada, devolução prevista (ou atrasada) e devolução feita. */
+export async function rentalsForCalendar(from: string, to: string) {
+  const { rows } = await getPool().query(
+    `SELECT r.id, l.code AS cart_code, r.renter_name, r.renter_phone, r.started_on::text, r.expected_return::text, r.returned_on::text,
+            r.amount::text, r.created_by, r.notes
+     FROM cart_rentals r JOIN locations l ON l.id = r.cart_id
+     WHERE r.started_on <= $2::date
+       AND (r.started_on >= $1::date OR coalesce(r.returned_on, r.expected_return, $2::date) >= $1::date OR r.returned_on IS NULL)
+     ORDER BY r.started_on`, [from, to],
+  );
+  return rows as { id: string; cart_code: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null; returned_on: string | null; amount: string | null; created_by: string; notes: string | null }[];
+}
+
 export async function listRentals(cartId: string) {
   const { rows } = await getPool().query(
     `SELECT r.id, r.number, r.renter_name, r.renter_document, r.renter_phone, r.started_on::text, r.expected_return::text,
@@ -126,7 +150,7 @@ export interface RentalInput {
 }
 
 export async function startRental(actor: Actor, cartId: string, input: RentalInput) {
-  need(actor, 'freezers.manage');
+  need(actor, 'carts.rent');
   if (input.createReceivable) {
     need(actor, 'finance.manage');
     if (!input.amount) throw Errors.badRequest('Informe o valor do aluguel para lançar a conta a receber.');
@@ -185,7 +209,7 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
 }
 
 export async function returnRental(actor: Actor, rentalId: string, input: { returnedOn: string; returnNotes?: string | null }) {
-  need(actor, 'freezers.manage');
+  need(actor, 'carts.rent');
   return withTransaction(async (db) => {
     const r = (await db.query<{ cart_id: string; started_on: string; returned_on: string | null }>(
       'SELECT cart_id, started_on::text, returned_on::text FROM cart_rentals WHERE id = $1 FOR UPDATE', [rentalId],
