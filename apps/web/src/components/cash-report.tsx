@@ -1,3 +1,4 @@
+import { printHtml } from '../lib/print';
 import { useQuery } from '@tanstack/react-query';
 import { Printer } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
@@ -75,9 +76,7 @@ export function printCashReport(r: CashReport) {
     <div class="c sm">Data: ____/____/______</div>
     <script>window.onload = () => { window.print(); setTimeout(() => window.close(), 500); };</script>
   </body></html>`;
-  const w = window.open('', '_blank', 'width=420,height=700');
-  if (!w) { alert('Permita pop-ups para imprimir o relatório.'); return; }
-  w.document.write(html); w.document.close();
+  printHtml(html);
 }
 
 export function CashReportView({ sessionId }: { sessionId: string }) {

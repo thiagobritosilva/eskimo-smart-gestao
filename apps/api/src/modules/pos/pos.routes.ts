@@ -126,6 +126,12 @@ export async function posRoutes(app: FastifyInstance) {
     return svc.ownerDiscountCosts(actorOf(req), id, authId, b.productIds);
   });
 
+  app.post('/pos/terminals/:id/owner-discount/:authId/tasting', { preHandler: operate }, async (req) => {
+    const { id, authId } = parse(z.object({ id: uuidSchema, authId: uuidSchema }), req.params);
+    const b = parse(z.object({ items: z.array(z.object({ productId: uuidSchema, quantity: z.string().regex(/^\d{1,9}(\.\d{1,3})?$/, 'Quantidade inválida.') })).min(1).max(300), notes: z.string().max(300).nullable().optional() }), req.body);
+    return svc.ownerTasting(actorOf(req), id, authId, b);
+  });
+
   app.post('/pos/sales', { preHandler: operate }, async (req, reply) => {
     const b = parse(z.object({
       terminalId: uuidSchema,

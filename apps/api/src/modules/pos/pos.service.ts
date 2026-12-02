@@ -10,6 +10,7 @@ import {
   cancelCashSessionInDb, cancelTitleInDb, cashHandoverInDb, closeCashSessionInDb, externalCashInDb, type Denomination, createAccount, createTitleInDb, openCashSession, retireCashAccountInDb, reverseTransactionInDb,
 } from '../finance/finance.service.js';
 import { allocateSale } from '../pdv/pdv.service.js';
+import { createCostOut } from '../costout/costout.service.js';
 import { cancelDocumentInDb, documentForSale, emitForSale } from '../fiscal/nfce.service.js';
 import { reverseMovement, type Actor } from '../stock/stock.service.js';
 
@@ -387,14 +388,14 @@ async function costsFor(db: Parameters<typeof allocateSale>[0] | ReturnType<type
 }
 
 async function validAuthorization(db: Parameters<typeof allocateSale>[0] | ReturnType<typeof getPool>, authId: string, terminalId: string, lock = false) {
-  const a = (await db.query<{ id: string; owner_id: string; owner_name: string; terminal_id: string; expires_at: Date; used_sale_id: string | null; active: boolean }>(
-    `SELECT a.id, a.owner_id, u.name AS owner_name, a.terminal_id, a.expires_at, a.used_sale_id,
+  const a = (await db.query<{ id: string; owner_id: string; owner_name: string; terminal_id: string; expires_at: Date; used_sale_id: string | null; used_cost_out_id: string | null; active: boolean }>(
+    `SELECT a.id, a.owner_id, u.name AS owner_name, a.terminal_id, a.expires_at, a.used_sale_id, a.used_cost_out_id,
             (u.is_active AND u.deleted_at IS NULL AND r.code = $2) AS active
      FROM pos_owner_authorizations a JOIN users u ON u.id = a.owner_id JOIN roles r ON r.id = u.role_id
      WHERE a.id = $1 ${lock ? 'FOR UPDATE OF a' : ''}`, [authId, OWNER_ROLE],
   )).rows[0];
   if (!a || a.terminal_id !== terminalId) throw Errors.businessRule('Autorização de desconto sócios inválida para este caixa.');
-  if (a.used_sale_id) throw Errors.businessRule('Esta autorização de desconto sócios já foi usada. Peça a senha do sócio de novo.');
+  if (a.used_sale_id || a.used_cost_out_id) throw Errors.businessRule('Esta autorização de desconto sócios já foi usada. Peça a senha do sócio de novo.');
   if (a.expires_at.getTime() < Date.now()) throw Errors.businessRule('A autorização de desconto sócios expirou (15 minutos). Peça a senha do sócio de novo.');
   if (!a.active) throw Errors.businessRule('O sócio que autorizou não está mais ativo.');
   return a;
@@ -431,6 +432,40 @@ export async function ownerDiscountCosts(actor: Actor, terminalId: string, authI
   const db = getPool();
   await validAuthorization(db, authId, terminalId);
   return costsFor(db, productIds);
+}
+
+/**
+ * Desconto sócios → retirada para DEGUSTAÇÃO (sem pagamento, sem nota): baixa a preço de custo dos itens bipados,
+ * registrada como "Degustação para clientes" em nome do sócio que autorizou. Sai do primeiro local do caixa com saldo.
+ */
+export async function ownerTasting(actor: Actor, terminalId: string, authId: string, input: { items: { productId: string; quantity: string }[]; notes?: string | null }) {
+  need(actor, 'pos.operate');
+  if (!input.items.length) throw Errors.badRequest('Passe ao menos um produto.');
+  const db = getPool();
+  const { terminal, session } = await terminalWithSession(db, terminalId);
+  if (!session) throw Errors.businessRule('Abra o caixa antes de registrar a degustação.');
+  const a = await validAuthorization(db, authId, terminal.id);
+  // local: o primeiro local do caixa com saldo para todos os itens
+  const need_ = new Map<string, number>();
+  for (const i of input.items) need_.set(i.productId, (need_.get(i.productId) ?? 0) + Number(i.quantity));
+  const { rows: bal } = await db.query<{ location_id: string; product_id: string; q: string }>(
+    `SELECT location_id, product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances
+     WHERE location_id = ANY($1::uuid[]) AND product_id = ANY($2::uuid[]) GROUP BY 1, 2`, [terminal.location_ids, [...need_.keys()]],
+  );
+  const loc = terminal.location_ids.find((l) => [...need_].every(([p, q]) => Number(bal.find((b) => b.location_id === l && b.product_id === p)?.q ?? 0) >= q));
+  if (!loc) throw Errors.businessRule('Saldo insuficiente nos locais deste caixa para a degustação.');
+  const operator = (await db.query<{ name: string }>('SELECT name FROM users WHERE id = $1', [actor.userId])).rows[0]?.name ?? 'operador';
+  const ownerActor: Actor = { userId: a.owner_id, roleCode: OWNER_ROLE, permissions: [...new Set([...actor.permissions, 'stock.adjust', 'stock.move'])], audit: actor.audit };
+  const out = await createCostOut(ownerActor, {
+    idempotencyKey: `degustacao-caixa:${a.id}`, kind: 'brinde', purpose: 'degustacao', locationId: loc, items: input.items,
+    beneficiary: 'Clientes da loja', notes: [`Caixa ${terminal.code} — lançado por ${operator}, autorizado por ${a.owner_name}`, input.notes?.trim()].filter(Boolean).join(' · '),
+  });
+  await withTransaction(async (tx) => {
+    await validAuthorization(tx, a.id, terminal.id, true);
+    await tx.query('UPDATE pos_owner_authorizations SET used_cost_out_id = $2, used_at = now() WHERE id = $1', [a.id, out.id]);
+    await writeAudit(tx, actor.audit, { action: 'pos.owner_tasting', entity: 'cost_out', entityId: out.id, metadata: { terminal: terminal.code, owner: a.owner_name, total: out.total_cost } });
+  });
+  return out;
 }
 
 export async function createSale(actor: Actor, input: SaleInput) {

@@ -44,7 +44,8 @@ export async function ifoodRoutes(app: FastifyInstance) {
   app.post('/ifood/orders', { preHandler: view }, async (req, reply) => {
     const b = parse(z.object({
       orderCode: z.string().trim().min(1).max(40), soldAt: z.string().datetime({ offset: true }),
-      items: z.array(z.object({ menuItemId: uuidSchema, quantity: qty, unitPrice: money })).min(1).max(100),
+      items: z.array(z.object({ menuItemId: uuidSchema.nullable().optional(), productId: uuidSchema.nullable().optional(), quantity: qty, unitPrice: money })
+        .refine((i) => !!i.menuItemId !== !!i.productId, 'Cada item precisa ser do cardápio ou um produto.')).min(1).max(100),
       storeDiscount: money.nullable().optional(),
       fees: z.object({ commission: money, paymentFee: money, otherFees: money.nullable().optional() }).nullable().optional(),
       idempotencyKey: z.string().min(8).max(100),

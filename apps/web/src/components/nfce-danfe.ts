@@ -1,3 +1,4 @@
+import { printHtml } from '../lib/print';
 import QRCode from 'qrcode';
 
 export interface FiscalDoc {
@@ -25,8 +26,6 @@ const doc = (d: string | null) => {
 
 /** DANFE NFC-e em bobina 80 mm (impressora térmica), com QR Code da SEFAZ. */
 export async function printNfce(r: DanfeSale, copy = false) {
-  const w = window.open('', '_blank', 'width=360,height=700');
-  if (!w) { alert('Permita pop-ups deste site para imprimir a NFC-e.'); return; }
   const f = r.fiscal;
   const qr = f.qrcode_url ? await QRCode.toDataURL(f.qrcode_url, { margin: 1, width: 180, errorCorrectionLevel: 'M' }) : null;
   const c = r.company;
@@ -34,7 +33,7 @@ export async function printNfce(r: DanfeSale, copy = false) {
   const change = r.payments.reduce((s, p) => s + Number(p.change_amount), 0);
   const key = (f.access_key ?? '').replace(/(\d{4})(?=\d)/g, '$1 ');
   const homolog = f.environment === 'homologacao';
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>NFC-e ${esc(f.number ?? '')}</title><style>
+  printHtml(`<!doctype html><html><head><meta charset="utf-8"><title>NFC-e ${esc(f.number ?? '')}</title><style>
     @page { size: 80mm auto; margin: 2mm 3mm; }
     body { font: 10px/1.25 Arial, Helvetica, sans-serif; width: 72mm; margin: 0; color: #000; }
     .c { text-align: center; } .r { text-align: right; white-space: nowrap; } .b { font-weight: bold; }
@@ -78,5 +77,4 @@ export async function printNfce(r: DanfeSale, copy = false) {
     ${r.operator_name ? `<div class="c">Operador: ${esc(r.operator_name)} · Venda nº ${esc(r.number)}</div>` : ''}
     <script>window.onload = () => { window.print(); setTimeout(() => window.close(), 500); };</script>
   </body></html>`);
-  w.document.close();
 }

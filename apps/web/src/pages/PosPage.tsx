@@ -12,6 +12,7 @@ import { CashReportView, printCashReport, type CashReport } from '../components/
 import { OrderForm } from './IfoodPage';
 import { SaleNoteForm, type SaleNote } from '../components/sale-notes';
 import { printNfce, type FiscalDoc } from '../components/nfce-danfe';
+import { printHtml } from '../lib/print';
 
 // ------------------------------------------------------------------ tipos
 interface Terminal { id: string; code: string; name: string; is_active: boolean; location_codes: string[] | null; open_session: { id: string; number: string; opened_at: string; opened_by: string } | null }
@@ -19,7 +20,7 @@ interface State { terminal: Terminal; session: { id: string; number: string; ope
 interface Product { id: string; internal_code: string; barcode: string | null; name: string; unit_code: string; sale_price: string | null; is_active: boolean; stock: string }
 interface CartLine { product: Product; qty: number }
 /** Desconto sócios: autorização com a senha do sócio; custos por produto (null = sem custo cadastrado) */
-interface OwnerDiscount { authorizationId: string; ownerName: string; expiresAt: string; costs: Record<string, string | null> }
+interface OwnerDiscount { authorizationId: string; ownerName: string; expiresAt: string; costs: Record<string, string | null>; mode: 'venda' | 'degustacao' }
 interface Payment { methodCode: string; amount: string }
 interface ReceiptData {
   id: string; number: string; terminal: string; sold_at: string; gross_amount: string; discount_amount: string; net_amount: string; status: string; owner_discount_name?: string | null;
@@ -113,10 +114,7 @@ export function printReceipt(r: ReceiptData, copy = false) {
     <div class="c sm">Este recibo comprova a compra e não substitui a nota fiscal.</div>
     <script>window.onload = () => { window.print(); setTimeout(() => window.close(), 500); };</script>
   </body></html>`;
-  const w = window.open('', '_blank', 'width=360,height=640');
-  if (!w) { alert('Permita pop-ups deste site para imprimir o recibo.'); return; }
-  w.document.write(html);
-  w.document.close();
+  printHtml(html);
 }
 
 // ------------------------------------------------------------------ configuração dos caixas
@@ -325,7 +323,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   const [msg, setMsg] = useState<{ kind: 'error' | 'warning'; text: string } | null>(null);
   const [discount, setDiscount] = useState<{ value: string; reason: string } | null>(null);
   const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
-  const [dialog, setDialog] = useState<null | 'pay' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood'>(null);
+  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart'>(null);
   const [customer, setCustomer] = useState<{ name: string; document: string } | null>(null);
   // resultado do fechamento: fica na tela mesmo depois que a atualização automática perceber o caixa fechado
   const [closed, setClosed] = useState<{ result: CloseResult; other?: boolean } | null>(null);
@@ -402,6 +400,25 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
     },
   });
 
+  // finalizar: antes do pagamento (e da NFC-e), pergunta se o cliente quer CPF na nota
+  const tasting = useMutation({
+    mutationFn: () => api.post<{ total_cost: string }>(`/pos/terminals/${terminalId}/owner-discount/${ownerDisc!.authorizationId}/tasting`, {
+      items: cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty) })),
+    }),
+    onSuccess: (r) => {
+      setMsg({ kind: 'warning', text: `Degustação registrada: ${formatMoney(r.total_cost)} a preço de custo, autorizada por ${ownerDisc?.ownerName}. Sem pagamento e sem nota.` });
+      setCart([]); setOwnerDisc(null); setDiscount(null); setCustomer(null);
+      void qc.invalidateQueries({ queryKey: ['pos'] });
+    },
+    onError: (err) => setMsg({ kind: 'error', text: errorMessage(err) }),
+  });
+  const startCheckout = () => {
+    if (!cart.length || missingCost.length > 0) return;
+    if (ownerDisc?.mode === 'degustacao') { if (!tasting.isPending && confirm(`Registrar a retirada para DEGUSTAÇÃO destes itens (a preço de custo, sem pagamento)?`)) tasting.mutate(); return; }
+    sale.reset();
+    setDialog(customer?.document ? 'pay' : 'cpf');
+  };
+
   // atalhos
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -410,12 +427,12 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       if (e.key === 'F2') { e.preventDefault(); setDialog('search'); }
       if (e.key === 'F3') { e.preventDefault(); setDialog('price'); }
       if (e.key === 'F10') { e.preventDefault(); setDialog('customer'); }
-      if (e.key === 'F4' && cart.length) { e.preventDefault(); sale.reset(); setDialog('pay'); }
+      if (e.key === 'F4' && cart.length) { e.preventDefault(); startCheckout(); }
       if (e.key === 'F9' && cart.length && !ownerDisc) { e.preventDefault(); setDialog('discount'); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, cart.length, sale, ownerDisc]);
+  }, [dialog, cart.length, sale, ownerDisc, customer, missingCost.length]);
 
   if (state.isLoading) return <div className="flex h-screen items-center justify-center"><Spinner className="h-8 w-8" /></div>;
   if (state.error) return <div className="p-6"><Alert>{errorMessage(state.error)}</Alert><button className="btn-secondary mt-3" onClick={onChangeTerminal}>Trocar de caixa</button></div>;
@@ -485,10 +502,12 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
         <aside className="flex flex-col gap-3">
           <div className="rounded-xl bg-white p-4 shadow-sm">
             <div className="flex justify-between text-sm text-slate-500"><span>{formatQty(String(itemsCount))} item(ns)</span><span>Subtotal {brl(gross)}</span></div>
-            {disc > 0 && <div className="flex justify-between text-sm text-brand-700"><span>{ownerDisc ? `Desconto sócios — custo (${ownerDisc.ownerName})` : `Desconto (${discount?.reason})`}</span><span>−{brl(disc)}</span></div>}
+            {disc > 0 && <div className="flex justify-between text-sm text-brand-700"><span>{ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} — custo (${ownerDisc.ownerName})` : `Desconto (${discount?.reason})`}</span><span>−{brl(disc)}</span></div>}
             {ownerDisc && (
               <div className="mt-2 rounded-lg border border-brand-200 bg-brand-50 p-2 text-xs text-brand-800">
-                Itens a preço de custo, autorizado por <b>{ownerDisc.ownerName}</b> (vale para esta venda).
+                {ownerDisc.mode === 'degustacao'
+                  ? <>Retirada para <b>degustação</b> a preço de custo, autorizada por <b>{ownerDisc.ownerName}</b> — sem pagamento e sem nota.</>
+                  : <>Itens a preço de custo, autorizado por <b>{ownerDisc.ownerName}</b> (vale para esta venda).</>}
                 {missingCost.length > 0 && <div className="mt-1 text-red-700">Sem custo cadastrado: {missingCost.map((l) => l.product.name).join(', ')} — remova o item para finalizar.</div>}
                 <button className="ml-1 underline" onClick={() => setOwnerDisc(null)}>Remover desconto</button>
               </div>
@@ -496,14 +515,15 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
             <div className="mt-2 text-xs uppercase text-slate-500">Total</div>
             <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(total)}</div>
           </div>
-          <button className="btn-primary h-16 text-xl" disabled={!cart.length || missingCost.length > 0} onClick={() => { sale.reset(); setDialog('pay'); }}>Finalizar (F4)</button>
+          <button className="btn-primary h-16 text-xl" disabled={!cart.length || missingCost.length > 0} onClick={startCheckout}>{ownerDisc?.mode === 'degustacao' ? (tasting.isPending ? 'Registrando…' : 'Registrar degustação (F4)') : 'Finalizar (F4)'}</button>
           <button className={clsx('btn-secondary justify-start', customer && 'border-brand-300 text-brand-700')} onClick={() => setDialog('customer')}>
             <UserRound className="h-4 w-4" /> {customer ? [customer.name, customer.document].filter(Boolean).join(' · ') : 'Cliente: consumidor não identificado (F10)'}
           </button>
           <div className="grid grid-cols-2 gap-2">
             <button className="btn-secondary" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('discount')}>Desconto (F9)</button>
             <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm('Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); } }}>Limpar venda</button>
-            <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `Desconto sócios ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
+            <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
+            {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
           </div>
           {st.summary && (
             <div className="rounded-xl bg-white p-4 text-sm shadow-sm">
@@ -521,6 +541,9 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
         </aside>
       </div>
 
+      <Modal open={dialog === 'cpf'} title="CPF na nota?" onClose={() => setDialog(null)}>
+        {dialog === 'cpf' && <CpfPrompt onDone={(document) => { if (document) setCustomer({ name: customer?.name ?? '', document }); setDialog('pay'); }} />}
+      </Modal>
       <Modal open={dialog === 'pay'} size="lg" title="Pagamento" onClose={() => setDialog(null)}>
         {dialog === 'pay' && <PaymentDialog total={total} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
       </Modal>
@@ -545,6 +568,9 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       <Modal open={dialog === 'sales'} size="lg" title="Vendas desta sessão" onClose={() => setDialog(null)}>
         {dialog === 'sales' && <SessionSales terminalId={terminalId} owner={owner} />}
       </Modal>
+      <Modal open={dialog === 'ifoodCart'} size="lg" title="Finalizar como pedido iFood" dismissible={false} onClose={() => setDialog(null)}>
+        {dialog === 'ifoodCart' && <IfoodFromCart cart={cart} onDone={(code) => { setDialog(null); if (code) { setCart([]); setDiscount(null); setCustomer(null); setMsg({ kind: 'warning', text: `Pedido iFood ${code} lançado: estoque baixado. O dinheiro vem no repasse do iFood (não entra na gaveta).` }); void state.refetch(); } }} />}
+      </Modal>
       <Modal open={dialog === 'ifood'} size="xl" title="Lançar pedido do iFood" onClose={() => setDialog(null)}>
         {dialog === 'ifood' && <IfoodOrderInPos onDone={() => { setDialog(null); void state.refetch(); }} />}
       </Modal>
@@ -558,6 +584,61 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
         {dialog === 'close' && <CloseRegister terminalId={terminalId} hasCart={cart.length > 0} onClosed={(r) => { setDialog(null); setClosed({ result: r }); }} />}
       </Modal>
     </div>
+  );
+}
+
+/** Pedido iFood com os produtos bipados: baixa o estoque como iFood (sem pagamento no caixa, sem NFC-e do caixa). */
+function IfoodFromCart({ cart, onDone }: { cart: CartLine[]; onDone: (code: string | null) => void }) {
+  const { can } = useAuth();
+  const s = useQuery({ queryKey: ['ifood', 'summary'], queryFn: () => api.get<{ configured: boolean }>('/ifood/summary') });
+  const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const [code, setCode] = useState('');
+  const [when, setWhen] = useState(nowLocal);
+  const [prices, setPrices] = useState<Record<string, string>>(() => Object.fromEntries(cart.map((l) => [l.product.id, String(l.product.sale_price ?? '').replace('.', ',')])));
+  const [discount, setDiscount] = useState('');
+  const [fees, setFees] = useState({ commission: '', paymentFee: '' });
+  const [key] = useState(() => crypto.randomUUID());
+  const needFees = !s.data?.configured && can('ifood.manage');
+  const total = cart.reduce((t, l) => t + Math.round(l.qty * cents(toDecimal(prices[l.product.id] || '0'))), 0) - cents(toDecimal(discount) || '0');
+  const m = useMutation({
+    mutationFn: () => api.post('/ifood/orders', {
+      orderCode: code, soldAt: new Date(when).toISOString(), idempotencyKey: key, storeDiscount: discount ? toDecimal(discount) : null,
+      items: cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty), unitPrice: toDecimal(prices[l.product.id] || '0') })),
+      fees: needFees ? { commission: toDecimal(fees.commission || '0'), paymentFee: toDecimal(fees.paymentFee || '0') } : undefined,
+    }),
+    onSuccess: () => onDone(code.trim()),
+  });
+  if (s.isLoading) return <Spinner />;
+  return (
+    <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+      <Alert kind="info">Os produtos bipados saem do estoque como <b>pedido iFood</b>. Não passa pagamento no caixa: o valor vem no repasse do iFood.</Alert>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Nº do pedido no iFood *"><input autoFocus className="input" required value={code} onChange={(e) => setCode(e.target.value)} placeholder="Ex.: 1234" /></Field>
+        <Field label="Data e hora do pedido"><input type="datetime-local" className="input" required max={nowLocal} value={when} onChange={(e) => setWhen(e.target.value)} /></Field>
+      </div>
+      <table className="min-w-full">
+        <thead><tr className="text-xs uppercase text-slate-500"><th className="py-1 text-left">Produto</th><th className="text-center">Qtd.</th><th className="text-right">Preço no iFood (R$)</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">{cart.map((l) => (
+          <tr key={l.product.id}><td className="py-1">{l.product.name}</td><td className="text-center">{l.qty}</td>
+            <td className="text-right"><input className="input ml-auto w-28 py-1 text-right" inputMode="decimal" required value={prices[l.product.id] ?? ''} onChange={(e) => setPrices({ ...prices, [l.product.id]: e.target.value })} /></td></tr>
+        ))}</tbody>
+      </table>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Promoção paga pela loja (R$)" hint="Cupom pago pelo iFood não entra aqui."><input className="input" inputMode="decimal" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" /></Field>
+        <div className="rounded-xl bg-slate-50 p-3">Valor do pedido: <strong>{brl(Math.max(total, 0))}</strong></div>
+      </div>
+      {needFees && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Comissão do iFood (R$)"><input className="input" inputMode="decimal" value={fees.commission} onChange={(e) => setFees({ ...fees, commission: e.target.value })} /></Field>
+          <Field label="Taxa de pagamento (R$)"><input className="input" inputMode="decimal" value={fees.paymentFee} onChange={(e) => setFees({ ...fees, paymentFee: e.target.value })} /></Field>
+        </div>
+      )}
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-secondary" onClick={() => onDone(null)}>Voltar</button>
+        <button className="btn-primary" disabled={!code.trim() || m.isPending}>{m.isPending ? 'Lançando…' : 'Lançar pedido iFood'}</button>
+      </div>
+    </form>
   );
 }
 
@@ -696,20 +777,46 @@ function CustomerForm({ initial, onSave }: { initial: { name: string; document: 
   );
 }
 
+/** Pergunta do CPF/CNPJ na nota antes de gerar a NFC-e (Enter sem digitar = sem CPF). */
+function CpfPrompt({ onDone }: { onDone: (document: string | null) => void }) {
+  const [doc, setDoc] = useState('');
+  const digits = doc.replace(/\D/g, '');
+  const valid = digits.length === 11 || digits.length === 14;
+  return (
+    <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (!digits) onDone(null); else if (valid) onDone(digits); }}>
+      <p className="text-sm text-slate-600">O cliente quer o CPF (ou CNPJ) na nota fiscal?</p>
+      <Field label="CPF ou CNPJ"><input autoFocus className="input h-12 text-lg" inputMode="numeric" placeholder="Só números" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>
+      {digits && !valid && <p className="text-xs text-red-700">CPF tem 11 dígitos e CNPJ tem 14.</p>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-secondary" onClick={() => onDone(null)}>Sem CPF</button>
+        <button className="btn-primary" disabled={!!digits && !valid}>{digits ? 'Incluir na nota' : 'Continuar sem CPF (Enter)'}</button>
+      </div>
+    </form>
+  );
+}
+
 /** O sócio escolhe o nome e digita a própria senha (não fica salva em lugar nenhum). */
 function OwnerDiscountForm({ terminalId, productIds, onDone }: { terminalId: string; productIds: string[]; onDone: (d: OwnerDiscount | null) => void }) {
   const owners = useQuery({ queryKey: ['pos', 'owners'], queryFn: () => api.get<{ id: string; name: string }[]>('/pos/owners') });
   const [ownerId, setOwnerId] = useState('');
   const [password, setPassword] = useState('');
+  const [mode, setMode] = useState<'venda' | 'degustacao'>('venda');
   const m = useMutation({
-    mutationFn: () => api.post<OwnerDiscount>(`/pos/terminals/${terminalId}/owner-discount`, { ownerId: ownerId || owners.data?.[0]?.id, password, productIds }),
-    onSuccess: (d) => { setPassword(''); onDone(d); },
+    mutationFn: () => api.post<Omit<OwnerDiscount, 'mode'>>(`/pos/terminals/${terminalId}/owner-discount`, { ownerId: ownerId || owners.data?.[0]?.id, password, productIds }),
+    onSuccess: (d) => { setPassword(''); onDone({ ...d, mode }); },
     onError: () => setPassword(''),
   });
   if (owners.isLoading) return <Spinner />;
   return (
     <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); if (password) m.mutate(); }} autoComplete="off">
-      <p className="text-slate-600">Os itens desta venda saem a <b>preço de custo</b>. Só um sócio pode autorizar, digitando a própria senha do sistema. A autorização vale para <b>uma venda</b>, neste caixa, por 15 minutos, e fica registrada.</p>
+      <p className="text-slate-600">Os itens bipados saem a <b>preço de custo</b>. Só um sócio pode autorizar, digitando a própria senha do sistema. A autorização vale para <b>uma vez</b>, neste caixa, por 15 minutos, e fica registrada.</p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {([['venda', 'Venda a preço de custo', 'Cobra o custo: pagamento no caixa e NFC-e.'], ['degustacao', 'Retirada para degustação', 'Sai ao custo, sem pagamento e sem nota.']] as const).map(([k, l, h]) => (
+          <button type="button" key={k} onClick={() => setMode(k)} className={clsx('rounded-lg border p-3 text-left', mode === k ? 'border-brand-600 bg-brand-50' : 'border-slate-200')}>
+            <div className="font-medium">{l}</div><div className="text-xs text-slate-500">{h}</div>
+          </button>
+        ))}
+      </div>
       <Field label="Sócio que autoriza">
         <select className="input" value={ownerId || owners.data?.[0]?.id || ''} onChange={(e) => setOwnerId(e.target.value)}>
           {(owners.data ?? []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}

@@ -109,7 +109,8 @@ export async function updateMenuItem(actor: Actor, id: string, input: Partial<Me
 export interface OrderInput {
   orderCode: string;
   soldAt: string;                                   // ISO
-  items: { menuItemId: string; quantity: string; unitPrice: string }[];
+  /** item do cardápio (menuItemId) ou o próprio produto do estoque bipado no caixa (productId) */
+  items: { menuItemId?: string | null; productId?: string | null; quantity: string; unitPrice: string }[];
   storeDiscount?: string | null;                    // promoção bancada pela loja
   /** valores reais do pedido (Gestor de Pedidos/relatório); sem eles, usa os percentuais configurados */
   fees?: { commission: string; paymentFee: string; otherFees?: string | null } | null;
@@ -128,7 +129,11 @@ export async function createOrder(actor: Actor, input: OrderInput) {
     if (!conn) throw Errors.businessRule('Conector iFood não instalado.');
 
     // itens do cardápio → componentes do estoque
-    const ids = [...new Set(input.items.map((i) => i.menuItemId))];
+    const ids = [...new Set(input.items.map((i) => i.menuItemId).filter((x): x is string => !!x))];
+    const prodIds = [...new Set(input.items.map((i) => i.productId).filter((x): x is string => !!x))];
+    const prods = new Map((await db.query<{ product_id: string; name: string; unit_code: string; barcode: string | null; internal_code: string; sale_price: string | null; is_active: boolean }>(
+      `SELECT id AS product_id, name, unit_code, barcode, internal_code, sale_price::text, is_active FROM products WHERE id = ANY($1::uuid[])`, [prodIds],
+    )).rows.map((p) => [p.product_id, p]));
     const menu = new Map((await db.query<{ id: string; name: string; external_code: string | null; is_active: boolean }>(
       'SELECT id, name, external_code, is_active FROM ifood_menu_items WHERE id = ANY($1::uuid[])', [ids],
     )).rows.map((m) => [m.id, m]));
@@ -139,6 +144,16 @@ export async function createOrder(actor: Actor, input: OrderInput) {
     const lines: { menu: string; code: string; product: typeof comps[number]; qty: number; cents: number }[] = [];
     let itemsCents = 0;
     for (const it of input.items) {
+      if (!it.menuItemId) {
+        // produto bipado no caixa: baixa o próprio produto
+        const p = prods.get(it.productId ?? '');
+        if (!p) throw Errors.badRequest('Produto inexistente no pedido.');
+        if (!p.is_active) throw Errors.businessRule(`"${p.name}" está inativo.`);
+        const lineCents = mulToCents(it.quantity, it.unitPrice);
+        itemsCents += lineCents;
+        lines.push({ menu: '', code: p.internal_code, product: { menu_item_id: '', quantity: '1', ...p }, qty: Number(it.quantity), cents: lineCents });
+        continue;
+      }
       const m = menu.get(it.menuItemId);
       if (!m) throw Errors.badRequest('Item do cardápio inexistente.');
       if (!m.is_active) throw Errors.businessRule(`"${m.name}" está inativo no cardápio.`);
@@ -188,7 +203,7 @@ export async function createOrder(actor: Actor, input: OrderInput) {
       await db.query(
         `INSERT INTO sale_items (sale_id, line_no, external_code, ean, description, unit, quantity, unit_price, gross_amount, discount_amount, net_amount, product_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-        [saleId, n + 1, l.code, l.product.barcode, `${l.menu} — ${l.product.name}`, l.product.unit_code, qty, (l.cents / 100 / l.qty).toFixed(4),
+        [saleId, n + 1, l.code, l.product.barcode, l.menu ? `${l.menu} — ${l.product.name}` : l.product.name, l.product.unit_code, qty, (l.cents / 100 / l.qty).toFixed(4),
           fromCents(l.cents), fromCents(discParts[n]!), fromCents(l.cents - discParts[n]!), l.product.product_id],
       );
     }

@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Clock, Coffee, LogIn, LogOut, MapPin, Printer, Timer, TimerOff, UtensilsCrossed } from 'lucide-react';
 import clsx from 'clsx';
+import { printHtml } from '../lib/print';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
 import { formatDate, formatDateTime } from '../lib/format';
@@ -84,15 +85,13 @@ const STATUS: Record<BoardUser['status'], { label: string; cls: string }> = {
 };
 
 function openPrint(title: string, body: string, width = 420) {
-  const w = window.open('', '_blank', `width=${width},height=700`);
-  if (!w) { alert('Permita pop-ups para imprimir.'); return; }
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
+  void width;
+  printHtml(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
     body { font: 12px/1.4 Arial, sans-serif; color: #000; margin: 8mm; } h1 { font-size: 15px; margin: 0 0 4px; } table { width: 100%; border-collapse: collapse; }
     th, td { border: 1px solid #999; padding: 3px 4px; text-align: left; vertical-align: top; } .sm { font-size: 10px; color: #333; } .r { text-align: right; }
     .sig { margin-top: 40px; display: flex; gap: 40px; } .sig div { flex: 1; border-top: 1px solid #000; text-align: center; padding-top: 4px; }
     .receipt { width: 72mm; margin: 0; } .receipt td, .receipt th { border: 0; padding: 1px 0; } .hash { word-break: break-all; font-family: monospace; font-size: 9px; }
-  </style></head><body>${body}<script>window.onload = () => { window.print(); setTimeout(() => window.close(), 500); };</script></body></html>`);
-  w.document.close();
+  </style></head><body>${body}</body></html>`);
 }
 
 /** Comprovante da marcação (bobina 80 mm ou A4). */

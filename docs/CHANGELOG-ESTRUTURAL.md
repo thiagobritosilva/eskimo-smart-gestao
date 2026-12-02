@@ -630,3 +630,14 @@ com impacto e estratégia de preservação de dados.
   custo maior que o preço mantém o preço). Item sem custo bloqueia a venda. Não soma com outro desconto. Não vale em
   venda lançada depois do fechamento nem em outro caixa. Senha errada é recusada e registrada na auditoria
   (limite de 5 tentativas por minuto). Recibo e NFC-e mostram o desconto.
+
+## 0045_desconto_socios_degustacao — Caixa: degustação, iFood bipado, CPF na nota e impressão (2026-12-02)
+- **Desconto sócios → degustação:** com a senha do sócio, os itens bipados podem sair como **retirada para degustação**
+  (baixa a preço de custo, sem pagamento e sem nota, registrada como "Degustação para clientes" em nome do sócio, com o
+  caixa e o operador na observação). `pos_owner_authorizations.used_cost_out_id` registra a baixa; uma autorização é
+  usada uma única vez (venda **ou** degustação).
+- **Pedido iFood com produtos bipados:** o pedido do iFood aceita o próprio produto do estoque (além do item do cardápio);
+  no caixa, "Finalizar como pedido iFood" lança os itens bipados como iFood (baixa de estoque; valor no repasse).
+- **CPF na nota:** ao finalizar, o caixa pergunta se o cliente quer CPF/CNPJ na NFC-e antes do pagamento.
+- **Impressão:** recibo, NFC-e, relatório do caixa e comprovante de ponto passam a imprimir por um quadro oculto,
+  acionado pelo sistema (antes o script de impressão dentro da janela era bloqueado pela política de segurança do site).
