@@ -11,7 +11,7 @@ export interface MirrorSale {
   client_street: string | null; client_number: string | null; client_complement: string | null; client_district: string | null; client_city: string | null;
   client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   freight_amount?: string | null;
-  cart_rental?: { cart_code: string; started_on: string; expected_return: string | null; amount: string; cancelled: boolean } | null;
+  cart_rental?: { cart_code: string; started_on: string; expected_return: string | null; amount: string; cancelled: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
   items: {
     line_no: number; external_code: string; description: string; unit: string; quantity: string; unit_price: string; gross_amount?: string; discount_amount?: string; net_amount: string;
     ncm?: string | null; cest?: string | null; cfop?: string | null; tax_code?: string | null; tax_origin?: number | null;
@@ -79,7 +79,19 @@ export function printSaleMirror(s: MirrorSale) {
     s.operator_name ? `Vendedor: ${s.operator_name}.` : null, `Venda interna nº ${s.number}.`,
     Number(s.freight_amount ?? 0) > 0 ? `Frete: R$ ${money(s.freight_amount)}.` : null,
     s.cart_rental && !s.cart_rental.cancelled ? `Locação de carrinho ${s.cart_rental.cart_code} de ${ymdBR(s.cart_rental.started_on)}${s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${ymdBR(s.cart_rental.expected_return)}` : ''}: R$ ${money(s.cart_rental.amount)} - locação de bem móvel, não integra esta nota (cobrada à parte).` : null,
-    s.installments.length ? `Pagamento: ${s.installments.map((p) => `${ymdBR(p.due_date)} R$ ${money(p.amount)}${p.method_name ? ` (${p.method_name})` : ''}`).join('; ')}.` : null,
+    ...(() => {
+      const rent = s.cart_rental && !s.cart_rental.cancelled ? s.cart_rental.installments ?? [] : [];
+      const method = s.installments[0]?.method_name;
+      if (!rent.length) return [s.installments.length ? `Pagamento: ${s.installments.map((p) => `${ymdBR(p.due_date)} R$ ${money(p.amount)}${p.method_name ? ` (${p.method_name})` : ''}`).join('; ')}.` : null];
+      // boleto ao cliente = parte da venda (duplicata desta nota) + parte da locação, por vencimento
+      const by = new Map<string, number>();
+      for (const p of [...s.installments, ...rent]) by.set(p.due_date, (by.get(p.due_date) ?? 0) + Math.round(Number(p.amount) * 100));
+      const total = [...by.values()].reduce((t, c) => t + c, 0);
+      return [
+        `Cobrança ao cliente${method ? ` (${method})` : ''}: ${[...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, c]) => `${ymdBR(d)} R$ ${money(c / 100)}`).join('; ')} - total R$ ${money(total / 100)} = esta nota R$ ${money(s.net_amount)} (já com o frete) + locação R$ ${money(s.cart_rental!.amount)}.`,
+        `Duplicatas desta nota (parte da venda): ${s.installments.map((p) => `${ymdBR(p.due_date)} R$ ${money(p.amount)}`).join('; ')}.`,
+      ];
+    })(),
   ].filter(Boolean).join(' ');
   const watermark = !nfe || f?.status === 'cancelada' || f?.environment === 'homologacao'
     ? `<div class="wm">${f?.status === 'cancelada' ? 'NF-e CANCELADA' : f?.environment === 'homologacao' && nfe ? 'SEM VALOR FISCAL — HOMOLOGAÇÃO' : 'SEM VALOR FISCAL — ESPELHO'}</div>` : '';

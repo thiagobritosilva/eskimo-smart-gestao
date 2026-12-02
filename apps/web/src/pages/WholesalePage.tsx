@@ -214,12 +214,18 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
       </table>
       <div>
         <div className="mb-1 text-xs font-semibold uppercase text-slate-500">Recebimento ({s.installments[0]?.method_name})</div>
-        {s.installments.map((i, n) => (
-          <div key={n} className="flex justify-between border-b border-slate-100 py-1">
-            <span>{s.installments.length > 1 ? `Parcela ${n + 1} · ` : ''}vence {formatDate(i.due_date)}</span>
-            <span>{formatMoney(i.amount)} · {i.title_status === 'cancelado' ? 'cancelado' : Number(i.settled) >= Number(i.amount) ? 'recebido' : 'em aberto'}</span>
-          </div>
-        ))}
+        {s.installments.map((i, n) => {
+          const rp = s.cart_rental && !s.cart_rental.cancelled ? (s.cart_rental.installments ?? []).find((r) => r.due_date === i.due_date) : undefined;
+          return (
+            <div key={n} className="flex justify-between border-b border-slate-100 py-1">
+              <span>{s.installments.length > 1 ? `Parcela ${n + 1} · ` : ''}vence {formatDate(i.due_date)}</span>
+              <span className="text-right">
+                {rp ? <><b>{formatMoney((Number(i.amount) + Number(rp.amount)).toFixed(2))}</b> <span className="text-xs text-slate-500">(venda {formatMoney(i.amount)} + aluguel {formatMoney(rp.amount)})</span></> : formatMoney(i.amount)}
+                {' · '}{i.title_status === 'cancelado' ? 'cancelado' : Number(i.settled) >= Number(i.amount) ? 'recebido' : 'em aberto'}
+              </span>
+            </div>
+          );
+        })}
       </div>
       <div className="flex flex-wrap gap-2">
         <button className="btn-secondary" onClick={() => printSaleMirror(s as unknown as MirrorSale)}><Printer className="h-4 w-4" /> Imprimir espelho da nota (cliente)</button>

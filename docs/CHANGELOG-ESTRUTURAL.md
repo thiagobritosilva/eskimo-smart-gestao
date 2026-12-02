@@ -715,3 +715,5 @@ com impacto e estratégia de preservação de dados.
   a parte da venda vira o título da venda e a **duplicata da NF-e** (a NF-e não inclui a locação); a parte do aluguel vira as
   parcelas do título "Aluguel de carrinhos", com os mesmos vencimentos. Ao alterar a venda, as parcelas voltam somadas por vencimento.
 - Compatível: parcelas que somam só a venda continuam aceitas (aluguel vence com a 1ª parcela).
+- Espelho e tela da venda mostram a **cobrança ao cliente** (valor de cada boleto = parte da venda + parte do aluguel, por
+  vencimento) e, separadas, as **duplicatas da nota** (só a parte da venda, já com o frete).
