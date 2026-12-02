@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Printer, ShoppingCart, X } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
+import { useIsOwner } from '../lib/auth';
 import { formatDate, formatDateTime, formatMoney, todayYMD } from '../lib/format';
 import { printHtml } from '../lib/print';
 import { Alert, Field, Spinner } from './ui';
@@ -84,6 +85,7 @@ export function NewOrderForm({ terminalId, items, initialCustomer, onDone }: {
 /** Lista de pedidos: imprimir, passar no caixa (vira venda) ou cancelar (volta ao estoque). */
 export function OrdersList({ onCharge }: { onCharge: (o: PosOrder) => void }) {
   const qc = useQueryClient();
+  const owner = useIsOwner(); // cancelar pedido: somente Proprietários
   const [status, setStatus] = useState<'aberto' | 'vendido' | 'cancelado' | 'todos'>('aberto');
   const list = useQuery({ queryKey: ['pos', 'orders', status], queryFn: () => api.get<OrderRow[]>(`/pos/orders?status=${status}`) });
   const [cancelling, setCancelling] = useState<OrderRow | null>(null);
@@ -134,7 +136,7 @@ export function OrdersList({ onCharge }: { onCharge: (o: PosOrder) => void }) {
                     <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void load(o.id).then(printOrder).catch((e) => setErr(errorMessage(e)))}><Printer className="h-3.5 w-3.5" /> Imprimir</button>
                     {o.status === 'vendido' && o.sale_id && o.sale_status !== 'cancelada' && o.fiscal_deferred && o.fiscal_status !== 'autorizada' && <button className="btn-primary px-2 py-1 text-xs" disabled={emit.isPending} onClick={() => emit.mutate(o.sale_id!)}>{emit.isPending ? 'Emitindo…' : 'Emitir nota (entrega)'}</button>}
                     {o.status === 'aberto' && <button className="btn-primary px-2 py-1 text-xs" onClick={() => void load(o.id).then(onCharge).catch((e) => setErr(errorMessage(e)))}><ShoppingCart className="h-3.5 w-3.5" /> Passar no caixa</button>}
-                    {o.status === 'aberto' && <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => { setCancelling(o); setReason(''); }}><X className="h-3.5 w-3.5" /> Cancelar</button>}
+                    {o.status === 'aberto' && owner && <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => { setCancelling(o); setReason(''); }}><X className="h-3.5 w-3.5" /> Cancelar</button>}
                   </td>
                 </tr>
               ))}

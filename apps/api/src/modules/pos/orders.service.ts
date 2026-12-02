@@ -138,18 +138,16 @@ export async function listOrders(status: 'aberto' | 'vendido' | 'cancelado' | 't
   return rows;
 }
 
-/** Cancela o pedido aberto (cliente não aprovou): a mercadoria separada volta ao local de origem. */
+/** Cancela o pedido aberto (cliente não aprovou) — somente Proprietário: a mercadoria separada volta ao local de origem. */
 export async function cancelOrder(actor: Actor, id: string, reason: string) {
-  if (!actor.permissions.includes('pos.operate')) throw Errors.forbidden();
+  if (actor.roleCode !== OWNER_ROLE) throw Errors.forbidden('Somente os Proprietários podem cancelar pedidos.');
   return withTransaction(async (db) => {
     const o = (await db.query<{ number: string; status: string; reserve_movement_id: string; created_by: string }>(
       'SELECT number::text, status, reserve_movement_id, created_by FROM pos_orders WHERE id = $1 FOR UPDATE', [id],
     )).rows[0];
     if (!o) throw Errors.notFound('Pedido não encontrado.');
     if (o.status !== 'aberto') throw Errors.conflict(o.status === 'vendido' ? 'Pedido já virou venda: cancele a venda (Proprietário).' : 'Pedido já cancelado.');
-    if (o.created_by !== actor.userId && !actor.permissions.includes('pos.manage') && actor.roleCode !== OWNER_ROLE) {
-      throw Errors.forbidden('Somente quem fez o pedido, o gerente ou o Proprietário pode cancelá-lo.');
-    }
+
     const why = `Pedido nº ${o.number} cancelado: ${reason}`;
     const mv = await reverseMovement(db, elevate(actor, 'stock.adjust'), o.reserve_movement_id, why);
     await db.query(`UPDATE pos_orders SET status = 'cancelado', cancelled_at = now(), cancelled_by = $2, cancel_reason = $3, release_movement_id = $4 WHERE id = $1`,

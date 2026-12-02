@@ -815,3 +815,8 @@ com impacto e estratégia de preservação de dados.
   Caixa › Pedidos › Vendidos/pagos (`POST /pos/sales/:id/emit-nfce`, auditado). Só vale para venda de pedido.
 - Aviso do Proprietário **"Pedidos pagos com nota fiscal pendente"** (com a emissão ligada; crítico a partir de 1 dia), até a
   NFC-e ser autorizada.
+
+## Cancelamentos somente pelos Proprietários (sem migration) (2026-12-02)
+- **Cancelar pedido** do caixa passa a ser só do Proprietário (antes: quem fez o pedido ou o gerente também). Botão oculto para os demais.
+- Já eram só do Proprietário: cancelar venda do caixa (cancela a NFC-e junto), cancelar/alterar venda a cliente (cancela a NF-e),
+  cancelar abertura de caixa. Não há cancelamento de nota separado da venda.

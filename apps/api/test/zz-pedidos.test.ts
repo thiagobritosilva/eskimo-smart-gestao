@@ -64,9 +64,15 @@ describe('Pedido no caixa (pré-venda)', () => {
   it('não aprovado: cancelar volta ao estoque; pedido é imutável', async () => {
     const o = (await call(op.cookie, 'POST', '/pos/orders', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '3' }] })).json();
     const c0 = await qty(central);
-    expect((await call(op.cookie, 'POST', `/pos/orders/${o.id}/cancel`, { reason: 'Cliente não aprovou' })).statusCode).toBe(200);
+    // somente Proprietário cancela pedido (nem quem fez, nem gerente)
+    expect((await call(op.cookie, 'POST', `/pos/orders/${o.id}/cancel`, { reason: 'Cliente não aprovou' })).statusCode).toBe(403);
+    expect(await qty(central)).toBe(c0);
+    expect((await call(owner.cookie, 'POST', `/pos/orders/${o.id}/cancel`, { reason: 'Cliente não aprovou' })).statusCode).toBe(200);
     expect(await qty(central)).toBe(c0 + 3);
-    expect((await call(op.cookie, 'POST', `/pos/orders/${o.id}/cancel`, { reason: 'De novo' })).statusCode).toBe(409);
+    expect((await call(owner.cookie, 'POST', `/pos/orders/${o.id}/cancel`, { reason: 'De novo' })).statusCode).toBe(409);
+    // vendas (e a nota junto) também só o Proprietário cancela
+    const v = (await call(op.cookie, 'POST', '/pos/sales', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '1' }], payments: [{ methodCode: 'pix', amount: '9.00' }] })).json();
+    expect((await call(op.cookie, 'POST', `/pos/sales/${v.id}/cancel`, { reason: 'Operador tentando cancelar' })).statusCode).toBe(403);
     await expect(getPool().query(`UPDATE pos_orders SET total_amount = 1 WHERE id = $1`, [o.id])).rejects.toThrow(/imutável/);
     const alerts = (await call(owner.cookie, 'GET', '/alerts')).json();
     const g = (alerts.groups ?? alerts).find((x: { key: string }) => x.key === 'pos_orders_open');
