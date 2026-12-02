@@ -620,3 +620,13 @@ com impacto e estratégia de preservação de dados.
   pagamento, é só a saída do estoque ao custo (retirada fora do resultado no DRE; brinde como despesa).
 - **Banco:** restrições de `cost_outs` trocadas: `cost_outs_venda_tem_venda` (venda exige venda vinculada) e
   `cost_outs_tem_movimento` (toda baixa tem movimento de estoque ou venda). Nenhum dado alterado.
+
+## 0044_desconto_socios_caixa — "Desconto sócios" no caixa (2026-12-02)
+- **Tabela `pos_owner_authorizations`:** autorização emitida quando um sócio (Proprietário ativo) digita a própria senha no
+  caixa aberto — caixa, sessão, sócio, operador, validade (15 min), IP e venda em que foi usada. Uso único; sem exclusão;
+  só o registro de uso pode ser preenchido, uma vez (trigger).
+- **`sales.owner_discount_by`:** sócio que autorizou o desconto da venda.
+- **Regra:** com a autorização, cada item da venda sai a **preço de custo** (custo médio; desconto por item = preço − custo;
+  custo maior que o preço mantém o preço). Item sem custo bloqueia a venda. Não soma com outro desconto. Não vale em
+  venda lançada depois do fechamento nem em outro caixa. Senha errada é recusada e registrada na auditoria
+  (limite de 5 tentativas por minuto). Recibo e NFC-e mostram o desconto.

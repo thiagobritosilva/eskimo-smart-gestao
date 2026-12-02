@@ -113,6 +113,19 @@ export async function posRoutes(app: FastifyInstance) {
     return svc.searchProducts(q);
   });
 
+  // ----- desconto sócios: senha do sócio no caixa → itens a preço de custo (autorização de uso único, 15 min)
+  app.get('/pos/owners', { preHandler: operate }, async () => svc.listOwnersForDiscount());
+  app.post('/pos/terminals/:id/owner-discount', { preHandler: operate, config: { rateLimit: { max: 5, timeWindow: '1 minute' } } }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    const b = parse(z.object({ ownerId: uuidSchema, password: z.string().min(1, 'Digite a senha do sócio.').max(200), productIds: z.array(uuidSchema).max(300).default([]) }), req.body);
+    return svc.authorizeOwnerDiscount(actorOf(req), id, b, req.ip ?? null);
+  });
+  app.post('/pos/terminals/:id/owner-discount/:authId/costs', { preHandler: operate }, async (req) => {
+    const { id, authId } = parse(z.object({ id: uuidSchema, authId: uuidSchema }), req.params);
+    const b = parse(z.object({ productIds: z.array(uuidSchema).min(1).max(300) }), req.body);
+    return svc.ownerDiscountCosts(actorOf(req), id, authId, b.productIds);
+  });
+
   app.post('/pos/sales', { preHandler: operate }, async (req, reply) => {
     const b = parse(z.object({
       terminalId: uuidSchema,
@@ -123,6 +136,7 @@ export async function posRoutes(app: FastifyInstance) {
       payments: z.array(z.object({ methodCode: z.string().regex(/^[a-z_]+$/), amount: money })).min(1).max(10),
       customerName: z.string().trim().min(2).max(120).nullable().optional(),
       customerDocument: z.string().transform((v) => v.replace(/\D/g, '')).refine((v) => v === '' || /^(\d{11}|\d{14})$/.test(v), 'CPF (11) ou CNPJ (14 dígitos).').transform((v) => v || null).nullable().optional(),
+      ownerAuthorizationId: uuidSchema.nullable().optional(),
     }), req.body);
     const r = await svc.createSale(actorOf(req), b);
     reply.code(r.duplicate ? 200 : 201);

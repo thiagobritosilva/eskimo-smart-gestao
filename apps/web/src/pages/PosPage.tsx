@@ -18,9 +18,11 @@ interface Terminal { id: string; code: string; name: string; is_active: boolean;
 interface State { terminal: Terminal; session: { id: string; number: string; opened_at: string; opened_by: string; opened_by_name: string | null } | null; summary: { sales: number; total: string; cancelled: number; byMethod: { method_code: string; method_name: string; amount: string; count: number }[]; ifood?: { count: number; amount: string } } | null }
 interface Product { id: string; internal_code: string; barcode: string | null; name: string; unit_code: string; sale_price: string | null; is_active: boolean; stock: string }
 interface CartLine { product: Product; qty: number }
+/** Desconto sócios: autorização com a senha do sócio; custos por produto (null = sem custo cadastrado) */
+interface OwnerDiscount { authorizationId: string; ownerName: string; expiresAt: string; costs: Record<string, string | null> }
 interface Payment { methodCode: string; amount: string }
 interface ReceiptData {
-  id: string; number: string; terminal: string; sold_at: string; gross_amount: string; discount_amount: string; net_amount: string; status: string;
+  id: string; number: string; terminal: string; sold_at: string; gross_amount: string; discount_amount: string; net_amount: string; status: string; owner_discount_name?: string | null;
   stock_status: string; stock_pending_reason: string | null; operator_name: string | null; cancel_reason: string | null;
   customer_name: string | null; customer_document: string | null;
   items: { line_no: number; external_code: string; description: string; unit: string | null; quantity: string; unit_price: string; discount_amount: string; net_amount: string }[];
@@ -95,7 +97,7 @@ export function printReceipt(r: ReceiptData, copy = false) {
     <table class="tot">
       <tr><td>Qtd. total de itens</td><td class="r">${num(qtyItems, qtyItems % 1 ? 3 : 0)}</td></tr>
       <tr><td>Total de produtos</td><td class="r">R$ ${num(r.gross_amount)}</td></tr>
-      <tr><td>Descontos</td><td class="r">R$ ${num(r.discount_amount)}</td></tr>
+      <tr><td>Descontos${r.owner_discount_name ? ' (sócios — preço de custo)' : ''}</td><td class="r">R$ ${num(r.discount_amount)}</td></tr>
       <tr class="b"><td>TOTAL</td><td class="r">R$ ${num(r.net_amount)}</td></tr>
       <tr class="b"><td>FORMA DE PAGAMENTO</td><td class="r">VALOR PAGO</td></tr>
       ${pays}
@@ -322,7 +324,8 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   const [code, setCode] = useState('');
   const [msg, setMsg] = useState<{ kind: 'error' | 'warning'; text: string } | null>(null);
   const [discount, setDiscount] = useState<{ value: string; reason: string } | null>(null);
-  const [dialog, setDialog] = useState<null | 'pay' | 'search' | 'discount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood'>(null);
+  const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
+  const [dialog, setDialog] = useState<null | 'pay' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood'>(null);
   const [customer, setCustomer] = useState<{ name: string; document: string } | null>(null);
   // resultado do fechamento: fica na tela mesmo depois que a atualização automática perceber o caixa fechado
   const [closed, setClosed] = useState<{ result: CloseResult; other?: boolean } | null>(null);
@@ -343,7 +346,15 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   useEffect(focus, [focus, cart, dialog]);
 
   const gross = cart.reduce((s, l) => s + Math.round(l.qty * cents(l.product.sale_price ?? 0)), 0);
-  const disc = discount ? cents(toDecimal(discount.value) || '0') : 0;
+  // desconto sócios: cada item ao preço de custo (custo maior que o preço: fica o preço)
+  const unitPrice = (l: CartLine) => {
+    const price = cents(l.product.sale_price ?? 0);
+    const c = ownerDisc?.costs[l.product.id];
+    return ownerDisc && c != null ? Math.min(cents(c), price) : price;
+  };
+  const missingCost = ownerDisc ? cart.filter((l) => ownerDisc.costs[l.product.id] === null) : [];
+  const ownerDiscCents = ownerDisc ? cart.reduce((s, l) => s + Math.round(l.qty * cents(l.product.sale_price ?? 0)) - Math.round(l.qty * unitPrice(l)), 0) : 0;
+  const disc = ownerDisc ? ownerDiscCents : discount ? cents(toDecimal(discount.value) || '0') : 0;
   const total = Math.max(gross - disc, 0);
   const itemsCount = cart.reduce((s, l) => s + l.qty, 0);
 
@@ -351,6 +362,11 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
     if (!p.is_active) return setMsg({ kind: 'error', text: `"${p.name}" está inativo.` });
     if (!p.sale_price || Number(p.sale_price) <= 0) return setMsg({ kind: 'error', text: `"${p.name}" está sem preço de venda. Cadastre o preço em Produtos.` });
     setMsg(Number(p.stock) < qty ? { kind: 'warning', text: `Atenção: o sistema mostra ${formatQty(p.stock)} de "${p.name}" em estoque.` } : null);
+    if (ownerDisc && !(p.id in ownerDisc.costs)) {
+      void api.post<Record<string, string | null>>(`/pos/terminals/${terminalId}/owner-discount/${ownerDisc.authorizationId}/costs`, { productIds: [p.id] })
+        .then((c) => setOwnerDisc((o) => (o ? { ...o, costs: { ...o.costs, ...c } } : o)))
+        .catch((err) => { setOwnerDisc(null); setMsg({ kind: 'warning', text: `${errorMessage(err)} O desconto sócios foi retirado.` }); });
+    }
     setCart((c) => {
       const i = c.findIndex((l) => l.product.id === p.id);
       if (i >= 0) return c.map((l, k) => (k === i ? { ...l, qty: l.qty + qty } : l));
@@ -375,11 +391,12 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   const sale = useMutation({
     mutationFn: (payments: Payment[]) => api.post<ReceiptData & { duplicate: boolean }>('/pos/sales', {
       terminalId, idempotencyKey: saleKey, items: cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty) })),
-      discount: disc ? (disc / 100).toFixed(2) : null, discountReason: discount?.reason || null, payments,
+      discount: !ownerDisc && disc ? (disc / 100).toFixed(2) : null, discountReason: ownerDisc ? null : discount?.reason || null, payments,
+      ownerAuthorizationId: ownerDisc?.authorizationId ?? null,
       customerName: customer?.name.trim() || null, customerDocument: customer?.document.replace(/\D/g, '') || null,
     }),
     onSuccess: (r) => {
-      setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
+      setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
       if (autoPrint) printReceipt(r);
       void qc.invalidateQueries({ queryKey: ['pos'] });
     },
@@ -394,11 +411,11 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       if (e.key === 'F3') { e.preventDefault(); setDialog('price'); }
       if (e.key === 'F10') { e.preventDefault(); setDialog('customer'); }
       if (e.key === 'F4' && cart.length) { e.preventDefault(); sale.reset(); setDialog('pay'); }
-      if (e.key === 'F9' && cart.length) { e.preventDefault(); setDialog('discount'); }
+      if (e.key === 'F9' && cart.length && !ownerDisc) { e.preventDefault(); setDialog('discount'); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dialog, cart.length, sale]);
+  }, [dialog, cart.length, sale, ownerDisc]);
 
   if (state.isLoading) return <div className="flex h-screen items-center justify-center"><Spinner className="h-8 w-8" /></div>;
   if (state.error) return <div className="p-6"><Alert>{errorMessage(state.error)}</Alert><button className="btn-secondary mt-3" onClick={onChangeTerminal}>Trocar de caixa</button></div>;
@@ -452,8 +469,11 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
                         <button className="rounded border p-1" onClick={() => setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: x.qty + 1 } : x)))} aria-label="Mais"><Plus className="h-3.5 w-3.5" /></button>
                       </div>
                     </td>
-                    <td className="px-3 py-2 text-right tabular-nums">{formatMoney(l.product.sale_price!)}</td>
-                    <td className="px-3 py-2 text-right font-semibold tabular-nums">{brl(Math.round(l.qty * cents(l.product.sale_price!)))}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      {ownerDisc && unitPrice(l) < cents(l.product.sale_price!) ? <><div className="text-xs text-slate-400 line-through">{formatMoney(l.product.sale_price!)}</div><div className="font-medium text-brand-700">{brl(unitPrice(l))}</div></> : formatMoney(l.product.sale_price!)}
+                      {ownerDisc && ownerDisc.costs[l.product.id] === null && <div className="text-xs text-red-700">sem custo</div>}
+                    </td>
+                    <td className="px-3 py-2 text-right font-semibold tabular-nums">{brl(Math.round(l.qty * unitPrice(l)))}</td>
                     <td className="px-3 py-2 text-right"><button className="text-slate-400 hover:text-red-600" onClick={() => setCart((c) => c.filter((x) => x.product.id !== l.product.id))} aria-label="Remover"><Trash2 className="h-4 w-4" /></button></td>
                   </tr>
                 ))}
@@ -465,17 +485,25 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
         <aside className="flex flex-col gap-3">
           <div className="rounded-xl bg-white p-4 shadow-sm">
             <div className="flex justify-between text-sm text-slate-500"><span>{formatQty(String(itemsCount))} item(ns)</span><span>Subtotal {brl(gross)}</span></div>
-            {disc > 0 && <div className="flex justify-between text-sm text-brand-700"><span>Desconto ({discount?.reason})</span><span>−{brl(disc)}</span></div>}
+            {disc > 0 && <div className="flex justify-between text-sm text-brand-700"><span>{ownerDisc ? `Desconto sócios — custo (${ownerDisc.ownerName})` : `Desconto (${discount?.reason})`}</span><span>−{brl(disc)}</span></div>}
+            {ownerDisc && (
+              <div className="mt-2 rounded-lg border border-brand-200 bg-brand-50 p-2 text-xs text-brand-800">
+                Itens a preço de custo, autorizado por <b>{ownerDisc.ownerName}</b> (vale para esta venda).
+                {missingCost.length > 0 && <div className="mt-1 text-red-700">Sem custo cadastrado: {missingCost.map((l) => l.product.name).join(', ')} — remova o item para finalizar.</div>}
+                <button className="ml-1 underline" onClick={() => setOwnerDisc(null)}>Remover desconto</button>
+              </div>
+            )}
             <div className="mt-2 text-xs uppercase text-slate-500">Total</div>
             <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(total)}</div>
           </div>
-          <button className="btn-primary h-16 text-xl" disabled={!cart.length} onClick={() => { sale.reset(); setDialog('pay'); }}>Finalizar (F4)</button>
+          <button className="btn-primary h-16 text-xl" disabled={!cart.length || missingCost.length > 0} onClick={() => { sale.reset(); setDialog('pay'); }}>Finalizar (F4)</button>
           <button className={clsx('btn-secondary justify-start', customer && 'border-brand-300 text-brand-700')} onClick={() => setDialog('customer')}>
             <UserRound className="h-4 w-4" /> {customer ? [customer.name, customer.document].filter(Boolean).join(' · ') : 'Cliente: consumidor não identificado (F10)'}
           </button>
           <div className="grid grid-cols-2 gap-2">
-            <button className="btn-secondary" disabled={!cart.length} onClick={() => setDialog('discount')}>Desconto (F9)</button>
-            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm('Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setMsg(null); } }}>Limpar venda</button>
+            <button className="btn-secondary" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('discount')}>Desconto (F9)</button>
+            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm('Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); } }}>Limpar venda</button>
+            <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `Desconto sócios ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
           </div>
           {st.summary && (
             <div className="rounded-xl bg-white p-4 text-sm shadow-sm">
@@ -507,6 +535,9 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       </Modal>
       <Modal open={dialog === 'discount'} title="Desconto" onClose={() => setDialog(null)}>
         {dialog === 'discount' && <DiscountForm gross={gross} owner={owner} initial={discount} onSave={(d) => { setDiscount(d); setDialog(null); }} />}
+      </Modal>
+      <Modal open={dialog === 'ownerDiscount'} title="Desconto sócios — preço de custo" dismissible={false} onClose={() => setDialog(null)}>
+        {dialog === 'ownerDiscount' && <OwnerDiscountForm terminalId={terminalId} productIds={cart.map((l) => l.product.id)} onDone={(d) => { if (d) { setOwnerDisc(d); setDiscount(null); } setDialog(null); }} />}
       </Modal>
       <Modal open={dialog === 'receipt'} title="Venda finalizada" onClose={() => setDialog(null)}>
         {dialog === 'receipt' && receipt && <ReceiptView r={receipt} onClose={() => setDialog(null)} />}
@@ -661,6 +692,35 @@ function CustomerForm({ initial, onSave }: { initial: { name: string; document: 
       <Field label="CPF ou CNPJ"><input className="input" inputMode="numeric" value={document} onChange={(e) => setDocument(e.target.value)} /></Field>
       {invalid && <Alert kind="warning">CPF tem 11 dígitos e CNPJ tem 14.</Alert>}
       <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => onSave(null)}>Consumidor não identificado</button><button className="btn-primary" disabled={invalid || (!!name.trim() && name.trim().length < 2)}>Salvar</button></div>
+    </form>
+  );
+}
+
+/** O sócio escolhe o nome e digita a própria senha (não fica salva em lugar nenhum). */
+function OwnerDiscountForm({ terminalId, productIds, onDone }: { terminalId: string; productIds: string[]; onDone: (d: OwnerDiscount | null) => void }) {
+  const owners = useQuery({ queryKey: ['pos', 'owners'], queryFn: () => api.get<{ id: string; name: string }[]>('/pos/owners') });
+  const [ownerId, setOwnerId] = useState('');
+  const [password, setPassword] = useState('');
+  const m = useMutation({
+    mutationFn: () => api.post<OwnerDiscount>(`/pos/terminals/${terminalId}/owner-discount`, { ownerId: ownerId || owners.data?.[0]?.id, password, productIds }),
+    onSuccess: (d) => { setPassword(''); onDone(d); },
+    onError: () => setPassword(''),
+  });
+  if (owners.isLoading) return <Spinner />;
+  return (
+    <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); if (password) m.mutate(); }} autoComplete="off">
+      <p className="text-slate-600">Os itens desta venda saem a <b>preço de custo</b>. Só um sócio pode autorizar, digitando a própria senha do sistema. A autorização vale para <b>uma venda</b>, neste caixa, por 15 minutos, e fica registrada.</p>
+      <Field label="Sócio que autoriza">
+        <select className="input" value={ownerId || owners.data?.[0]?.id || ''} onChange={(e) => setOwnerId(e.target.value)}>
+          {(owners.data ?? []).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Senha do sócio"><input type="password" className="input" autoFocus autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-secondary" onClick={() => onDone(null)}>Cancelar</button>
+        <button className="btn-primary" disabled={!password || m.isPending}>Autorizar</button>
+      </div>
     </form>
   );
 }

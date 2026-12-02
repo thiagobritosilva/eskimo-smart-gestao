@@ -3,6 +3,7 @@ import { getPool, withTransaction } from '../../db/pool.js';
 import { requireOwnerActor } from '../../lib/actor.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
+import { verifyPassword } from '../../lib/crypto.js';
 import { fromCents, toCents, todaySP } from '../../lib/money.js';
 import { OWNER_ROLE } from '../auth/permissions.js';
 import {
@@ -359,8 +360,77 @@ export interface SaleInput {
   /** opcional: só quando o cliente pede identificação no recibo */
   customerName?: string | null;
   customerDocument?: string | null;
+  /** desconto sócios: autorização (senha do sócio) — itens a preço de custo */
+  ownerAuthorizationId?: string | null;
   /** venda lançada DEPOIS do fechamento, no caixa daquele dia (só financeiro/Proprietário) */
   late?: { sessionId: string; soldAt: string; reason: string } | null;
+}
+
+// ------------------------------------------------------------------ desconto sócios (preço de custo com senha do sócio)
+const OWNER_AUTH_MINUTES = 15;
+const unitCostCents = (avgCost: string | null) => (avgCost && Number(avgCost) > 0 ? Math.round(Number(avgCost) * 100) : null);
+
+/** Sócios (Proprietários ativos) que podem autorizar o desconto — só nomes. */
+export async function listOwnersForDiscount() {
+  const { rows } = await getPool().query(
+    `SELECT u.id, u.name FROM users u JOIN roles r ON r.id = u.role_id
+     WHERE r.code = $1 AND u.is_active AND u.deleted_at IS NULL ORDER BY u.name`, [OWNER_ROLE],
+  );
+  return rows;
+}
+
+/** Custos (preço de custo por unidade, em reais) dos produtos, para uma autorização válida deste caixa. */
+async function costsFor(db: Parameters<typeof allocateSale>[0] | ReturnType<typeof getPool>, productIds: string[]) {
+  if (!productIds.length) return {};
+  const { rows } = await db.query<{ id: string; avg_cost: string | null }>('SELECT id, avg_cost::text FROM products WHERE id = ANY($1::uuid[])', [productIds]);
+  return Object.fromEntries(rows.map((r) => [r.id, unitCostCents(r.avg_cost) != null ? fromCents(unitCostCents(r.avg_cost)!) : null]));
+}
+
+async function validAuthorization(db: Parameters<typeof allocateSale>[0] | ReturnType<typeof getPool>, authId: string, terminalId: string, lock = false) {
+  const a = (await db.query<{ id: string; owner_id: string; owner_name: string; terminal_id: string; expires_at: Date; used_sale_id: string | null; active: boolean }>(
+    `SELECT a.id, a.owner_id, u.name AS owner_name, a.terminal_id, a.expires_at, a.used_sale_id,
+            (u.is_active AND u.deleted_at IS NULL AND r.code = $2) AS active
+     FROM pos_owner_authorizations a JOIN users u ON u.id = a.owner_id JOIN roles r ON r.id = u.role_id
+     WHERE a.id = $1 ${lock ? 'FOR UPDATE OF a' : ''}`, [authId, OWNER_ROLE],
+  )).rows[0];
+  if (!a || a.terminal_id !== terminalId) throw Errors.businessRule('Autorização de desconto sócios inválida para este caixa.');
+  if (a.used_sale_id) throw Errors.businessRule('Esta autorização de desconto sócios já foi usada. Peça a senha do sócio de novo.');
+  if (a.expires_at.getTime() < Date.now()) throw Errors.businessRule('A autorização de desconto sócios expirou (15 minutos). Peça a senha do sócio de novo.');
+  if (!a.active) throw Errors.businessRule('O sócio que autorizou não está mais ativo.');
+  return a;
+}
+
+/** O sócio digita a própria senha no caixa: gera autorização de uso único (15 min, só este caixa). */
+export async function authorizeOwnerDiscount(actor: Actor, terminalId: string, input: { ownerId: string; password: string; productIds: string[] }, ip: string | null) {
+  need(actor, 'pos.operate');
+  const db = getPool();
+  const { terminal, session } = await terminalWithSession(db, terminalId);
+  if (!session) throw Errors.businessRule('Abra o caixa antes de usar o desconto sócios.');
+  const u = (await db.query<{ id: string; name: string; password_hash: string; locked_until: Date | null; ok: boolean }>(
+    `SELECT u.id, u.name, u.password_hash, u.locked_until, (u.is_active AND u.deleted_at IS NULL AND r.code = $2) AS ok
+     FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1`, [input.ownerId, OWNER_ROLE],
+  )).rows[0];
+  if (!u || !u.ok) throw Errors.badRequest('Escolha um sócio (Proprietário) ativo.');
+  if (u.locked_until && u.locked_until > new Date()) throw Errors.locked('O acesso deste sócio está bloqueado por tentativas erradas. Tente mais tarde.');
+  if (!(await verifyPassword(u.password_hash, input.password))) {
+    await writeAudit(db, actor.audit, { action: 'pos.owner_discount_denied', entity: 'user', entityId: u.id, metadata: { terminal: terminal.code } });
+    throw Errors.businessRule('Senha do sócio incorreta.');
+  }
+  const a = (await db.query<{ id: string; expires_at: string }>(
+    `INSERT INTO pos_owner_authorizations (terminal_id, session_id, owner_id, requested_by, expires_at, ip)
+     VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5), $6) RETURNING id, expires_at`,
+    [terminal.id, session.id, u.id, actor.userId, OWNER_AUTH_MINUTES, ip],
+  )).rows[0]!;
+  await writeAudit(db, actor.audit, { action: 'pos.owner_discount_authorized', entity: 'pos_owner_authorization', entityId: a.id, metadata: { owner: u.name, terminal: terminal.code, session: session.number } });
+  return { authorizationId: a.id, ownerName: u.name, expiresAt: a.expires_at, costs: await costsFor(db, input.productIds) };
+}
+
+/** Custos de itens bipados depois da autorização. */
+export async function ownerDiscountCosts(actor: Actor, terminalId: string, authId: string, productIds: string[]) {
+  need(actor, 'pos.operate');
+  const db = getPool();
+  await validAuthorization(db, authId, terminalId);
+  return costsFor(db, productIds);
 }
 
 export async function createSale(actor: Actor, input: SaleInput) {
@@ -408,8 +478,8 @@ export async function createSale(actor: Actor, input: SaleInput) {
 
     // preços SEMPRE do cadastro
     const ids = [...new Set(input.items.map((i) => i.productId))];
-    const prods = new Map((await db.query<{ id: string; internal_code: string; barcode: string | null; name: string; unit_code: string; sale_price: string | null; is_active: boolean }>(
-      `SELECT id, internal_code, barcode, name, unit_code, sale_price::text, is_active FROM products WHERE id = ANY($1::uuid[])`, [ids],
+    const prods = new Map((await db.query<{ id: string; internal_code: string; barcode: string | null; name: string; unit_code: string; sale_price: string | null; is_active: boolean; avg_cost: string | null }>(
+      `SELECT id, internal_code, barcode, name, unit_code, sale_price::text, is_active, avg_cost::text FROM products WHERE id = ANY($1::uuid[])`, [ids],
     )).rows.map((p) => [p.id, p]));
     let gross = 0;
     const lines = input.items.map((it, idx) => {
@@ -424,10 +494,24 @@ export async function createSale(actor: Actor, input: SaleInput) {
       gross += lineCents;
       return { no: idx + 1, p, quantity: it.quantity, unitPrice: p.sale_price, lineCents };
     });
-    const discount = input.discount ? toCents(input.discount, 'desconto') : 0;
+    // desconto sócios: cada item ao preço de custo (desconto = preço de venda − custo, por item)
+    let ownerAuth: Awaited<ReturnType<typeof validAuthorization>> | null = null;
+    let lineDiscounts: number[] | null = null;
+    if (input.ownerAuthorizationId) {
+      if (input.late) throw Errors.businessRule('Desconto sócios não se aplica a venda lançada depois do fechamento.');
+      if (input.discount && toCents(input.discount) > 0) throw Errors.businessRule('Desconto sócios não se soma a outro desconto.');
+      ownerAuth = await validAuthorization(db, input.ownerAuthorizationId, terminal.id, true);
+      lineDiscounts = lines.map((l) => {
+        const c = unitCostCents(l.p.avg_cost);
+        if (c == null) throw Errors.businessRule(`"${l.p.name}" está sem custo no estoque: não dá para vender a preço de custo. Remova o item ou venda pelo preço normal.`);
+        const costLine = Math.round(Number(l.quantity) * c);
+        return Math.max(l.lineCents - costLine, 0); // custo maior que o preço: fica o preço de venda
+      });
+    }
+    const discount = lineDiscounts ? lineDiscounts.reduce((t, d) => t + d, 0) : input.discount ? toCents(input.discount, 'desconto') : 0;
     if (discount > gross) throw Errors.businessRule('Desconto maior que o total da venda.');
-    if (discount > 0 && !input.discountReason?.trim()) throw Errors.badRequest('Informe o motivo do desconto.');
-    if (discount > 0 && discount * 100 > gross * MAX_OPERATOR_DISCOUNT && actor.roleCode !== OWNER_ROLE) {
+    if (discount > 0 && !ownerAuth && !input.discountReason?.trim()) throw Errors.badRequest('Informe o motivo do desconto.');
+    if (discount > 0 && !ownerAuth && discount * 100 > gross * MAX_OPERATOR_DISCOUNT && actor.roleCode !== OWNER_ROLE) {
       throw Errors.forbidden(`Desconto acima de ${MAX_OPERATOR_DISCOUNT}% exige o Proprietário.`);
     }
     const net = gross - discount;
@@ -460,10 +544,10 @@ export async function createSale(actor: Actor, input: SaleInput) {
         terminal.id, session.id, actor.userId, input.customerName?.trim() || null, input.customerDocument || null,
         soldAt, input.late?.reason.trim() ?? null],
     );
-    // desconto rateado proporcionalmente nas linhas (centavos na última)
+    // desconto rateado proporcionalmente nas linhas (centavos na última); desconto sócios: o de cada item
     let left = discount;
     for (const [i, l] of lines.entries()) {
-      const d = i === lines.length - 1 ? left : Math.floor((discount * l.lineCents) / Math.max(gross, 1));
+      const d = lineDiscounts ? lineDiscounts[i]! : i === lines.length - 1 ? left : Math.floor((discount * l.lineCents) / Math.max(gross, 1));
       left -= d;
       await db.query(
         `INSERT INTO sale_items (sale_id, line_no, external_code, ean, description, unit, quantity, unit_price, gross_amount, discount_amount, net_amount, product_id)
@@ -493,11 +577,15 @@ export async function createSale(actor: Actor, input: SaleInput) {
       );
     }
     if (nonCash === 0) await db.query('UPDATE sales SET consolidated_at = now() WHERE id = $1', [saleId]);
+    if (ownerAuth) {
+      await db.query('UPDATE pos_owner_authorizations SET used_sale_id = $2, used_at = now() WHERE id = $1', [ownerAuth.id, saleId]);
+      await db.query('UPDATE sales SET owner_discount_by = $2 WHERE id = $1', [saleId, ownerAuth.owner_id]);
+    }
 
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, {
       action: input.late ? 'pos.sale_late' : 'pos.sale', entity: 'sale', entityId: saleId,
-      metadata: { late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: input.discountReason ?? null, payments: input.payments, change: fromCents(change), stock },
+      metadata: { late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
     });
     return { saleId, duplicate: false };
   });
@@ -512,7 +600,7 @@ export async function getSaleReceipt(saleId: string) {
   const s = (await db.query(
     `SELECT s.id, s.document_number AS number, s.document_series AS terminal, s.sold_at, s.gross_amount::text, s.discount_amount::text,
             s.net_amount::text, s.status, s.stock_status, s.stock_pending_reason, s.operator_name, s.cancel_reason, s.cancelled_at,
-            s.customer_name, s.customer_document
+            s.customer_name, s.customer_document, (SELECT u.name FROM users u WHERE u.id = s.owner_discount_by) AS owner_discount_name
      FROM sales s WHERE s.id = $1 AND s.document_model IN ('CAIXA', 'CUSTO')`, [saleId],
   )).rows[0];
   if (!s) throw Errors.notFound('Venda não encontrada.');
