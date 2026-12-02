@@ -6,6 +6,7 @@ import { getPool } from '../../db/pool.js';
 import { Errors } from '../../lib/errors.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './pos.service.js';
+import * as orders from './orders.service.js';
 
 const money = z.union([z.string(), z.number()]).transform((v) => String(v).trim()).refine((v) => /^\d{1,10}(\.\d{1,2})?$/.test(v), 'Valor inválido.');
 const idParams = z.object({ id: uuidSchema });
@@ -153,10 +154,34 @@ export async function posRoutes(app: FastifyInstance) {
       customerName: z.string().trim().min(2).max(120).nullable().optional(),
       customerDocument: z.string().transform((v) => v.replace(/\D/g, '')).refine((v) => v === '' || /^(\d{11}|\d{14})$/.test(v), 'CPF (11) ou CNPJ (14 dígitos).').transform((v) => v || null).nullable().optional(),
       ownerAuthorizationId: uuidSchema.nullable().optional(),
+      orderId: uuidSchema.nullable().optional(),
     }), req.body);
     const r = await svc.createSale(actorOf(req), b);
     reply.code(r.duplicate ? 200 : 201);
     return r;
+  });
+  // pedido (pré-venda): separa a mercadoria; vira venda no caixa quando o cliente aprovar
+  app.post('/pos/orders', { preHandler: operate }, async (req, reply) => {
+    const b = parse(z.object({
+      terminalId: uuidSchema,
+      idempotencyKey: z.string().min(8).max(100),
+      items: z.array(z.object({ productId: uuidSchema, quantity: z.string().regex(/^\d{1,9}(\.\d{1,3})?$/, 'Quantidade inválida.') })).min(1).max(300),
+      customerName: z.string().trim().min(2, 'Nome do cliente: ao menos 2 letras.').max(120).nullable().optional(),
+      customerDocument: z.string().transform((v) => v.replace(/\D/g, '')).refine((v) => v === '' || /^(\d{11}|\d{14})$/.test(v), 'CPF (11) ou CNPJ (14 dígitos).').transform((v) => v || null).nullable().optional(),
+      customerPhone: z.string().trim().max(30).nullable().optional(),
+      notes: z.string().trim().max(500).nullable().optional(),
+    }), req.body);
+    const r = await orders.createOrder(actorOf(req), b);
+    reply.code(r.duplicate ? 200 : 201);
+    return r;
+  });
+  app.get('/pos/orders', { preHandler: operate }, async (req) =>
+    orders.listOrders(parse(z.object({ status: z.enum(['aberto', 'vendido', 'cancelado', 'todos']).default('aberto') }), req.query).status));
+  app.get('/pos/orders/:id', { preHandler: operate }, async (req) => orders.getOrder(parse(idParams, req.params).id));
+  app.post('/pos/orders/:id/cancel', { preHandler: operate }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    const b = parse(z.object({ reason: z.string().trim().min(3, 'Informe o motivo.').max(300) }), req.body);
+    return orders.cancelOrder(actorOf(req), id, b.reason);
   });
   app.get('/pos/sales/:id', { preHandler: operate }, async (req) => svc.getSaleReceipt(parse(idParams, req.params).id));
   app.post('/pos/sales/:id/cancel', { preHandler: operate }, async (req) => {

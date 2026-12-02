@@ -335,6 +335,22 @@ async function wholesaleWithoutNfe(db: Queryable): Promise<AlertGroup[]> {
   }];
 }
 
+/** Pedidos (pré-venda) com mercadoria separada aguardando o cliente. */
+async function openOrders(db: Queryable): Promise<AlertGroup[]> {
+  const { rows } = await db.query<{ id: string; number: string; customer: string | null; total: string; day: string; days: number }>(
+    `SELECT o.id, o.number::text, o.customer_name AS customer, o.total_amount::text AS total, (o.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS day,
+            ((now() AT TIME ZONE 'America/Sao_Paulo')::date - (o.created_at AT TIME ZONE 'America/Sao_Paulo')::date)::int AS days
+     FROM pos_orders o WHERE o.status = 'aberto' ORDER BY o.created_at`,
+  );
+  if (!rows.length) return [];
+  return [{
+    key: 'pos_orders_open', title: 'Pedidos separados aguardando o cliente', severity: rows.some((r) => r.days >= 3) ? 'atencao' : 'info',
+    description: 'Mercadoria separada no estoque ("Separado para pedidos"). Aprovado: passe no caixa (venda + NFC-e). Não aprovado: cancele para voltar ao estoque.',
+    count: rows.length, link: '/caixa',
+    rows: rows.slice(0, LIMIT).map((r) => ({ id: r.id, label: `Pedido nº ${r.number}${r.customer ? ` · ${r.customer}` : ''}`, detail: r.days ? `há ${r.days} dia(s)` : 'hoje', value: r.total, date: r.day, link: '/caixa', severity: (r.days >= 3 ? 'atencao' : 'info') as Severity })),
+  }];
+}
+
 async function cartsLate(db: Queryable): Promise<AlertGroup[]> {
   const { rows } = await db.query<{ id: string; code: string; renter_name: string; expected_return: string; days: number }>(
     `SELECT r.id, l.code, r.renter_name, r.expected_return::text, ($1::date - r.expected_return)::int AS days
@@ -411,7 +427,7 @@ export async function listAlerts(db: Queryable, permissions: string[], isOwner =
   }
   if (can('stock.view')) groups.push(...(await stockAlerts(db, params)), ...(await cartsLate(db)));
   if (can('products.view')) groups.push(...(await productsNeedGtin(db)));
-  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)), ...(await wholesaleWithoutNfe(db)));
+  if (isOwner) groups.push(...(await signupsPending(db)), ...(await timeAdjustmentsPending(db)), ...(await timePunchesIncomplete(db)), ...(await fiscalIssues(db)), ...(await cashierNotes(db)), ...(await wholesaleWithoutNfe(db)), ...(await openOrders(db)));
   if (can('sales.view')) groups.push(...(await pdvIssues(db)));
   groups.sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
   const actionable = groups.filter((g) => g.severity !== 'info');

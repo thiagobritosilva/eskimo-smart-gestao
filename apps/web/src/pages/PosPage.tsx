@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Banknote, Bike, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Settings2, Tag, Trash2, UserRound, X } from 'lucide-react';
+import { ArrowLeft, Banknote, Bike, ClipboardList, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Settings2, Tag, Trash2, UserRound, X } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
@@ -11,6 +11,7 @@ import { Alert, Field, Logo, Modal, Spinner } from '../components/ui';
 import { CashReportView, printCashReport, type CashReport } from '../components/cash-report';
 import { OrderForm } from './IfoodPage';
 import { SaleNoteForm, type SaleNote } from '../components/sale-notes';
+import { NewOrderForm, OrdersList, type PosOrder } from '../components/pos-orders';
 import { printNfce, type FiscalDoc } from '../components/nfce-danfe';
 import { printHtml } from '../lib/print';
 
@@ -323,7 +324,9 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   const [msg, setMsg] = useState<{ kind: 'error' | 'warning'; text: string } | null>(null);
   const [discount, setDiscount] = useState<{ value: string; reason: string } | null>(null);
   const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
-  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart'>(null);
+  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders'>(null);
+  // pedido aprovado carregado no caixa: itens e preços travados (do pedido)
+  const [order, setOrder] = useState<{ id: string; number: string } | null>(null);
   const [customer, setCustomer] = useState<{ name: string; document: string } | null>(null);
   // resultado do fechamento: fica na tela mesmo depois que a atualização automática perceber o caixa fechado
   const [closed, setClosed] = useState<{ result: CloseResult; other?: boolean } | null>(null);
@@ -357,6 +360,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   const itemsCount = cart.reduce((s, l) => s + l.qty, 0);
 
   const addProduct = (p: Product, qty: number) => {
+    if (order) return setMsg({ kind: 'error', text: `Pedido nº ${order.number} carregado: os itens são os do pedido aprovado. Para mudar, cancele o pedido e faça outro (ou limpe a venda).` });
     if (!p.is_active) return setMsg({ kind: 'error', text: `"${p.name}" está inativo.` });
     if (!p.sale_price || Number(p.sale_price) <= 0) return setMsg({ kind: 'error', text: `"${p.name}" está sem preço de venda. Cadastre o preço em Produtos.` });
     setMsg(Number(p.stock) < qty ? { kind: 'warning', text: `Atenção: o sistema mostra ${formatQty(p.stock)} de "${p.name}" em estoque.` } : null);
@@ -392,8 +396,10 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       discount: !ownerDisc && disc ? (disc / 100).toFixed(2) : null, discountReason: ownerDisc ? null : discount?.reason || null, payments,
       ownerAuthorizationId: ownerDisc?.authorizationId ?? null,
       customerName: customer?.name.trim() || null, customerDocument: customer?.document.replace(/\D/g, '') || null,
+      orderId: order?.id ?? null,
     }),
     onSuccess: (r) => {
+      setOrder(null);
       setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
       if (autoPrint) printReceipt(r);
       void qc.invalidateQueries({ queryKey: ['pos'] });
@@ -412,6 +418,14 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
     },
     onError: (err) => setMsg({ kind: 'error', text: errorMessage(err) }),
   });
+  const chargeOrder = (o: PosOrder) => {
+    setOwnerDisc(null); setDiscount(null);
+    setCart(o.items.map((i) => ({ product: { id: i.product_id, internal_code: i.internal_code, barcode: null, name: i.name, unit_code: i.unit_code, sale_price: i.unit_price, is_active: true, stock: i.quantity }, qty: Number(i.quantity) })));
+    setCustomer(o.customer_name || o.customer_document ? { name: o.customer_name ?? '', document: o.customer_document ?? '' } : null);
+    setOrder({ id: o.id, number: o.number }); setSaleKey(crypto.randomUUID());
+    setMsg({ kind: 'warning', text: `Pedido nº ${o.number} carregado (mercadoria já separada). Confira e finalize: pagamento e nota fiscal saem agora.` });
+    setDialog(null);
+  };
   const startCheckout = () => {
     if (!cart.length || missingCost.length > 0) return;
     if (ownerDisc?.mode === 'degustacao') { if (!tasting.isPending && confirm(`Registrar a retirada para DEGUSTAÇÃO destes itens (a preço de custo, sem pagamento)?`)) tasting.mutate(); return; }
@@ -452,6 +466,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
         <div className="ml-auto flex items-center gap-1 text-sm">
           <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('price')}><Tag className="mr-1 inline h-4 w-4" /> Consultar preço (F3)</button>
           {can('ifood.operate') && <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('ifood')}><Bike className="mr-1 inline h-4 w-4" /> Pedido iFood</button>}
+          <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('orders')}><ClipboardList className="mr-1 inline h-4 w-4" /> Pedidos</button>
           <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('sales')}><Receipt className="mr-1 inline h-4 w-4" /> Vendas</button>
           {owner && !st.summary?.sales && !st.summary?.cancelled && <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('cancelOpening')}><X className="mr-1 inline h-4 w-4" /> Cancelar abertura</button>}
           <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('close')}><LogOut className="mr-1 inline h-4 w-4" /> Fechar caixa</button>
@@ -481,9 +496,9 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
                     <td className="px-3 py-2"><div className="font-medium text-ink-900">{l.product.name}</div><div className="text-xs text-slate-400">{l.product.barcode ?? l.product.internal_code}</div></td>
                     <td className="px-3 py-2">
                       <div className="flex items-center justify-center gap-1">
-                        <button className="rounded border p-1" onClick={() => setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: Math.max(1, x.qty - 1) } : x)))} aria-label="Menos"><Minus className="h-3.5 w-3.5" /></button>
+                        <button className="rounded border p-1 disabled:opacity-30" disabled={!!order} onClick={() => setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: Math.max(1, x.qty - 1) } : x)))} aria-label="Menos"><Minus className="h-3.5 w-3.5" /></button>
                         <span className="w-10 text-center text-base font-semibold">{l.qty}</span>
-                        <button className="rounded border p-1" onClick={() => setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: x.qty + 1 } : x)))} aria-label="Mais"><Plus className="h-3.5 w-3.5" /></button>
+                        <button className="rounded border p-1 disabled:opacity-30" disabled={!!order} onClick={() => setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: x.qty + 1 } : x)))} aria-label="Mais"><Plus className="h-3.5 w-3.5" /></button>
                       </div>
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">
@@ -491,7 +506,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
                       {ownerDisc && ownerDisc.costs[l.product.id] === null && <div className="text-xs text-red-700">sem custo</div>}
                     </td>
                     <td className="px-3 py-2 text-right font-semibold tabular-nums">{brl(Math.round(l.qty * unitPrice(l)))}</td>
-                    <td className="px-3 py-2 text-right"><button className="text-slate-400 hover:text-red-600" onClick={() => setCart((c) => c.filter((x) => x.product.id !== l.product.id))} aria-label="Remover"><Trash2 className="h-4 w-4" /></button></td>
+                    <td className="px-3 py-2 text-right"><button className="text-slate-400 hover:text-red-600 disabled:opacity-30" disabled={!!order} onClick={() => setCart((c) => c.filter((x) => x.product.id !== l.product.id))} aria-label="Remover"><Trash2 className="h-4 w-4" /></button></td>
                   </tr>
                 ))}
                 {!cart.length && <tr><td colSpan={6} className="py-16 text-center text-slate-400"><ScanBarcode className="mx-auto mb-2 h-10 w-10" />Passe o primeiro produto no leitor</td></tr>}
@@ -512,6 +527,7 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
                 <button className="ml-1 underline" onClick={() => setOwnerDisc(null)}>Remover desconto</button>
               </div>
             )}
+            {order && <div className="mt-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-xs text-emerald-900"><b>Pedido nº {order.number}</b> aprovado — itens e preços do pedido (mercadoria já separada).</div>}
             <div className="mt-2 text-xs uppercase text-slate-500">Total</div>
             <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(total)}</div>
           </div>
@@ -521,9 +537,10 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
           </button>
           <div className="grid grid-cols-2 gap-2">
             <button className="btn-secondary" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('discount')}>Desconto (F9)</button>
-            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm('Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); } }}>Limpar venda</button>
-            <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
-            {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
+            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm(order ? `Tirar o pedido nº ${order.number} do caixa? (O pedido continua separado; cancele em Pedidos se o cliente desistiu.)` : 'Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); setOrder(null); setCustomer(null); } }}>Limpar venda</button>
+            <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} disabled={!!order} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
+            <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!discount} onClick={() => setDialog('newOrder')} title="Separa a mercadoria para o cliente aprovar; sem pagamento e sem nota"><ClipboardList className="h-4 w-4" /> Gerar pedido (cliente aprovar)</button>
+            {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
           </div>
           {st.summary && (
             <div className="rounded-xl bg-white p-4 text-sm shadow-sm">
@@ -567,6 +584,13 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
       </Modal>
       <Modal open={dialog === 'sales'} size="lg" title="Vendas desta sessão" onClose={() => setDialog(null)}>
         {dialog === 'sales' && <SessionSales terminalId={terminalId} owner={owner} />}
+      </Modal>
+      <Modal open={dialog === 'newOrder'} size="lg" title="Gerar pedido para o cliente aprovar" dismissible={false} onClose={() => setDialog(null)}>
+        {dialog === 'newOrder' && <NewOrderForm terminalId={terminalId} initialCustomer={customer} items={cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty) }))}
+          onDone={(o) => { setDialog(null); if (o) { setCart([]); setCustomer(null); setMsg({ kind: 'warning', text: `Pedido nº ${o.number} gerado: mercadoria separada (${formatMoney(o.total_amount)}). Quando o cliente aprovar, abra Pedidos › Passar no caixa.` }); void qc.invalidateQueries({ queryKey: ['pos'] }); } }} />}
+      </Modal>
+      <Modal open={dialog === 'orders'} size="xl" title="Pedidos (pré-venda)" onClose={() => setDialog(null)}>
+        {dialog === 'orders' && <OrdersList onCharge={(o) => { if (cart.length && !order && !confirm('Há itens no caixa. Substituir pelos itens do pedido?')) return; chargeOrder(o); }} />}
       </Modal>
       <Modal open={dialog === 'ifoodCart'} size="lg" title="Finalizar como pedido iFood" dismissible={false} onClose={() => setDialog(null)}>
         {dialog === 'ifoodCart' && <IfoodFromCart cart={cart} onDone={(code) => { setDialog(null); if (code) { setCart([]); setDiscount(null); setCustomer(null); setMsg({ kind: 'warning', text: `Pedido iFood ${code} lançado: estoque baixado. O dinheiro vem no repasse do iFood (não entra na gaveta).` }); void state.refetch(); } }} />}

@@ -13,6 +13,7 @@ import { allocateSale } from '../pdv/pdv.service.js';
 import { createCostOut } from '../costout/costout.service.js';
 import { cancelDocumentInDb, documentForSale, emitForSale } from '../fiscal/nfce.service.js';
 import { reverseMovement, type Actor } from '../stock/stock.service.js';
+import { lockOrderForSale } from './orders.service.js';
 
 /**
  * Frente de caixa (PDV próprio).
@@ -386,6 +387,8 @@ export interface SaleInput {
   ownerAuthorizationId?: string | null;
   /** venda lançada DEPOIS do fechamento, no caixa daquele dia (só financeiro/Proprietário) */
   late?: { sessionId: string; soldAt: string; reason: string } | null;
+  /** pedido (pré-venda) aprovado pelo cliente: a venda usa os itens e preços do pedido e baixa do local "Separado" */
+  orderId?: string | null;
 }
 
 // ------------------------------------------------------------------ desconto sócios (preço de custo com senha do sócio)
@@ -532,7 +535,16 @@ export async function createSale(actor: Actor, input: SaleInput) {
     }
     if (!session) throw Errors.businessRule('Caixa sem sessão.');
 
-    // preços SEMPRE do cadastro
+    // pedido aprovado: itens e preços do pedido (o que o cliente aprovou); mercadoria já separada
+    const order = input.orderId ? await lockOrderForSale(db, input.orderId) : null;
+    if (order) {
+      if (input.late) throw Errors.businessRule('Pedido não pode ser lançado depois do fechamento do caixa.');
+      if (input.ownerAuthorizationId) throw Errors.businessRule('Desconto sócios não se aplica a pedido.');
+      input = { ...input, items: order.items.map((i) => ({ productId: i.product_id, quantity: i.quantity })),
+        customerName: input.customerName ?? order.customer_name, customerDocument: input.customerDocument ?? order.customer_document };
+    }
+    const orderPrice = new Map(order?.items.map((i) => [i.product_id, i.unit_price]) ?? []);
+    // preços SEMPRE do cadastro (exceto pedido aprovado: preço do pedido)
     const ids = [...new Set(input.items.map((i) => i.productId))];
     const prods = new Map((await db.query<{ id: string; internal_code: string; barcode: string | null; name: string; unit_code: string; sale_price: string | null; is_active: boolean; avg_cost: string | null }>(
       `SELECT id, internal_code, barcode, name, unit_code, sale_price::text, is_active, avg_cost::text FROM products WHERE id = ANY($1::uuid[])`, [ids],
@@ -542,13 +554,14 @@ export async function createSale(actor: Actor, input: SaleInput) {
       const p = prods.get(it.productId);
       if (!p) throw Errors.badRequest('Produto inexistente na venda.');
       if (!p.is_active) throw Errors.businessRule(`"${p.name}" está inativo.`);
-      if (!p.sale_price || Number(p.sale_price) <= 0) throw Errors.businessRule(`"${p.name}" está sem preço de venda no cadastro.`);
+      const price = orderPrice.get(p.id) ?? p.sale_price;
+      if (!price || Number(price) <= 0) throw Errors.businessRule(`"${p.name}" está sem preço de venda no cadastro.`);
       const qty = Number(it.quantity);
       if (!(qty > 0) || !/^\d{1,9}(\.\d{1,3})?$/.test(it.quantity)) throw Errors.badRequest(`Quantidade inválida para "${p.name}".`);
       if (p.unit_code === 'UN' && !Number.isInteger(qty)) throw Errors.badRequest(`"${p.name}" é vendido por unidade.`);
-      const lineCents = Math.round(qty * toCents(p.sale_price));
+      const lineCents = Math.round(qty * toCents(price));
       gross += lineCents;
-      return { no: idx + 1, p, quantity: it.quantity, unitPrice: p.sale_price, lineCents };
+      return { no: idx + 1, p, quantity: it.quantity, unitPrice: price, lineCents };
     });
     // desconto sócios: cada item ao preço de custo (desconto = preço de venda − custo, por item)
     let ownerAuth: Awaited<ReturnType<typeof validAuthorization>> | null = null;
@@ -632,6 +645,10 @@ export async function createSale(actor: Actor, input: SaleInput) {
         [saleId, fromCents(cashKept), fromCents(change), t.id],
       );
     }
+    if (order) {
+      await db.query('UPDATE sales SET stock_location_id = $2, pos_order_id = $3 WHERE id = $1', [saleId, order.sep, order.id]);
+      await db.query(`UPDATE pos_orders SET status = 'vendido', sale_id = $2, sold_at = now() WHERE id = $1`, [order.id, saleId]);
+    }
     if (nonCash === 0) await db.query('UPDATE sales SET consolidated_at = now() WHERE id = $1', [saleId]);
     if (ownerAuth) {
       await db.query('UPDATE pos_owner_authorizations SET used_sale_id = $2, used_at = now() WHERE id = $1', [ownerAuth.id, saleId]);
@@ -641,7 +658,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, {
       action: input.late ? 'pos.sale_late' : 'pos.sale', entity: 'sale', entityId: saleId,
-      metadata: { late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
+      metadata: { order: order ? order.number : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
     });
     return { saleId, duplicate: false };
   });
@@ -704,7 +721,7 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
   requireOwnerActor(actor, 'Somente o Proprietário pode cancelar vendas.');
   return withTransaction(async (db) => {
     const s = (await db.query(
-      `SELECT id, status, stock_status, stock_movement_id, consolidated_at, document_number, cash_session_id, net_amount::text
+      `SELECT id, status, stock_status, stock_movement_id, consolidated_at, document_number, cash_session_id, net_amount::text, pos_order_id
        FROM sales WHERE id = $1 AND document_model = 'CAIXA' FOR UPDATE`, [saleId],
     )).rows[0];
     if (!s) throw Errors.notFound('Venda não encontrada.');
@@ -729,6 +746,11 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
     if (s.stock_status === 'alocada' && s.stock_movement_id) {
       const mv = await reverseMovement(db as never, owner, s.stock_movement_id, why);
       await db.query(`UPDATE sales SET stock_status = 'estornada', stock_reverse_movement_id = $2 WHERE id = $1`, [saleId, mv.id]);
+      // venda de pedido: a mercadoria voltou para "Separado"; devolve ao local de origem (estorno da separação)
+      if (s.pos_order_id) {
+        const o = (await db.query<{ reserve_movement_id: string }>('SELECT reserve_movement_id FROM pos_orders WHERE id = $1', [s.pos_order_id])).rows[0];
+        if (o) await reverseMovement(db as never, owner, o.reserve_movement_id, why);
+      }
     } else if (s.stock_status === 'pendente') {
       await db.query(`UPDATE sales SET stock_status = 'nao_aplicavel', stock_pending_reason = NULL WHERE id = $1`, [saleId]);
     }

@@ -785,3 +785,16 @@ com impacto e estratégia de preservação de dados.
   (Agenda, sobreposição); cancelar/alterar a venda cancela a reserva.
 - Fora da NF-e: comportamento anterior (conta própria "Aluguel de carrinhos", NF-e sem duplicatas quando cobrado nos mesmos boletos).
 - Espelho: "Outras despesas" preenchido e texto nas informações complementares; tela da venda mostra a linha "Outras despesas — carrinho".
+
+## 0055_pedidos_caixa — Pedido (pré-venda) no caixa (2026-12-02)
+- **Gerar pedido (cliente aprovar)** no caixa: com os itens bipados, informa cliente/telefone/CPF-CNPJ/obs. (opcionais) e imprime
+  o pedido A4 ("PEDIDO PARA APROVAÇÃO DO CLIENTE — NÃO É DOCUMENTO FISCAL").
+- **Baixa na hora:** a mercadoria sai do estoque do caixa (locais do terminal, em ordem) para o novo local **"Separado para
+  pedidos"** (`locations.kind = 'reserva'`), por transferência auditada. Sem saldo suficiente, o pedido não é gerado. Não há
+  pagamento nem venda nem nota no pedido.
+- **Passar no caixa** (Pedidos › pedido aberto): carrega itens e **preços do pedido** (travados); o pagamento e a **NFC-e** saem na
+  finalização; a venda (`sales.pos_order_id`) baixa a partir do "Separado" (sem baixar duas vezes). Pedido vira "vendido".
+- **Cancelar pedido** (com motivo; quem fez, gerente ou Proprietário): estorno da separação, a mercadoria volta ao local de origem.
+  Cancelar a venda de um pedido também devolve a mercadoria ao local de origem.
+- Tabelas `pos_orders` (imutável; só uma mudança de situação: vendido ou cancelado) e `pos_order_items` (imutável).
+- Aviso do Proprietário: "Pedidos separados aguardando o cliente" (atenção a partir de 3 dias).
