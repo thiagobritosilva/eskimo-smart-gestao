@@ -73,30 +73,18 @@ export function printSaleMirror(s: MirrorSale) {
       <td class="r">${money(i.gross_amount ?? i.net_amount)}</td><td class="r">${money(i.discount_amount)}</td>
       <td class="r">0,00</td><td class="r">0,00</td><td class="r">0,00</td><td class="r">0,00</td><td class="r">0,00</td></tr>`;
   }).join('');
+  // boletos ao cliente: valor total de cada vencimento (venda + locação, se houver), sem discriminação
   const rentInst = s.cart_rental && !s.cart_rental.cancelled ? s.cart_rental.installments ?? [] : [];
-  const dups = s.installments.map((p, k) => {
-    const r = rentInst.find((x) => x.due_date === p.due_date);
-    const boleto = r ? ` <span style="font-size:7px">(boleto R$ ${money(Number(p.amount) + Number(r.amount))} c/ locação R$ ${money(r.amount)})</span>` : '';
-    return `<div class="dup"><span>${String(k + 1).padStart(3, '0')}</span><span>${ymdBR(p.due_date)}</span><span>R$ ${money(p.amount)}${boleto}</span></div>`;
-  }).join('');
+  const byDue = new Map<string, number>();
+  for (const p of [...s.installments, ...rentInst]) byDue.set(p.due_date, (byDue.get(p.due_date) ?? 0) + Math.round(Number(p.amount) * 100));
+  const dups = [...byDue.entries()].sort(([x], [y]) => x.localeCompare(y))
+    .map(([d, c], k) => `<div class="dup"><span>${String(k + 1).padStart(3, '0')}</span><span>${ymdBR(d)}</span><span>R$ ${money(c / 100)}</span></div>`).join('');
   const infCpl = [
     s.notes, s.delivered ? 'Entrega pela loja (frete por conta do emitente).' : 'Retirada pelo cliente.',
     s.operator_name ? `Vendedor: ${s.operator_name}.` : null, `Venda interna nº ${s.number}.`,
     Number(s.freight_amount ?? 0) > 0 ? `Frete: R$ ${money(s.freight_amount)}.` : null,
-    s.cart_rental && !s.cart_rental.cancelled ? `Locação de carrinho ${s.cart_rental.cart_code} de ${ymdBR(s.cart_rental.started_on)}${s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${ymdBR(s.cart_rental.expected_return)}` : ''}: R$ ${money(s.cart_rental.amount)} - locação de bem móvel, não integra esta nota (cobrada à parte).` : null,
-    ...(() => {
-      const rent = s.cart_rental && !s.cart_rental.cancelled ? s.cart_rental.installments ?? [] : [];
-      const method = s.installments[0]?.method_name;
-      if (!rent.length) return [s.installments.length ? `Pagamento: ${s.installments.map((p) => `${ymdBR(p.due_date)} R$ ${money(p.amount)}${p.method_name ? ` (${p.method_name})` : ''}`).join('; ')}.` : null];
-      // boleto ao cliente = parte da venda (duplicata desta nota) + parte da locação, por vencimento
-      const by = new Map<string, number>();
-      for (const p of [...s.installments, ...rent]) by.set(p.due_date, (by.get(p.due_date) ?? 0) + Math.round(Number(p.amount) * 100));
-      const total = [...by.values()].reduce((t, c) => t + c, 0);
-      return [
-        `Cobrança ao cliente${method ? ` (${method})` : ''}: ${[...by.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([d, c]) => `${ymdBR(d)} R$ ${money(c / 100)}`).join('; ')} - total R$ ${money(total / 100)} = esta nota R$ ${money(s.net_amount)} (já com o frete) + locação R$ ${money(s.cart_rental!.amount)}.`,
-        `Duplicatas desta nota (parte da venda): ${s.installments.map((p) => `${ymdBR(p.due_date)} R$ ${money(p.amount)}`).join('; ')}.`,
-      ];
-    })(),
+    s.cart_rental && !s.cart_rental.cancelled ? `Locação de carrinho ${s.cart_rental.cart_code} de ${ymdBR(s.cart_rental.started_on)}${s.cart_rental.expected_return && s.cart_rental.expected_return !== s.cart_rental.started_on ? ` a ${ymdBR(s.cart_rental.expected_return)}` : ''}: R$ ${money(s.cart_rental.amount)} - locação de bem móvel, não integra esta nota${rentInst.length ? '; cobrada nos mesmos boletos' : ' (cobrada à parte)'}.` : null,
+    s.installments[0]?.method_name ? `Forma de pagamento: ${s.installments[0].method_name}.` : null,
   ].filter(Boolean).join(' ');
   const watermark = !nfe || f?.status === 'cancelada' || f?.environment === 'homologacao'
     ? `<div class="wm">${f?.status === 'cancelada' ? 'NF-e CANCELADA' : f?.environment === 'homologacao' && nfe ? 'SEM VALOR FISCAL — HOMOLOGAÇÃO' : 'SEM VALOR FISCAL — ESPELHO'}</div>` : '';
@@ -142,7 +130,7 @@ export function printSaleMirror(s: MirrorSale) {
     <table><tr>${cell('Endereço', esc(addr), 'style="width:46%"')}${cell('Bairro / distrito', esc(s.client_district), 'style="width:24%"')}${cell('CEP', esc(cep(s.client_cep)), 'style="width:12%"')}${cell('Data da saída/entrada', dateBR(s.sold_at))}</tr></table>
     <table><tr>${cell('Município', esc(s.client_city), 'style="width:36%"')}${cell('Fone / fax', esc(s.client_phone), 'style="width:18%"')}${cell('UF', esc(s.client_uf), 'style="width:6%"')}${cell('Inscrição estadual', esc(ieDest), 'style="width:22%"')}${cell('Hora da saída/entrada', timeBR(s.sold_at))}</tr></table>
 
-    ${dups ? `<div class="sec">Fatura / duplicatas</div><div>${dups}</div>` : ''}
+    ${dups ? `<div class="sec">${rentInst.length ? 'Fatura / boletos' : 'Fatura / duplicatas'}</div><div>${dups}</div>` : ''}
 
     <div class="sec">Cálculo do imposto</div>
     <table><tr>${cell('Base de cálc. do ICMS', '0,00')}${cell('Valor do ICMS', '0,00')}${cell('Base de cálc. ICMS S.T.', '0,00')}${cell('Valor do ICMS subst.', '0,00')}${cell('V. imp. importação', '0,00')}${cell('Valor total dos produtos', money(totalItems))}</tr>

@@ -720,3 +720,6 @@ com impacto e estratégia de preservação de dados.
 - **Ajuste (pedido do usuário):** os boletos ficam **exatamente com os valores digitados**. Em vez do rateio proporcional,
   o aluguel sai inteiro do(s) **último(s)** boleto(s); a sobra de cada boleto é a duplicata da NF-e (as duplicatas nunca passam
   do valor da nota — Lei 5.474/68). No espelho, cada duplicata mostra também o valor do boleto ao cliente.
+- Espelho: com aluguel junto, o quadro passa a ser **"Fatura / boletos"** com apenas o valor total de cada boleto
+  (sem discriminar venda/locação); informações complementares só dizem que a locação não integra a nota e é cobrada
+  nos mesmos boletos. As duplicatas reais da NF-e (parte da venda) continuam no XML/DANFE autorizado.
