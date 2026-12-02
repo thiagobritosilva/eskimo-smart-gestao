@@ -53,7 +53,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
   const dups = (await db.query<{ due_date: string; amount: string; n: number }>(
     `SELECT i.due_date::text, i.amount::text, row_number() OVER (ORDER BY i.due_date, i.id)::int AS n
      FROM sale_payments p JOIN financial_installments i ON i.title_id = p.settled_title_id
-     WHERE p.sale_id = $1 AND i.due_date > (SELECT (sold_at AT TIME ZONE 'America/Sao_Paulo')::date FROM sales WHERE id = $1)`, [saleId],
+     WHERE p.sale_id = $1 AND (SELECT coalesce(payment_term = 'prazo', i.due_date > (sold_at AT TIME ZONE 'America/Sao_Paulo')::date) FROM sales WHERE id = $1)`, [saleId],
   )).rows;
   const aPrazo = dups.length > 0;
   const local = new Date(new Date(s.sold_at).getTime() - 3 * 3600 * 1000).toISOString().slice(0, 19);

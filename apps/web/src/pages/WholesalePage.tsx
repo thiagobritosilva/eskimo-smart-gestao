@@ -34,7 +34,7 @@ interface SaleDetail {
   client_ie: string | null; client_ie_indicator: string | null; client_street: string | null; client_number: string | null; client_complement: string | null;
   client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   company: MirrorSale['company'];
-  client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string;
+  client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string; payment_term: 'avista' | 'prazo' | null;
   cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean } | null;
   replaces_sale_id: string | null; replaces_number: string | null; replaced_by_id: string | null; replaced_by_number: string | null;
   items: { line_no: number; product_id: string | null; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
@@ -267,7 +267,7 @@ interface Line { productId: string; quantity: string; unitPrice: string }
 function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleDetail }) {
   // alteração: começa com os dados da venda original
   const fromDec = (v: string) => (Number(v) ? String(Number(v)).replace('.', ',') : '');
-  const editPrazo = !!edit && (edit.installments.length > 1 || (edit.installments[0] && edit.installments[0].due_date > edit.sold_at.slice(0, 10)));
+  const editPrazo = !!edit && (edit.payment_term ? edit.payment_term === 'prazo' : edit.installments.length > 1 || (edit.installments[0] && edit.installments[0].due_date > edit.sold_at.slice(0, 10)));
   const qc = useQueryClient();
   const opts = useQuery({ queryKey: ['wholesale', 'options'], queryFn: () => api.get<Options>('/wholesale/options') });
   const clients = useQuery({ queryKey: ['wholesale', 'clients'], queryFn: () => api.get<Client[]>('/wholesale/clients') });
@@ -322,7 +322,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
     onSuccess: (s) => { void qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(s.id); },
   });
   if (opts.isLoading || clients.isLoading || !o) return <Spinner />;
-  const prazoOk = mode === 'avista' || (partsSum === net && parts.every((p) => p.dueDate > todayYMD()));
+  const prazoOk = mode === 'avista' || (partsSum === net && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()));
   const rentOk = !rentOn || (!!rent.cartId && rentCents > 0);
   const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
@@ -439,10 +439,11 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
             {parts.map((p, i) => (
               <div key={i} className="flex items-center gap-2">
                 <span className="w-16 text-slate-500">{i + 1}ª</span>
-                <input type="date" className="input w-44" value={p.dueDate} min={addDays(1)} onChange={(e) => setParts(parts.map((x, j) => (j === i ? { ...x, dueDate: e.target.value } : x)))} />
+                <input type="date" className="input w-44" value={p.dueDate} min={todayYMD()} onChange={(e) => setParts(parts.map((x, j) => (j === i ? { ...x, dueDate: e.target.value } : x)))} />
                 <input className="input w-32" inputMode="decimal" value={p.amount} onChange={(e) => setParts(parts.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} />
               </div>
             ))}
+            {parts.some((p) => !p.dueDate || p.dueDate < todayYMD()) && <div className="text-xs text-red-700">Informe o vencimento de cada parcela (pode ser hoje, não pode ser data passada).</div>}
             {partsSum !== net && <div className="text-xs text-red-700">As parcelas somam {formatMoney(partsSum / 100)}; o total da venda é {formatMoney(net / 100)}.</div>}
           </div>
         )}

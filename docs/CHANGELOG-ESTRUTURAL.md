@@ -688,3 +688,9 @@ com impacto e estratégia de preservação de dados.
   Reserva o carrinho por dia (mesma regra de sobreposição da 0047) e aparece na Agenda.
 - Cancelar/alterar a venda cancela o aluguel vinculado (se ainda não devolvido) e estorna/cancela o título do aluguel. Nada é apagado.
 - Espelho da nota: "Valor do frete" preenchido; locação descrita em informações complementares como cobrada à parte.
+
+## 0051_venda_prazo_hoje — Boleto/prazo vencendo no dia da venda (2026-12-02)
+- **`sales.payment_term`** ('avista' | 'prazo'): a condição escolhida fica gravada na venda a cliente. Antes, "a prazo" era deduzido
+  de vencimento > data da venda, o que impedia registrar boleto para o próprio dia.
+- Agora o vencimento pode ser **hoje** (só data passada é recusada). A venda continua a prazo: título em aberto, duplicata na NF-e
+  e `indicador_pagamento` 1. Vendas antigas (campo nulo) seguem a regra anterior.

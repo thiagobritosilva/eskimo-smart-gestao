@@ -173,8 +173,20 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     const soma = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, idempotencyKey: randomUUID(), payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: addDays(10), amount: '9.00' }] } });
     expect(soma.statusCode).toBe(400);
     expect(soma.json().error.message).toMatch(/soma das parcelas/);
+    const ontem = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, idempotencyKey: randomUUID(), payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: addDays(-1), amount: '10.00' }] } });
+    expect(ontem.statusCode).toBe(400);
+    expect(ontem.json().error.message).toMatch(/anterior a hoje/);
+    // boleto vencendo hoje: permitido, continua "a prazo" (título em aberto, duplicata e indicador 1 na NF-e)
+    calls.length = 0;
     const hoje = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, idempotencyKey: randomUUID(), payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: addDays(0), amount: '10.00' }] } });
-    expect(hoje.statusCode).toBe(400);
+    expect(hoje.statusCode, hoje.body).toBe(200);
+    expect(hoje.json()).toMatchObject({ payment_term: 'prazo' });
+    expect(hoje.json().installments.map((i: { settled: string }) => i.settled)).toEqual(['0.00']);
+    const nf = calls.find((c) => c.method === 'POST')!;
+    expect(nf.body.duplicatas).toEqual([{ numero: '001', data_vencimento: addDays(0), valor: '10.00' }]);
+    expect(nf.body.formas_pagamento[0]).toMatchObject({ indicador_pagamento: '1' });
+    expect((await call(owner.cookie, 'GET', '/wholesale/sales')).json().find((x: { id: string }) => x.id === hoje.json().id)).toMatchObject({ a_prazo: true });
+    await call(owner.cookie, 'POST', `/wholesale/sales/${hoje.json().id}/cancel`, { reason: 'Teste de vencimento hoje' });
     // pessoa física sem endereço: a venda vale, a nota fica rejeitada localmente (não é enviada)
     const pf = await call(owner.cookie, 'POST', '/wholesale/clients', { name: 'Pessoa Ficticia', document: '529.982.247-25' });
     expect(pf.json()).toMatchObject({ person_type: 'PF', ie_indicator: '9', fiscal_ok: false });

@@ -170,17 +170,17 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     if (input.payment.mode === 'prazo') {
       const sum = input.payment.installments.reduce((t, i) => t + toCents(i.amount), 0);
       if (sum !== net) throw Errors.badRequest(`A soma das parcelas (R$ ${fromCents(sum).replace('.', ',')}) deve ser igual ao total da venda com frete (R$ ${fromCents(net).replace('.', ',')}). O aluguel do carrinho é cobrado à parte.`);
-      if (input.payment.installments.some((i) => i.dueDate <= todaySP())) throw Errors.badRequest('Venda a prazo: os vencimentos devem ser depois de hoje (à vista, escolha "À vista").');
+      if (input.payment.installments.some((i) => i.dueDate < todaySP())) throw Errors.badRequest('Venda a prazo: o vencimento não pode ser anterior a hoje.');
     }
 
     const number = (await db.query<{ n: string }>(`SELECT nextval('wholesale_sale_number_seq')::text AS n`)).rows[0]!.n;
     const operator = (await db.query<{ name: string }>('SELECT name FROM users WHERE id = $1', [actor.userId])).rows[0]?.name ?? null;
     const saleId = (await db.query<{ id: string }>(
       `INSERT INTO sales (connector_id, external_id, document_model, document_number, document_series, sold_at, gross_amount, discount_amount, other_amount,
-                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, client_id, stock_location_id, delivered, freight_amount)
-       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, 0, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
+                          net_amount, status, operator_name, stock_status, created_by, customer_name, customer_document, client_id, stock_location_id, delivered, freight_amount, payment_term)
+       VALUES ($1, $2, 'NFE', $3, 'VC', now(), $4, $5, 0, $6, 'concluida', $7, 'pendente', $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id`,
       [conn.id, `atacado:${input.idempotencyKey}`, number, fromCents(gross), fromCents(discount), fromCents(net), operator, actor.userId,
-        client.legal_name || client.name, client.document, client.id, loc, input.delivered, fromCents(freight)],
+        client.legal_name || client.name, client.document, client.id, loc, input.delivered, fromCents(freight), input.payment.mode],
     )).rows[0]!.id;
     let left = discount;
     for (const [i, l] of lines.entries()) {
@@ -256,7 +256,7 @@ async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: st
 export async function getWholesaleSale(id: string) {
   const db = getPool();
   const s = (await db.query(
-    `SELECT s.id, s.document_number AS number, s.sold_at, s.gross_amount::text, s.discount_amount::text, s.net_amount::text, s.status, s.stock_status,
+    `SELECT s.id, s.document_number AS number, s.sold_at, s.gross_amount::text, s.discount_amount::text, s.net_amount::text, s.status, s.stock_status, s.payment_term,
             s.stock_pending_reason, s.operator_name, s.cancel_reason, s.delivered, s.client_id, c.name AS client_name, c.legal_name, c.document AS client_document,
             c.ie AS client_ie, c.ie_indicator AS client_ie_indicator, c.street AS client_street, c.street_number AS client_number, c.complement AS client_complement,
             c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,
@@ -314,7 +314,7 @@ export async function listWholesaleSales(from: string | null, to: string | null,
     `SELECT s.id, s.document_number AS number, s.sold_at, s.net_amount::text, s.status, c.name AS client_name, c.document AS client_document,
             d.status AS fiscal_status, d.number AS nfe_number, d.sefaz_message, d.last_error,
             (SELECT pm.name FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = s.id LIMIT 1) AS payment,
-            (SELECT bool_or(i.due_date > (s.sold_at AT TIME ZONE 'America/Sao_Paulo')::date) FROM sale_payments p JOIN financial_installments i ON i.title_id = p.settled_title_id WHERE p.sale_id = s.id) AS a_prazo
+            coalesce(s.payment_term = 'prazo', (SELECT bool_or(i.due_date > (s.sold_at AT TIME ZONE 'America/Sao_Paulo')::date) FROM sale_payments p JOIN financial_installments i ON i.title_id = p.settled_title_id WHERE p.sale_id = s.id)) AS a_prazo
      FROM sales s LEFT JOIN ext_clients c ON c.id = s.client_id LEFT JOIN fiscal_documents d ON d.sale_id = s.id
      WHERE s.document_model = 'NFE' AND ($1::date IS NULL OR (s.sold_at AT TIME ZONE 'America/Sao_Paulo')::date >= $1::date)
        AND ($2::date IS NULL OR (s.sold_at AT TIME ZONE 'America/Sao_Paulo')::date <= $2::date) AND ($3::uuid IS NULL OR s.client_id = $3)
