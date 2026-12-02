@@ -37,6 +37,13 @@ const elevate = (a: Actor, ...p: string[]): Actor => ({ ...a, permissions: [...n
 const digits = (v: string | null | undefined) => (v ?? '').replace(/\D/g, '');
 const OWNER_ONLY = 'Somente os Proprietários podem dar baixa a preço de custo.';
 
+/** Sócios cadastrados = usuários com perfil Proprietário ativos. */
+function activeOwners(db: { query: ReturnType<typeof getPool>['query'] }) {
+  return db.query<{ id: string; name: string }>(
+    `SELECT u.id, u.name FROM users u JOIN roles r ON r.id = u.role_id WHERE r.code = 'PROPRIETARIO' AND u.is_active AND u.deleted_at IS NULL ORDER BY u.name`,
+  );
+}
+
 export async function createCostOut(actor: Actor, input: CostOutInput) {
   requireOwnerActor(actor, OWNER_ONLY);
   const result = await withTransaction(async (db) => {
@@ -47,6 +54,10 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     if (input.kind === 'brinde' && input.payment) throw Errors.badRequest('Degustação, brinde e doação são sempre sem pagamento. Pagamento só na retirada dos sócios.');
     if (input.kind !== 'venda_custo' && !input.payment && !input.beneficiary?.trim() && !input.notes?.trim()) {
       throw Errors.badRequest(input.kind === 'retirada_socio' ? 'Informe qual sócio retirou.' : 'Informe para quem/para quê (ex.: evento, instituição).');
+    }
+    if (input.kind === 'retirada_socio') {
+      const names = (await activeOwners(db as never)).rows.map((o) => o.name);
+      if (!input.beneficiary?.trim() || !names.includes(input.beneficiary.trim())) throw Errors.badRequest(`Escolha o sócio que retirou (${[...new Set(names)].slice(0, 10).join(', ') || 'nenhum Proprietário ativo cadastrado'}).`);
     }
     const loc = (await db.query<{ id: string; code: string; name: string }>('SELECT id, code, name FROM locations WHERE id = $1', [input.locationId])).rows[0];
     if (!loc) throw Errors.badRequest('Local de estoque inválido.');
@@ -264,7 +275,7 @@ export async function cancelCostOut(actor: Actor, id: string, reason: string) {
 /** O que a tela precisa: produtos com custo, locais com saldo, contas e formas de pagamento. */
 export async function costOutOptions() {
   const db = getPool();
-  const [products, locations, accounts, methods, terminals] = await Promise.all([
+  const [products, locations, accounts, methods, terminals, owners] = await Promise.all([
     db.query(`SELECT id, internal_code, barcode, brand, name, unit_code, round(avg_cost, 2)::text AS avg_cost, sale_price::text FROM products WHERE is_active ORDER BY name`),
     db.query(`SELECT l.id, l.code, l.name, l.kind, coalesce(json_object_agg(b.product_id, b.q) FILTER (WHERE b.product_id IS NOT NULL), '{}') AS stock
               FROM locations l LEFT JOIN (SELECT location_id, product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances GROUP BY 1, 2) b ON b.location_id = l.id
@@ -274,6 +285,7 @@ export async function costOutOptions() {
     db.query(`SELECT t.id, t.code, t.name, s.number::text AS session_number, u.name AS opened_by_name
               FROM pos_terminals t JOIN cash_sessions s ON s.account_id = t.cash_account_id AND s.status = 'aberta' LEFT JOIN users u ON u.id = s.opened_by
               WHERE t.is_active ORDER BY t.code`),
+    activeOwners(db),
   ]);
-  return { products: products.rows, locations: locations.rows, accounts: accounts.rows, methods: methods.rows, openTerminals: terminals.rows };
+  return { products: products.rows, locations: locations.rows, accounts: accounts.rows, methods: methods.rows, openTerminals: terminals.rows, owners: owners.rows };
 }

@@ -17,6 +17,7 @@ interface Options {
   accounts: { id: string; name: string }[];
   methods: { code: string; name: string }[];
   openTerminals: { id: string; code: string; name: string; session_number: string; opened_by_name: string | null }[];
+  owners: { id: string; name: string }[];
 }
 interface CostOut {
   id: string; number: string; kind: Kind; purpose: Purpose | null; beneficiary: string | null; total_cost: string; notes: string | null; created_at: string;
@@ -89,12 +90,13 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
   if (opts.isLoading || !o) return <Spinner />;
   const noCost = lines.some((l) => l.productId && !Number(byId.get(l.productId)?.avg_cost));
   const canSave = loc && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && !noCost && !save.isPending
+    && (kind !== 'retirada_socio' || !!who)
     && (!paying ? (tile === 'degustacao' || who.trim() || notes.trim()) : who.trim().length >= 2 && (useCaixa ? payOk : destination === 'conta' && !!accountId));
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <form onSubmit={submit} className="space-y-4 text-sm">
       <Field label="Motivo da retirada">
-        <select className="input" value={motive} onChange={(e) => setMotive(e.target.value as Motive)}>
+        <select className="input" value={motive} onChange={(e) => { setMotive(e.target.value as Motive); setWho(''); }}>
           {(Object.keys(MOTIVES) as Motive[]).map((m) => <option key={m} value={m}>{MOTIVES[m].label}</option>)}
         </select>
       </Field>
@@ -128,7 +130,12 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
       {noCost && <Alert kind="warning">Produto sem custo no estoque: lance a entrada com custo (compra ou estoque inicial) antes. O sistema não inventa o valor.</Alert>}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={kind === 'retirada_socio' ? 'Sócio que retirou' : tile === 'degustacao' ? 'Ocasião (opcional — ex.: lançamento do sabor)' : tile === 'doacao' ? 'Instituição / para quem' : 'Para quem / evento'}>
-          <input className="input" value={who} maxLength={120} onChange={(e) => setWho(e.target.value)} />
+          {kind === 'retirada_socio'
+            ? <select className="input" value={who} onChange={(e) => setWho(e.target.value)}>
+                <option value="">Selecione o sócio…</option>
+                {o.owners.map((ow) => <option key={ow.id} value={ow.name}>{ow.name}</option>)}
+              </select>
+            : <input className="input" value={who} maxLength={120} onChange={(e) => setWho(e.target.value)} />}
         </Field>
         {paying && <Field label="CPF de quem paga (opcional, sai na nota)"><input className="input" inputMode="numeric" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>}
       </div>

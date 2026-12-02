@@ -28,6 +28,7 @@ let central: string;
 let freezer: string;
 let accountId: string;
 let companyBefore: unknown;
+const SOCIO = 'Usuário PROPRIETARIO'; // nome do sócio (Proprietário) criado pelos testes
 const call = (cookie: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: unknown) =>
   app.inject({ method, url: `/api${url}`, payload: payload as Record<string, unknown>, headers: { cookie } });
 const stockAt = async (loc: string, p = prod) => Number((await getPool().query(`SELECT coalesce(sum(quantity), 0)::text AS q FROM stock_balances WHERE product_id = $1 AND location_id = $2`, [p, loc])).rows[0].q);
@@ -75,14 +76,14 @@ afterAll(async () => {
 describe('Baixa a preço de custo', () => {
   it('somente Proprietários (gerente recebe 403)', async () => {
     expect((await call(gerente.cookie, 'GET', '/cost-outs')).statusCode).toBe(403);
-    expect((await call(gerente.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: 'Sócio' })).statusCode).toBe(403);
+    expect((await call(gerente.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: SOCIO })).statusCode).toBe(403);
     // e não aparece como tipo de movimentação manual
     expect((await call(owner.cookie, 'POST', '/stock/movements', { idempotencyKey: randomUUID(), type: 'brinde', reason: 'x', lines: [{ productId: prod, quantity: '1', fromLocationId: central }] })).statusCode).toBe(400);
   });
 
   it('retirada do sócio: baixa do local escolhido ao custo médio; idempotente; DRE fora do resultado', async () => {
     const before = await stockAt(freezer);
-    const body = { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: freezer, items: [{ productId: prod, quantity: '4' }], beneficiary: 'Sócio Ficticio', notes: 'Aniversário' };
+    const body = { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: freezer, items: [{ productId: prod, quantity: '4' }], beneficiary: SOCIO, notes: 'Aniversário' };
     const r = await call(owner.cookie, 'POST', '/cost-outs', body);
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json()).toMatchObject({ kind: 'retirada_socio', total_cost: '13.00', cancelled: false, location_code: expect.any(String) });
@@ -113,8 +114,16 @@ describe('Baixa a preço de custo', () => {
     expect((await call(owner.cookie, 'POST', `/cost-outs/${r.json().id}/cancel`, { reason: 'Lançado em duplicidade' })).statusCode).toBe(409);
   });
 
+  it('retirada dos sócios só para sócio cadastrado (Proprietário ativo)', async () => {
+    const o = (await call(owner.cookie, 'GET', '/cost-outs/options')).json();
+    expect(o.owners.map((x: { name: string }) => x.name)).toContain(SOCIO);
+    const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: 'Fulano Qualquer' });
+    expect(r.statusCode).toBe(400);
+    expect(r.json().error.message).toMatch(/Escolha o sócio que retirou/);
+  });
+
   it('produto sem custo é recusado (não inventa valor)', async () => {
-    const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: semCusto, quantity: '1' }], beneficiary: 'Sócio' });
+    const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: semCusto, quantity: '1' }], beneficiary: SOCIO });
     expect(r.statusCode).toBe(422);
     expect(r.json().error.message).toMatch(/sem custo/);
   });
@@ -124,7 +133,7 @@ describe('Baixa a preço de custo', () => {
     const before = await stockAt(central);
     const r = await call(owner.cookie, 'POST', '/cost-outs', {
       idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '6' }],
-      beneficiary: 'Funcionária Ficticia', customerDocument: '529.982.247-25', payment: { methodCode: 'pix', accountId },
+      beneficiary: SOCIO, customerDocument: '529.982.247-25', payment: { methodCode: 'pix', accountId },
     });
     expect(r.statusCode, r.body).toBe(200);
     const v = r.json();
@@ -152,12 +161,12 @@ describe('Baixa a preço de custo', () => {
   it('retirada paga no caixa aberto: dinheiro com troco na gaveta, cartão para a consolidação, aparece no caixa', async () => {
     const term = (await call(owner.cookie, 'POST', '/pos/terminals', {})).json();
     // caixa fechado: recusa
-    const closed = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: 'Comprador Ficticio', payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'dinheiro', amount: '5.00' }] } });
+    const closed = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: SOCIO, payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'dinheiro', amount: '5.00' }] } });
     expect(closed.statusCode).toBe(422);
     expect((await call(owner.cookie, 'POST', `/pos/terminals/${term.id}/open`, { counted: '100.00' })).statusCode).toBe(201);
     expect((await call(owner.cookie, 'GET', '/cost-outs/options')).json().openTerminals.some((t: { id: string }) => t.id === term.id)).toBe(true);
     // 4 × 3,25 = 13,00: crédito 5,00 + dinheiro 10,00 (troco 2,00)
-    const base = { kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '4' }], beneficiary: 'Funcionário Ficticio' };
+    const base = { kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '4' }], beneficiary: SOCIO };
     const falta = await call(owner.cookie, 'POST', '/cost-outs', { ...base, idempotencyKey: randomUUID(), payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'credito', amount: '5.00' }] } });
     expect(falta.statusCode).toBe(422);
     expect(falta.json().error.message).toMatch(/Falta receber R\$ 8,00/);
@@ -192,7 +201,7 @@ describe('Baixa a preço de custo', () => {
     calls.length = 0;
     const before = await stockAt(central);
     // retirada do sócio paga em dinheiro no caixa (2 × 3,25 = 6,50; entregou 10,00 → troco 3,50)
-    const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '2' }], beneficiary: 'Sócio Ficticio', payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'dinheiro', amount: '10.00' }] } });
+    const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '2' }], beneficiary: SOCIO, payment: { destination: 'caixa', terminalId: term.id, payments: [{ methodCode: 'dinheiro', amount: '10.00' }] } });
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json()).toMatchObject({ kind: 'retirada_socio', total_cost: '6.50', terminal_code: term.code, sale_number: expect.any(String), fiscal: { status: 'autorizada' } });
     const pay = (await getPool().query(`SELECT amount::text, change_amount::text FROM sale_payments WHERE sale_id = $1`, [r.json().sale_id])).rows[0];
@@ -204,7 +213,7 @@ describe('Baixa a preço de custo', () => {
     expect(b.statusCode).toBe(400);
     expect(b.json().error.message).toMatch(/sempre sem pagamento/);
     // retirada paga direto numa conta via Pix
-    const b2 = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: 'Sócio Ficticio', payment: { destination: 'conta', methodCode: 'pix', accountId } });
+    const b2 = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: central, items: [{ productId: prod, quantity: '1' }], beneficiary: SOCIO, payment: { destination: 'conta', methodCode: 'pix', accountId } });
     expect(b2.statusCode, b2.body).toBe(200);
     expect(b2.json()).toMatchObject({ kind: 'retirada_socio', total_cost: '3.25', payment: 'Pix 3,25' });
     expect(await stockAt(central)).toBe(before - 3);
@@ -236,7 +245,7 @@ describe('Baixa a preço de custo', () => {
 
   it('saldo insuficiente no local: nada é gravado', async () => {
     const n = Number((await getPool().query('SELECT count(*) FROM cost_outs')).rows[0].count);
-    const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: freezer, items: [{ productId: prod, quantity: '999' }], beneficiary: 'Comprador Ficticio', payment: { methodCode: 'dinheiro', accountId } });
+    const r = await call(owner.cookie, 'POST', '/cost-outs', { idempotencyKey: randomUUID(), kind: 'retirada_socio', locationId: freezer, items: [{ productId: prod, quantity: '999' }], beneficiary: SOCIO, payment: { methodCode: 'dinheiro', accountId } });
     expect(r.statusCode, r.body).toBe(422);
     expect(Number((await getPool().query('SELECT count(*) FROM cost_outs')).rows[0].count)).toBe(n);
   });
