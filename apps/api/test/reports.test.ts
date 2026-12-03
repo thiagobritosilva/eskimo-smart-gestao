@@ -25,10 +25,10 @@ afterAll(async () => {
 });
 
 describe('relatórios', () => {
-  it('lista os 22 relatórios ao Proprietário e respeita permissões', async () => {
+  it('lista os 25 relatórios ao Proprietário e respeita permissões', async () => {
     const r = await get(owner.cookie, '/api/reports');
     expect(r.statusCode).toBe(200);
-    expect(r.json()).toHaveLength(22);
+    expect(r.json()).toHaveLength(25);
     const g = (await get(gerente.cookie, '/api/reports')).json() as { group: string; key: string }[];
     expect(g.some((x) => x.group === 'Financeiro')).toBe(true); // gerente vê o financeiro por padrão (migration 0024)
     expect(g.some((x) => x.key === 'posicao-estoque')).toBe(true);
