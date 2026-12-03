@@ -12,8 +12,8 @@ import { getStockParams } from '../stock/stock.queries.js';
 export type ColType = 'text' | 'money' | 'qty' | 'int' | 'date' | 'datetime' | 'percent';
 export interface ReportColumn { key: string; label: string; type: ColType; total?: boolean }
 export interface ReportResult { columns: ReportColumn[]; rows: Record<string, unknown>[]; notes?: string[] }
-export type FilterKey = 'period' | 'month' | 'titleStatus' | 'location' | 'days';
-export interface ReportParams { from: string; to: string; month: string; titleStatus: 'abertas' | 'quitadas' | 'todas'; locationId?: string; days?: number }
+export type FilterKey = 'period' | 'month' | 'titleStatus' | 'location' | 'days' | 'terminal' | 'operator';
+export interface ReportParams { from: string; to: string; month: string; titleStatus: 'abertas' | 'quitadas' | 'todas'; locationId?: string; days?: number; terminalId?: string; operatorId?: string }
 export interface ReportCtx { canSeeCost: boolean }
 export interface ReportDef {
   key: string;
@@ -514,6 +514,102 @@ const sales: ReportDef[] = [
   },
 ];
 
+// ------------------------------------------------------------------ Vendas dos caixas (por caixa, dia e operador)
+const CAIXA_NOTE = 'Vendas feitas nos caixas do sistema (inclui pedidos pagos e vendas a preço de custo do desconto sócios). Dinheiro já descontado o troco. iFood: pedidos lançados no turno do caixa (recebidos no repasse, não entram na gaveta).';
+/** Vendas do caixa no período, com filtros de caixa e operador; pagamentos somados por forma. */
+async function caixaSales(db: Queryable, p: ReportParams, groupBy: 'caixa_dia' | 'operador_dia') {
+  const keyCols = groupBy === 'caixa_dia' ? `t.name AS caixa` : `coalesce(u.name, s.operator_name, '—') AS operador`;
+  const keyGroup = groupBy === 'caixa_dia' ? 't.name' : `coalesce(u.name, s.operator_name, '—')`;
+  const { rows } = await db.query<Record<string, string | number>>(
+    `WITH pay AS (SELECT sale_id, sum(amount) FILTER (WHERE method_code = 'dinheiro') AS dinheiro, sum(amount) FILTER (WHERE method_code = 'pix') AS pix,
+                         sum(amount) FILTER (WHERE method_code = 'debito') AS debito, sum(amount) FILTER (WHERE method_code = 'credito') AS credito,
+                         sum(amount) FILTER (WHERE method_code NOT IN ('dinheiro', 'pix', 'debito', 'credito')) AS outros
+                  FROM sale_payments GROUP BY sale_id)
+     SELECT (s.sold_at AT TIME ZONE ${TZ})::date::text AS dia, ${keyCols},
+            count(*) FILTER (WHERE s.status = 'concluida')::int AS vendas,
+            coalesce(sum(pay.dinheiro) FILTER (WHERE s.status = 'concluida'), 0)::text AS dinheiro, coalesce(sum(pay.pix) FILTER (WHERE s.status = 'concluida'), 0)::text AS pix,
+            coalesce(sum(pay.debito) FILTER (WHERE s.status = 'concluida'), 0)::text AS debito, coalesce(sum(pay.credito) FILTER (WHERE s.status = 'concluida'), 0)::text AS credito,
+            coalesce(sum(pay.outros) FILTER (WHERE s.status = 'concluida'), 0)::text AS outros,
+            coalesce(sum(s.discount_amount) FILTER (WHERE s.status = 'concluida'), 0)::text AS descontos,
+            coalesce(sum(s.net_amount) FILTER (WHERE s.status = 'concluida'), 0)::text AS total,
+            count(*) FILTER (WHERE s.status = 'cancelada')::int AS canceladas, coalesce(sum(s.net_amount) FILTER (WHERE s.status = 'cancelada'), 0)::text AS canceladas_valor
+     FROM sales s JOIN pos_terminals t ON t.id = s.pos_terminal_id LEFT JOIN users u ON u.id = s.created_by LEFT JOIN pay ON pay.sale_id = s.id
+     WHERE s.document_model IN ('CAIXA', 'CUSTO') AND ${inPeriod('s.sold_at')}
+       AND ($3::uuid IS NULL OR s.pos_terminal_id = $3) AND ($4::uuid IS NULL OR s.created_by = $4)
+     GROUP BY 1, ${keyGroup} ORDER BY 1, 2`,
+    [p.from, p.to, p.terminalId ?? null, p.operatorId ?? null],
+  );
+  // iFood lançado no turno (caixa da sessão; operador que lançou)
+  const ifood = (await db.query<{ dia: string; k: string; n: number; v: string }>(
+    `SELECT (o.sold_at AT TIME ZONE ${TZ})::date::text AS dia, ${groupBy === 'caixa_dia' ? 't.name' : `coalesce(u.name, '—')`} AS k,
+            count(*)::int AS n, sum(o.items_amount - o.store_discount)::text AS v
+     FROM ifood_orders o JOIN cash_sessions cs ON cs.id = o.cash_session_id JOIN pos_terminals t ON t.cash_account_id = cs.account_id LEFT JOIN users u ON u.id = o.created_by
+     WHERE o.cancelled_at IS NULL AND ${inPeriod('o.sold_at')} AND ($3::uuid IS NULL OR t.id = $3) AND ($4::uuid IS NULL OR o.created_by = $4)
+     GROUP BY 1, 2`,
+    [p.from, p.to, p.terminalId ?? null, p.operatorId ?? null],
+  )).rows;
+  const keyName = groupBy === 'caixa_dia' ? 'caixa' : 'operador';
+  const out: Record<string, unknown>[] = rows.map((r) => ({ ...r, ifood_pedidos: 0, ifood: '0.00', ticket: Number(r.vendas) ? fromCents(Math.round(toCents(String(r.total)) / Number(r.vendas))) : null }));
+  for (const i of ifood) {
+    const row = out.find((r) => r.dia === i.dia && r[keyName] === i.k);
+    if (row) { row.ifood_pedidos = i.n; row.ifood = i.v; }
+    else out.push({ dia: i.dia, [keyName]: i.k, vendas: 0, dinheiro: '0.00', pix: '0.00', debito: '0.00', credito: '0.00', outros: '0.00', descontos: '0.00', total: '0.00', canceladas: 0, canceladas_valor: '0.00', ifood_pedidos: i.n, ifood: i.v, ticket: null });
+  }
+  out.sort((a, b) => String(a.dia).localeCompare(String(b.dia)) || String(a[keyName]).localeCompare(String(b[keyName])));
+  const cols: ReportColumn[] = [
+    { key: 'dia', label: 'Dia', type: 'date' },
+    groupBy === 'caixa_dia' ? { key: 'caixa', label: 'Caixa', type: 'text' } : { key: 'operador', label: 'Operador', type: 'text' },
+    { key: 'vendas', label: 'Vendas', type: 'int', total: true },
+    { key: 'dinheiro', label: 'Dinheiro', type: 'money', total: true }, { key: 'pix', label: 'Pix', type: 'money', total: true },
+    { key: 'debito', label: 'Débito', type: 'money', total: true }, { key: 'credito', label: 'Crédito', type: 'money', total: true },
+    { key: 'outros', label: 'Outras', type: 'money', total: true }, { key: 'descontos', label: 'Descontos', type: 'money', total: true },
+    { key: 'total', label: 'Total vendido', type: 'money', total: true }, { key: 'ticket', label: 'Ticket médio', type: 'money' },
+    { key: 'canceladas', label: 'Canceladas', type: 'int', total: true }, { key: 'canceladas_valor', label: 'Valor cancelado', type: 'money', total: true },
+    { key: 'ifood_pedidos', label: 'Pedidos iFood', type: 'int', total: true }, { key: 'ifood', label: 'iFood (valor)', type: 'money', total: true },
+  ];
+  return { columns: cols, rows: out, notes: [CAIXA_NOTE, 'Canceladas não entram no total vendido.'] };
+}
+
+const caixaReports: ReportDef[] = [
+  {
+    key: 'caixa-dia', group: 'Vendas', title: 'Vendas por caixa e dia', description: 'Cada caixa, dia a dia: vendas por forma de pagamento, total, cancelamentos e iFood.',
+    permissions: ['sales.view'], filters: ['period', 'terminal', 'operator'], run: (db, p) => caixaSales(db, p, 'caixa_dia'),
+  },
+  {
+    key: 'caixa-operador', group: 'Vendas', title: 'Vendas por operador e dia', description: 'Cada operador de caixa, dia a dia: vendas por forma de pagamento, total, cancelamentos e iFood.',
+    permissions: ['sales.view'], filters: ['period', 'terminal', 'operator'], run: (db, p) => caixaSales(db, p, 'operador_dia'),
+  },
+  {
+    key: 'caixa-vendas', group: 'Vendas', title: 'Vendas dos caixas (detalhado)', description: 'Venda por venda: data/hora, caixa, operador, forma de pagamento, valor, situação e nota fiscal.',
+    permissions: ['sales.view'], filters: ['period', 'terminal', 'operator'],
+    async run(db, p) {
+      const { rows } = await db.query(
+        `SELECT s.sold_at AS quando, t.name AS caixa, coalesce(u.name, s.operator_name, '—') AS operador, s.document_number AS numero,
+                (SELECT string_agg(pm.name || ' ' || replace(to_char(sp.amount, 'FM999999990.00'), '.', ','), ' + ') FROM sale_payments sp JOIN payment_methods pm ON pm.code = sp.method_code WHERE sp.sale_id = s.id) AS pagamento,
+                s.discount_amount::text AS desconto, CASE WHEN s.status = 'concluida' THEN s.net_amount END::text AS valor,
+                CASE WHEN s.status = 'cancelada' THEN 'Cancelada: ' || coalesce(s.cancel_reason, '') WHEN s.document_model = 'CUSTO' THEN 'Preço de custo (sócios)' ELSE 'Concluída' END AS situacao,
+                CASE WHEN o.id IS NOT NULL THEN 'Pedido nº ' || o.number END AS pedido,
+                CASE d.status WHEN 'autorizada' THEN 'NFC-e ' || coalesce(d.number, '') WHEN 'cancelada' THEN 'NFC-e cancelada' WHEN 'rejeitada' THEN 'Rejeitada' WHEN 'pendente' THEN 'Pendente'
+                     ELSE CASE WHEN s.fiscal_deferred THEN 'Pendente (entrega)' ELSE 'Sem nota' END END AS nota
+         FROM sales s JOIN pos_terminals t ON t.id = s.pos_terminal_id LEFT JOIN users u ON u.id = s.created_by
+         LEFT JOIN pos_orders o ON o.id = s.pos_order_id LEFT JOIN fiscal_documents d ON d.sale_id = s.id
+         WHERE s.document_model IN ('CAIXA', 'CUSTO') AND ${inPeriod('s.sold_at')}
+           AND ($3::uuid IS NULL OR s.pos_terminal_id = $3) AND ($4::uuid IS NULL OR s.created_by = $4)
+         ORDER BY s.sold_at`, [p.from, p.to, p.terminalId ?? null, p.operatorId ?? null],
+      );
+      return {
+        columns: [
+          { key: 'quando', label: 'Data/hora', type: 'datetime' }, { key: 'caixa', label: 'Caixa', type: 'text' }, { key: 'operador', label: 'Operador', type: 'text' },
+          { key: 'numero', label: 'Nº', type: 'text' }, { key: 'pagamento', label: 'Pagamento', type: 'text' }, { key: 'desconto', label: 'Desconto', type: 'money', total: true },
+          { key: 'valor', label: 'Valor', type: 'money', total: true }, { key: 'situacao', label: 'Situação', type: 'text' }, { key: 'pedido', label: 'Pedido', type: 'text' },
+          { key: 'nota', label: 'Nota fiscal', type: 'text' },
+        ],
+        rows, notes: [CAIXA_NOTE, 'Valor em branco = venda cancelada (não soma no total).'],
+      };
+    },
+  },
+];
+
 // ------------------------------------------------------------------ Carrinhos e controle
 const others: ReportDef[] = [
   {
@@ -567,7 +663,7 @@ const others: ReportDef[] = [
   },
 ];
 
-export const REPORTS: ReportDef[] = [...finance, ...stock, ...purchases, ...sales, ...others];
+export const REPORTS: ReportDef[] = [...finance, ...stock, ...purchases, ...caixaReports, ...sales, ...others];
 
 export function defaultParams(today: string): Pick<ReportParams, 'from' | 'to' | 'month'> {
   return { from: `${today.slice(0, 7)}-01`, to: addDays(addMonths(`${today.slice(0, 7)}-01`, 1), -1), month: today.slice(0, 7) };

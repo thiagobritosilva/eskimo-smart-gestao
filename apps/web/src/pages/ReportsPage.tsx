@@ -9,7 +9,7 @@ import { useLocations } from '../components/stock';
 import { Alert, Field, PageHeader, Spinner } from '../components/ui';
 
 type ColType = 'text' | 'money' | 'qty' | 'int' | 'date' | 'datetime' | 'percent';
-interface ReportInfo { key: string; group: string; title: string; description: string; filters: ('period' | 'month' | 'titleStatus' | 'location' | 'days')[] }
+interface ReportInfo { key: string; group: string; title: string; description: string; filters: ('period' | 'month' | 'titleStatus' | 'location' | 'days' | 'terminal' | 'operator')[] }
 interface ReportData {
   key: string; title: string; group: string; company: string; period: string; generatedAt: string;
   columns: { key: string; label: string; type: ColType; total?: boolean }[];
@@ -84,8 +84,13 @@ export function ReportViewPage() {
   const q = {
     from: params.get('from') ?? cur.from, to: params.get('to') ?? cur.to, month: params.get('month') ?? now.slice(0, 7),
     titleStatus: params.get('titleStatus') ?? 'todas', locationId: params.get('locationId') ?? '', days: params.get('days') ?? '',
+    terminalId: params.get('terminalId') ?? '', operatorId: params.get('operatorId') ?? '',
   };
-  const query = qs({ from: q.from, to: q.to, month: q.month, titleStatus: q.titleStatus, locationId: q.locationId || undefined, days: q.days || undefined });
+  const query = qs({ from: q.from, to: q.to, month: q.month, titleStatus: q.titleStatus, locationId: q.locationId || undefined, days: q.days || undefined, terminalId: q.terminalId || undefined, operatorId: q.operatorId || undefined });
+  const caixaOpts = useQuery({
+    queryKey: ['reports', 'options', 'caixa'], enabled: !!info && (info.filters.includes('terminal') || info.filters.includes('operator')),
+    queryFn: () => api.get<{ terminals: { id: string; code: string; name: string; is_active: boolean }[]; operators: { id: string; name: string }[] }>('/reports/options/caixa'),
+  });
   const data = useQuery({ queryKey: ['report', key, query], queryFn: () => api.get<ReportData>(`/reports/${key}${query}`), enabled: !!info });
   const [downloading, setDownloading] = useState(false);
   const [dlError, setDlError] = useState<string | null>(null);
@@ -151,6 +156,22 @@ export function ReportViewPage() {
               <select className="input" value={q.locationId} onChange={(e) => set('locationId', e.target.value)}>
                 <option value="">Todos</option>
                 {locations.data?.map((l) => <option key={l.id} value={l.id}>{l.kind === 'central' ? l.name : l.code}</option>)}
+              </select>
+            </Field>
+          )}
+          {info.filters.includes('terminal') && (
+            <Field label="Caixa">
+              <select className="input" value={q.terminalId} onChange={(e) => set('terminalId', e.target.value)}>
+                <option value="">Todos os caixas</option>
+                {caixaOpts.data?.terminals.map((t) => <option key={t.id} value={t.id}>{t.name}{t.is_active ? '' : ' (excluído)'}</option>)}
+              </select>
+            </Field>
+          )}
+          {info.filters.includes('operator') && (
+            <Field label="Operador">
+              <select className="input" value={q.operatorId} onChange={(e) => set('operatorId', e.target.value)}>
+                <option value="">Todos os operadores</option>
+                {caixaOpts.data?.operators.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
               </select>
             </Field>
           )}

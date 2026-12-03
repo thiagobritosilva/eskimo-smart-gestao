@@ -17,6 +17,8 @@ const querySchema = z.object({
   titleStatus: z.enum(['abertas', 'quitadas', 'todas']).default('todas'),
   locationId: uuidSchema.optional(),
   days: z.coerce.number().int().min(0).max(365).optional(),
+  terminalId: uuidSchema.optional(),
+  operatorId: uuidSchema.optional(),
 });
 
 const allowed = (req: FastifyRequest, r: ReportDef) => r.permissions.every((p) => hasPermission(req, p));
@@ -29,7 +31,7 @@ function resolve(req: FastifyRequest) {
   if (!allowed(req, def)) throw Errors.forbidden('Você não tem acesso a este relatório.');
   const q = parse(querySchema, req.query);
   const d = defaultParams(todaySP());
-  const params: ReportParams = { from: q.from ?? d.from, to: q.to ?? d.to, month: q.month ?? d.month, titleStatus: q.titleStatus, locationId: q.locationId, days: q.days };
+  const params: ReportParams = { from: q.from ?? d.from, to: q.to ?? d.to, month: q.month ?? d.month, titleStatus: q.titleStatus, locationId: q.locationId, days: q.days, terminalId: q.terminalId, operatorId: q.operatorId };
   if (params.from > params.to) throw Errors.badRequest('Período inválido: a data inicial é maior que a final.');
   const period = def.filters.includes('period') ? `Período: ${fmt(params.from)} a ${fmt(params.to)}`
     : def.filters.includes('month') ? `Mês: ${params.month.slice(5, 7)}/${params.month.slice(0, 4)}` : `Posição em ${new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo' }).format(new Date())}`;
@@ -47,6 +49,16 @@ export async function reportsRoutes(app: FastifyInstance) {
   app.get('/reports', { preHandler: view }, async (req) =>
     REPORTS.filter((r) => allowed(req, r)).map(({ key, group, title, description, filters }) => ({ key, group, title, description, filters })),
   );
+
+  // opções dos filtros "caixa" e "operador" (caixas cadastrados e quem já vendeu/abriu caixa)
+  app.get('/reports/options/caixa', { preHandler: [view, requirePermission('sales.view')] }, async () => {
+    const db = getPool();
+    const terminals = (await db.query(`SELECT id, code, name, is_active FROM pos_terminals ORDER BY is_active DESC, name`)).rows;
+    const operators = (await db.query(
+      `SELECT DISTINCT u.id, u.name FROM users u WHERE u.id IN (SELECT opened_by FROM cash_sessions UNION SELECT created_by FROM sales WHERE document_model IN ('CAIXA', 'CUSTO') AND created_by IS NOT NULL) ORDER BY u.name`,
+    )).rows;
+    return { terminals, operators };
+  });
 
   app.get('/reports/:key', { preHandler: view }, async (req) => {
     const { def, params, period } = resolve(req);

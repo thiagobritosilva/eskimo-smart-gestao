@@ -850,3 +850,10 @@ com impacto e estratégia de preservação de dados.
   (taxas pendentes); o gerente pode informar as taxas do pedido.
 - **Consultar preço (F3)**: cada item tem "Adicionar à venda". **Buscar (F2)**: Enter lança o primeiro item com preço; item sem
   preço mostra "sem preço — cadastre em Produtos".
+
+## Relatórios de vendas por caixa e por operador (sem migration) (2026-12-03)
+- Relatórios › Vendas, com filtros **Caixa** e **Operador** (além do período), exportação Excel/PDF:
+  - **Vendas por caixa e dia** e **Vendas por operador e dia**: vendas, dinheiro (já sem o troco), Pix, débito, crédito, outras,
+    descontos, total vendido, ticket médio, canceladas (qtd. e valor) e iFood lançado no turno.
+  - **Vendas dos caixas (detalhado)**: venda por venda com data/hora, caixa, operador, nº, pagamento, valor, situação, pedido e nota fiscal.
+- `GET /reports/options/caixa` (caixas e operadores). Acesso: quem tem relatórios + vendas (Proprietários); operador de caixa não acessa.
