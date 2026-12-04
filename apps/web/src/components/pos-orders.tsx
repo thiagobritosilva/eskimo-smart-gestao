@@ -14,6 +14,7 @@ export interface PosOrder {
   sale_id: string | null; sale_number: string | null; sale_status: string | null; fiscal_deferred?: boolean | null; fiscal_status?: string | null; terminal_code: string; terminal_name: string; created_by_name: string;
   items: { line_no: number; product_id: string; name: string; internal_code: string; unit_code: string; quantity: string; unit_price: string; total: string }[];
   company: { name: string | null; tradeName: string | null; document: string | null; address: string | null; city: string | null; phone: string | null };
+  payments?: { method_name: string; amount: string; change_amount: string }[];
 }
 interface OrderRow { id: string; number: string; status: string; customer_name: string | null; total_amount: string; created_at: string; expected_payment_date: string | null; terminal_code: string; created_by_name: string; sale_number: string | null; sale_id: string | null; sale_status: string | null; fiscal_deferred: boolean | null; fiscal_status: string | null; items_count: number }
 
@@ -22,29 +23,46 @@ const m2 = (v: string | number) => Number(v).toLocaleString('pt-BR', { minimumFr
 const qty = (v: string) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
 const docF = (d: string | null) => !d ? '' : d.length === 14 ? d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : d.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
 
-/** Impressão do pedido para o cliente aprovar (A4) — deixa claro que não é documento fiscal. */
+/** Comprovante do pedido em bobina térmica 80 mm (Elgin i8 e similares) — deixa claro que não é documento fiscal. */
 export function printOrder(o: PosOrder) {
   const c = o.company;
-  const rows = o.items.map((i) => `<tr><td>${esc(i.internal_code)}</td><td>${esc(i.name)}</td><td class="r">${qty(i.quantity)} ${esc(i.unit_code)}</td><td class="r">R$ ${m2(i.unit_price)}</td><td class="r">R$ ${m2(i.total)}</td></tr>`).join('');
+  const paid = o.status === 'vendido';
+  const qtyItems = o.items.reduce((t, i) => t + Number(i.quantity), 0);
+  const items = o.items.map((i) => `<tr><td class="cod">${esc(i.internal_code)}</td><td class="desc">${esc(i.name)}</td><td class="r">${qty(i.quantity)}</td><td>${esc(i.unit_code)}</td><td class="r">${m2(i.unit_price)}</td><td class="r">${m2(i.total)}</td></tr>`).join('');
+  const pays = (o.payments ?? []).map((p) => `<tr><td>${esc(p.method_name)}</td><td class="r">R$ ${m2(Number(p.amount) + Number(p.change_amount))}</td></tr>`).join('');
+  const change = (o.payments ?? []).reduce((t, p) => t + Number(p.change_amount), 0);
   printHtml(`<!doctype html><html><head><meta charset="utf-8"><title>Pedido ${esc(o.number)}</title><style>
-    @page { size: A4 portrait; margin: 12mm; } body { font-family: Arial, sans-serif; font-size: 12px; color: #000; }
-    h1 { font-size: 20px; margin: 0; } .muted { color: #444; font-size: 11px; } table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th, td { border-bottom: 1px solid #999; padding: 5px 4px; text-align: left; } th { font-size: 10px; text-transform: uppercase; background: #f2f2f2; } .r { text-align: right; }
-    .box { border: 1px solid #000; padding: 8px; margin-top: 10px; } .tot { font-size: 16px; font-weight: bold; text-align: right; margin-top: 8px; }
-    .warn { border: 2px solid #000; padding: 6px; text-align: center; font-weight: bold; margin-top: 14px; } .sig { margin-top: 40px; display: flex; gap: 40px; } .sig div { flex: 1; border-top: 1px solid #000; text-align: center; padding-top: 4px; font-size: 11px; }
+    @page { size: 80mm auto; margin: 2mm 3mm; }
+    body { font: 11px/1.3 "Times New Roman", Times, serif; width: 72mm; margin: 0; color: #000; }
+    .c { text-align: center; } .r { text-align: right; white-space: nowrap; } .b { font-weight: bold; }
+    .t { font-size: 14px; font-weight: bold; text-align: center; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; } th { font-size: 10px; text-align: left; border-bottom: 1px solid #000; }
+    td { vertical-align: top; padding: 1px; } td.cod { width: 9mm; } td.desc { word-break: break-word; }
+    hr { border: 0; border-top: 1px dashed #000; margin: 4px 0; } .sm { font-size: 10px; }
+    .nf { border: 1px solid #000; padding: 2px; margin: 4px 0; font-weight: bold; text-align: center; }
+    .sig { margin-top: 22px; border-top: 1px solid #000; text-align: center; font-size: 10px; padding-top: 2px; }
   </style></head><body>
-    <div style="display:flex;justify-content:space-between;align-items:flex-start">
-      <div><b style="font-size:15px">${esc(c.tradeName || c.name || '')}</b>${c.name && c.tradeName && c.name !== c.tradeName ? `<div class="muted">${esc(c.name)}</div>` : ''}
-        <div class="muted">${c.document ? `CNPJ ${esc(docF(c.document.replace(/\D/g, '')))} · ` : ''}${esc(c.address)} ${esc(c.city)}${c.phone ? ` · ${esc(c.phone)}` : ''}</div></div>
-      <div style="text-align:right"><h1>${o.status === 'vendido' ? 'PEDIDO PAGO' : 'PEDIDO'} Nº ${esc(o.number)}</h1>${o.status === 'vendido' && o.sale_number ? `<div class="muted">Venda nº ${esc(o.sale_number)}</div>` : ''}<div class="muted">${esc(formatDateTime(o.created_at))} · Caixa ${esc(o.terminal_code)} · ${esc(o.created_by_name)}</div></div>
-    </div>
-    <div class="box"><b>Cliente:</b> ${esc(o.customer_name) || '—'}${o.customer_document ? ` · ${esc(docF(o.customer_document))}` : ''}${o.customer_phone ? ` · ${esc(o.customer_phone)}` : ''}${o.expected_payment_date ? `<div style="margin-top:4px"><b>Previsão de pagamento:</b> ${esc(formatDate(o.expected_payment_date))}</div>` : ''}${o.notes ? `<div style="margin-top:4px"><b>Obs.:</b> ${esc(o.notes)}</div>` : ''}</div>
-    <table><thead><tr><th>Código</th><th>Produto</th><th class="r">Qtd</th><th class="r">Preço unit.</th><th class="r">Total</th></tr></thead><tbody>${rows}</tbody></table>
-    <div class="tot">Total do pedido: R$ ${m2(o.total_amount)}</div>
-    <div class="warn">${o.status === 'vendido'
-      ? 'PAGAMENTO RECEBIDO — COMPROVANTE DE PEDIDO, NÃO É DOCUMENTO FISCAL. A nota fiscal é emitida e entregue junto com a mercadoria.'
-      : 'PEDIDO PARA APROVAÇÃO DO CLIENTE — NÃO É DOCUMENTO FISCAL. A mercadoria fica separada e é entregue com a nota fiscal na finalização da venda.'}</div>
-    <div class="sig"><div>${o.status === 'vendido' ? 'Recebido por (cliente)' : 'Aprovação do cliente (nome e data)'}</div><div>${esc(c.tradeName || c.name || 'Loja')}</div></div>
+    <div class="b">${esc(c.name ?? 'EMPRESA (cadastre em Configurações)')}</div>
+    ${c.tradeName && c.tradeName !== c.name ? `<div>${esc(c.tradeName)}</div>` : ''}
+    ${c.document ? `<div>CNPJ: ${esc(docF(c.document.replace(/\D/g, '')))}</div>` : ''}
+    ${c.address ? `<div>${esc(c.address)}</div>` : ''}
+    ${c.city || c.phone ? `<div>${esc([c.city, c.phone].filter(Boolean).join(' - '))}</div>` : ''}
+    <div class="t">${paid ? 'PEDIDO PAGO' : 'PEDIDO'} Nº ${esc(o.number)}</div>
+    <div class="c sm">${esc(formatDateTime(o.created_at))} · ${esc(o.terminal_name || o.terminal_code)} · ${esc(o.created_by_name)}${paid && o.sale_number ? ` · venda nº ${esc(o.sale_number)}` : ''}</div>
+    <div class="nf">NÃO É DOCUMENTO FISCAL</div>
+    ${o.customer_name || o.customer_document || o.customer_phone ? `<div><b>Cliente:</b> ${esc(o.customer_name) || '—'}${o.customer_document ? ` · ${esc(docF(o.customer_document))}` : ''}${o.customer_phone ? ` · ${esc(o.customer_phone)}` : ''}</div>` : ''}
+    ${o.notes ? `<div><b>Obs.:</b> ${esc(o.notes)}</div>` : ''}
+    <table><thead><tr><th>CÓD.</th><th>DESCRIÇÃO</th><th class="r">QT</th><th>UN</th><th class="r">VALOR</th><th class="r">TOTAL</th></tr></thead><tbody>${items}</tbody></table>
+    <hr>
+    <table>
+      <tr><td>Qtd. total de itens</td><td class="r">${qty(String(qtyItems))}</td></tr>
+      <tr class="b"><td>TOTAL DO PEDIDO</td><td class="r">R$ ${m2(o.total_amount)}</td></tr>
+      ${pays ? `<tr class="b"><td>FORMA DE PAGAMENTO</td><td class="r">VALOR PAGO</td></tr>${pays}${change > 0 ? `<tr><td>Troco</td><td class="r">R$ ${m2(change)}</td></tr>` : ''}` : ''}
+    </table>
+    <hr>
+    <div class="c b">${paid ? 'PAGAMENTO RECEBIDO' : 'AGUARDANDO PAGAMENTO'}</div>
+    <div class="c sm">${paid ? 'A nota fiscal é emitida e entregue junto com a mercadoria.' : 'Mercadoria separada. A nota fiscal sai na finalização da venda.'}</div>
+    <div class="sig">${paid ? 'Recebido por (cliente)' : 'Aprovação do cliente'}</div>
   </body></html>`);
 }
 

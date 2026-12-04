@@ -120,8 +120,12 @@ async function getOrderTx(db: { query: Db['query'] }, id: string) {
     `SELECT i.line_no, i.product_id, p.name, p.internal_code, p.unit_code, i.quantity::text, i.unit_price::text, round(i.quantity * i.unit_price, 2)::text AS total
      FROM pos_order_items i JOIN products p ON p.id = i.product_id WHERE i.order_id = $1 ORDER BY i.line_no`, [id],
   )).rows;
+  // pedido pago: formas de pagamento da venda (para o comprovante)
+  const payments = o.sale_id ? (await db.query(
+    `SELECT pm.name AS method_name, p.amount::text, p.change_amount::text FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = $1 ORDER BY pm.sort_order`, [o.sale_id],
+  )).rows : [];
   const c = (await db.query<{ value: Record<string, string | null | undefined> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
-  return { ...o, items, company: { name: c.legalName || c.tradeName || null, tradeName: c.tradeName ?? null, document: c.document ?? null, address: c.address ?? null, city: c.city ?? null, phone: c.phone ?? null } };
+  return { ...o, items, payments, company: { name: c.legalName || c.tradeName || null, tradeName: c.tradeName ?? null, document: c.document ?? null, stateRegistration: c.stateRegistration ?? null, address: c.address ?? null, city: c.city ?? null, phone: c.phone ?? null } };
 }
 
 export async function getOrder(id: string) { return getOrderTx(getPool(), id); }

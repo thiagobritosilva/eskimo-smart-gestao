@@ -857,3 +857,8 @@ com impacto e estratégia de preservação de dados.
     descontos, total vendido, ticket médio, canceladas (qtd. e valor) e iFood lançado no turno.
   - **Vendas dos caixas (detalhado)**: venda por venda com data/hora, caixa, operador, nº, pagamento, valor, situação, pedido e nota fiscal.
 - `GET /reports/options/caixa` (caixas e operadores). Acesso: quem tem relatórios + vendas (Proprietários); operador de caixa não acessa.
+
+## Comprovante de pedido em bobina 80 mm (sem migration) (2026-12-04)
+- O comprovante do pedido do caixa ("PEDIDO PAGO Nº X") passa a sair no **formato de bobina térmica 80 mm** (Elgin i8 e
+  similares), igual ao recibo do caixa (antes saía em A4): dados da loja, nº do pedido/venda, cliente, itens, total, **formas de
+  pagamento e troco**, "NÃO É DOCUMENTO FISCAL" e campo de assinatura. A API do pedido devolve os pagamentos da venda.
