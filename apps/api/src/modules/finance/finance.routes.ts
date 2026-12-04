@@ -230,6 +230,12 @@ export async function financeRoutes(app: FastifyInstance) {
     reply.code(201);
     return svc.openCashSession(actorOf(req), b.accountId, b.openingCounted, b.notes ?? null);
   });
+  // Proprietário corrige a contagem de um fechamento (ex.: troco da abertura não contado) — com motivo
+  app.post('/finance/cash-sessions/:id/recount', { preHandler: requirePermission('finance.view') }, async (req) => {
+    const { id } = parse(z.object({ id: uuidSchema }), req.params);
+    const b = parse(z.object({ counted: money, reason: z.string().trim().min(10, 'Explique o motivo (mínimo 10 caracteres).').max(300) }), req.body);
+    return svc.recountCashSession(actorOf(req), id, b.counted, b.reason);
+  });
   app.post('/finance/cash-sessions/:id/close', { preHandler: requirePermission('finance.cash') }, async (req) => {
     const { id } = parse(idParams, req.params);
     const b = parse(z.object({ closingCounted: money, notes: text(300) }), req.body);

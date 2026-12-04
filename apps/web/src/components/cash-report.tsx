@@ -1,9 +1,11 @@
 import { printHtml } from '../lib/print';
-import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Printer } from 'lucide-react';
 import { api, errorMessage } from '../lib/api';
 import { formatDateTime, formatMoney } from '../lib/format';
-import { Alert, Spinner } from './ui';
+import { Alert, Field, Spinner } from './ui';
+import { useIsOwner } from '../lib/auth';
 import { MethodNotesList, SessionSaleList, type MethodNote, type SaleDetail } from './sale-notes';
 
 export interface CashReport {
@@ -20,6 +22,7 @@ export interface CashReport {
   external?: { cash: string; debit: string; credit: string; pix: string; other: string; total: string; sales_count: number | null; notes: string | null } | null;
   saleList?: SaleDetail[];
   methodNotes?: MethodNote[];
+  recount?: { previous_counted: string; new_counted: string; adjustment: string; reason: string; created_at: string; by_name: string } | null;
   handover?: { number: string; status: string; declared_amount: string; kept_amount: string; denominations: { value: string; qty: number }[] | null; received_amount: string | null; difference: string | null; reason: string | null; confirmed_by_name: string | null } | null;
 }
 const KIND: Record<string, string> = { sangria: 'Sangria', suprimento: 'Suprimento', transferencia: 'Transferência', estorno: 'Estorno', ajuste_caixa: 'Ajuste (quebra/sobra)' };
@@ -134,6 +137,14 @@ export function CashReportView({ sessionId }: { sessionId: string }) {
         {s.closing_counted != null && <div className="flex justify-between"><span>Contado</span><span className="tabular-nums">{formatMoney(s.closing_counted)}</span></div>}
         {diff != null && <div className={`flex justify-between font-semibold ${diff === 0 ? 'text-emerald-700' : 'text-red-600'}`}><span>{diff === 0 ? 'Sem diferença' : diff > 0 ? 'Sobra' : 'Falta'}</span><span className="tabular-nums">{formatMoney(Math.abs(diff).toFixed(2))}</span></div>}
         {s.status === 'cancelada' && <div className="text-red-600">Abertura cancelada: {s.cancel_reason}</div>}
+        {r.recount && (
+          <div className="mt-2 rounded-lg bg-violet-50 p-2 text-xs text-violet-900">
+            <b>Contagem corrigida</b> por {r.recount.by_name} em {formatDateTime(r.recount.created_at)}: de {formatMoney(r.recount.previous_counted)} para {formatMoney(r.recount.new_counted)}
+            {' '}(ajuste {Number(r.recount.adjustment) > 0 ? '+' : '−'}{formatMoney(Math.abs(Number(r.recount.adjustment)).toFixed(2))}) — {r.recount.reason}
+            {s.closing_expected != null && <div className="font-semibold">Diferença final: {formatMoney((Number(r.recount.new_counted) - Number(s.closing_expected)).toFixed(2))}</div>}
+          </div>
+        )}
+        {s.status === 'fechada' && !r.recount && <RecountButton sessionId={s.id} counted={s.closing_counted} />}
       </div>
       {!!r.methodNotes?.length && <MethodNotesList notes={r.methodNotes} />}
       {r.saleList && <SessionSaleList sales={r.saleList} />}
@@ -151,5 +162,31 @@ export function CashReportView({ sessionId }: { sessionId: string }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** Proprietário: corrige a contagem do fechamento (ex.: o operador não contou o troco da abertura). */
+function RecountButton({ sessionId, counted }: { sessionId: string; counted: string | null }) {
+  const owner = useIsOwner();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState('');
+  const [reason, setReason] = useState('');
+  const m = useMutation({
+    mutationFn: () => api.post(`/finance/cash-sessions/${sessionId}/recount`, { counted: (Number(value.replace(/\./g, '').replace(',', '.')) || 0).toFixed(2), reason }),
+    onSuccess: () => { setOpen(false); void qc.invalidateQueries({ queryKey: ['cash-report', sessionId] }); void qc.invalidateQueries({ queryKey: ['fin'] }); },
+  });
+  if (!owner) return null;
+  if (!open) return <button className="mt-2 text-xs text-brand-700 underline" onClick={() => setOpen(true)}>Corrigir contagem do fechamento</button>;
+  return (
+    <form className="mt-2 space-y-2 rounded-lg border border-slate-200 p-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+      <div className="text-xs text-slate-600">Contagem informada no fechamento: <b>{formatMoney(counted ?? '0')}</b>. Informe o valor que realmente estava na gaveta (ex.: o troco da abertura não foi contado). O fechamento original fica registrado; é lançado um ajuste pela diferença.</div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Field label="Valor correto na gaveta (R$) *"><input className="input" inputMode="decimal" required value={value} onChange={(e) => setValue(e.target.value)} /></Field>
+        <Field label="Motivo *"><input className="input" required minLength={10} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: operador não contou o troco de R$ 100 da abertura" /></Field>
+      </div>
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setOpen(false)}>Voltar</button><button className="btn-primary" disabled={m.isPending}>Corrigir contagem</button></div>
+    </form>
   );
 }

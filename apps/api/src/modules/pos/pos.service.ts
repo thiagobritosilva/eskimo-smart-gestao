@@ -341,8 +341,12 @@ export async function sessionReport(sessionId: string) {
      FROM cash_session_method_notes n JOIN users u ON u.id = n.created_by LEFT JOIN users ru ON ru.id = n.resolved_by
      WHERE n.session_id = $1 ORDER BY n.created_at`, [sessionId],
   )).rows;
+  const recount = (await db.query(
+    `SELECT r.previous_counted::text, r.new_counted::text, r.adjustment::text, r.reason, r.created_at, u.name AS by_name
+     FROM cash_session_recounts r JOIN users u ON u.id = r.created_by WHERE r.session_id = $1`, [sessionId],
+  )).rows[0] ?? null;
   return {
-    external: declared, methodNotes,
+    external: declared, methodNotes, recount,
     session: s, methods, sales, movements: moves.filter((m) => !m.description.startsWith('Entrega ao financeiro')), handover,
     saleList: await sessionSaleDetails(sessionId),
     ifood: { count: ifoodOrders.filter((o) => !o.cancelled).length, amount: fromCents(ifoodTotal), orders: ifoodOrders },
@@ -906,7 +910,8 @@ export async function closingCheck(terminalId: string) {
     `SELECT count(*)::int AS n, coalesce(sum(net_amount), 0)::text AS v FROM sales WHERE cash_session_id = $1 AND status = 'cancelada'`, [session.id],
   )).rows[0]!;
   const total = methods.reduce((t, m) => t + toCents(m.amount), 0);
-  return { sessionId: session.id, sessionNumber: session.number, methods, total: fromCents(total), cancelled: { count: cancelled.n, amount: cancelled.v } };
+  const opening = (await db.query<{ v: string }>('SELECT opening_counted::text AS v FROM cash_sessions WHERE id = $1', [session.id])).rows[0]?.v ?? '0.00';
+  return { sessionId: session.id, sessionNumber: session.number, methods, total: fromCents(total), cancelled: { count: cancelled.n, amount: cancelled.v }, openingCounted: opening };
 }
 
 export async function listOpenMethodNotes() {

@@ -967,7 +967,7 @@ const enterToNext = (last: () => void) => (e: ReactKeyboardEvent<HTMLInputElemen
   const i = inputs.indexOf(e.currentTarget);
   if (i >= 0 && i < inputs.length - 1) inputs[i + 1]!.focus(); else last();
 };
-interface ClosingCheck { sessionId: string; sessionNumber: string; methods: { code: string; name: string; count: number; amount: string }[]; total: string; cancelled: { count: number; amount: string } }
+interface ClosingCheck { sessionId: string; sessionNumber: string; methods: { code: string; name: string; count: number; amount: string }[]; total: string; cancelled: { count: number; amount: string }; openingCounted?: string }
 
 /**
  * Fechamento em 3 passos: (1) conferir as vendas do turno — totais por forma preenchidos pelo sistema, o caixa não altera,
@@ -987,6 +987,13 @@ function CloseRegister({ terminalId, hasCart, onClosed, otherName }: { terminalI
   const noteTotal = DENOMS.reduce((t, d) => t + Math.round(Number(d) * 100) * (parseInt(qty[d] || '0', 10) || 0), 0);
   const total = byNote ? noteTotal : cents(toDecimal(counted) || '0');
   const countedFilled = byNote ? Object.values(qty).some((v) => v !== '') : counted.trim() !== '';
+  const opening = cents(check.data?.openingCounted ?? '0');
+  // engano comum: contar só o dinheiro das vendas e esquecer o troco da abertura
+  const next2 = () => {
+    if (!countedFilled) return;
+    if (opening > 0 && total < opening && !confirm(`O valor contado (${formatMoney((total / 100).toFixed(2))}) é menor que o troco da abertura (${formatMoney((opening / 100).toFixed(2))}).\n\nVocê contou TODO o dinheiro da gaveta, inclusive o troco da abertura?\n\nOK = sim, o valor está certo · Cancelar = contar de novo`)) return;
+    setStep(3);
+  };
   const filledNotes = Object.entries(mNotes).filter(([, v]) => v.trim().length >= 3);
   const shortNote = Object.values(mNotes).some((v) => v.trim().length > 0 && v.trim().length < 3);
   const m = useMutation({
@@ -1052,10 +1059,11 @@ function CloseRegister({ terminalId, hasCart, onClosed, otherName }: { terminalI
   );
 
   if (step === 2) return (
-    <form onSubmit={(e) => { e.preventDefault(); if (countedFilled) setStep(3); }}>
+    <form onSubmit={(e) => { e.preventDefault(); next2(); }}>
       <Steps />
       <h3 className="text-base font-semibold text-ink-900">Quanto dinheiro tem na gaveta?</h3>
-      <p className="mb-3 text-sm text-slate-500">Conte <b>todo</b> o dinheiro, inclusive o troco.</p>
+      <p className="mb-1 text-sm text-slate-500">Conte <b>todo</b> o dinheiro da gaveta: o <b>troco da abertura</b> + o dinheiro recebido nas vendas.</p>
+      {opening > 0 && <div className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">Este caixa foi aberto com <b>{money(opening)}</b> de troco. Esse valor <b>entra na contagem</b>.</div>}
       {!byNote ? (
         <input autoFocus className="input h-14 text-center text-2xl font-bold" inputMode="decimal" placeholder="R$ 0,00" value={counted} onChange={(e) => setCounted(e.target.value)} />
       ) : (
@@ -1063,7 +1071,7 @@ function CloseRegister({ terminalId, hasCart, onClosed, otherName }: { terminalI
           {DENOMS.map((d, i) => (
             <label key={d} className="rounded-lg border border-slate-200 p-1.5 text-xs">
               <span className="text-slate-500">{formatMoney(d)}</span>
-              <input autoFocus={i === 0} className="input mt-0.5 py-1 text-right" inputMode="numeric" value={qty[d] ?? ''} onChange={(e) => setQty({ ...qty, [d]: e.target.value.replace(/\D/g, '') })} placeholder="qtd" onKeyDown={enterToNext(() => { if (countedFilled) setStep(3); })} />
+              <input autoFocus={i === 0} className="input mt-0.5 py-1 text-right" inputMode="numeric" value={qty[d] ?? ''} onChange={(e) => setQty({ ...qty, [d]: e.target.value.replace(/\D/g, '') })} placeholder="qtd" onKeyDown={enterToNext(() => next2())} />
             </label>
           ))}
         </div>

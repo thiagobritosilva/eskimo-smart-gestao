@@ -752,6 +752,42 @@ export async function closeCashSessionInDb(db: Db, actor: Actor, id: string, clo
   }
 }
 
+/**
+ * Correção da contagem de um fechamento (somente Proprietário, com motivo, uma vez por sessão). Ex.: o operador informou
+ * só o dinheiro das vendas e esqueceu o troco da abertura. O fechamento original fica como está; a correção lança um
+ * ajuste de caixa (sobra ou quebra) pela diferença entre a nova contagem e a informada, e fica registrada.
+ */
+export async function recountCashSession(actor: Actor, sessionId: string, newCounted: string, reason: string) {
+  requireOwnerActor(actor, 'Somente o Proprietário pode corrigir a contagem de um fechamento.');
+  if (!reason?.trim() || reason.trim().length < 10) throw Errors.badRequest('Explique o motivo da correção (mínimo 10 caracteres).');
+  return withTransaction(async (db) => {
+    const s = (await db.query(`SELECT id, number::text, account_id, status, closing_counted::text, closing_expected::text FROM cash_sessions WHERE id = $1 FOR UPDATE`, [sessionId])).rows[0];
+    if (!s) throw Errors.notFound('Sessão de caixa não encontrada.');
+    if (s.status !== 'fechada') throw Errors.businessRule('Só é possível corrigir a contagem de um caixa fechado.');
+    if ((await db.query('SELECT 1 FROM cash_session_recounts WHERE session_id = $1', [sessionId])).rowCount) throw Errors.conflict('A contagem deste fechamento já foi corrigida.');
+    const prev = toCents(s.closing_counted);
+    const next = toCents(newCounted, 'nova contagem');
+    const diff = next - prev;
+    if (diff === 0) throw Errors.badRequest('A nova contagem é igual à informada no fechamento.');
+    const cfg = (await db.query<{ value: { shortageCategoryId: string; surplusCategoryId: string } }>(`SELECT value FROM app_settings WHERE key = 'finance.cash_adjustment'`)).rows[0]?.value;
+    if (!cfg) throw Errors.businessRule('Categorias de quebra/sobra de caixa não configuradas.');
+    const acc = await lockAccount(db, s.account_id);
+    if (diff < 0) assertFunds(acc, -diff);
+    const tx = await insertTx(db, actor, {
+      accountId: s.account_id, direction: diff > 0 ? 'entrada' : 'saida', amountCents: Math.abs(diff), kind: 'ajuste_caixa',
+      description: `Correção da contagem do fechamento do caixa nº ${s.number}: ${reason.trim()}`.slice(0, 300),
+      cashSessionId: sessionId, categoryId: diff > 0 ? cfg.surplusCategoryId : cfg.shortageCategoryId,
+    });
+    await db.query(
+      `INSERT INTO cash_session_recounts (session_id, previous_counted, new_counted, adjustment, reason, transaction_id, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [sessionId, fromCents(prev), fromCents(next), fromCents(diff), reason.trim(), tx!.id, actor.userId],
+    );
+    await writeAudit(db, actor.audit, { action: 'finance.cash_recount', entity: 'cash_session', entityId: sessionId, metadata: { number: s.number, previous: fromCents(prev), counted: fromCents(next), adjustment: fromCents(diff), reason: reason.trim() } });
+    const expected = toCents(s.closing_expected);
+    return { previousCounted: fromCents(prev), newCounted: fromCents(next), adjustment: fromCents(diff), finalDifference: fromCents(next - expected) };
+  });
+}
+
 // =====================================================================
 // Entrega do dinheiro do caixa ao financeiro (fechamento)
 // =====================================================================

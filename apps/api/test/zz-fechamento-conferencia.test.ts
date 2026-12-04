@@ -75,4 +75,23 @@ describe('Fechamento com conferência automática', () => {
     expect(c.statusCode).toBe(400);
     expect((await call(op.cookie, 'GET', `/pos/terminals/${terminalId}/state`)).json().session).not.toBeNull();
   });
+
+  it('operador esquece o troco da abertura: falta igual ao troco; o Proprietário corrige a contagem com motivo', async () => {
+    // novo turno: abre com 100 de troco e vende 10,00 em dinheiro
+    if ((await call(op.cookie, 'GET', `/pos/terminals/${terminalId}/state`)).json().session) await call(op.cookie, 'POST', `/pos/terminals/${terminalId}/close`, { counted: '100.00' });
+    expect((await call(op.cookie, 'POST', `/pos/terminals/${terminalId}/open`, { counted: '100.00' })).statusCode).toBe(201);
+    expect((await call(op.cookie, 'GET', `/pos/terminals/${terminalId}/closing-check`)).json().openingCounted).toBe('100.00');
+    await call(op.cookie, 'POST', '/pos/sales', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '1' }], payments: [{ methodCode: 'dinheiro', amount: '10.00' }] });
+    // contou só o dinheiro das vendas (10), esquecendo os 100 de troco
+    const c = await call(op.cookie, 'POST', `/pos/terminals/${terminalId}/close`, { counted: '10.00' });
+    expect(c.json()).toMatchObject({ expected: '110.00', counted: '10.00', difference: '-100.00' });
+    const sid = c.json().sessionId;
+    expect((await call(op.cookie, 'POST', `/finance/cash-sessions/${sid}/recount`, { counted: '110.00', reason: 'Troco da abertura não foi contado' })).statusCode).toBe(403);
+    const r = await call(owner.cookie, 'POST', `/finance/cash-sessions/${sid}/recount`, { counted: '110.00', reason: 'Troco da abertura não foi contado' });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ previousCounted: '10.00', newCounted: '110.00', adjustment: '100.00', finalDifference: '0.00' });
+    expect((await call(owner.cookie, 'POST', `/finance/cash-sessions/${sid}/recount`, { counted: '110.00', reason: 'Troco da abertura não foi contado' })).statusCode).toBe(409);
+    const rep = (await call(owner.cookie, 'GET', `/pos/sessions/${sid}/report`)).json();
+    expect(rep.recount).toMatchObject({ previous_counted: '10.00', new_counted: '110.00', adjustment: '100.00' });
+  });
 });

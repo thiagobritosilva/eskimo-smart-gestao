@@ -866,3 +866,13 @@ com impacto e estratégia de preservação de dados.
   saindo uma folha grande quase em branco. Agora `printHtml` detecta os comprovantes de 80 mm, monta o quadro com 80 mm de
   largura, mede a altura real do conteúdo e define a página com o tamanho exato (80 mm × altura, sem margens). Vale para o
   pedido, o recibo de venda e o cupom NFC-e.
+
+## 0059_correcao_contagem_caixa — troco da abertura no fechamento (2026-12-04)
+- Caso real (Caixa 5): abertura com R$ 100 de troco, vendas de R$ 79,49 em dinheiro; esperado R$ 179,49 e o operador informou
+  só R$ 79,49 (não contou o troco) → "falta de R$ 100". A regra é a mesma em todos os caixas (troco único em Configurações do caixa).
+- **Prevenção:** no passo "Dinheiro na gaveta" o fechamento mostra "Este caixa foi aberto com R$ X de troco — esse valor entra na
+  contagem"; se o valor contado for menor que o troco da abertura, pede confirmação antes de seguir (`closing-check` devolve
+  `openingCounted`).
+- **Correção pelo Proprietário:** "Corrigir contagem do fechamento" no relatório do turno (`POST /finance/cash-sessions/:id/recount`,
+  motivo ≥ 10 caracteres, uma vez por sessão). O fechamento original não muda; é lançado um ajuste de caixa (sobra/quebra) pela
+  diferença e registrado em `cash_session_recounts` (imutável), com auditoria. O relatório mostra a contagem corrigida e a diferença final.
