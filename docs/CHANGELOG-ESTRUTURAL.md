@@ -862,3 +862,7 @@ com impacto e estratégia de preservação de dados.
 - O comprovante do pedido do caixa ("PEDIDO PAGO Nº X") passa a sair no **formato de bobina térmica 80 mm** (Elgin i8 e
   similares), igual ao recibo do caixa (antes saía em A4): dados da loja, nº do pedido/venda, cliente, itens, total, **formas de
   pagamento e troco**, "NÃO É DOCUMENTO FISCAL" e campo de assinatura. A API do pedido devolve os pagamentos da venda.
+- **Correção (impressora térmica):** o Chrome não aceita `@page { size: 80mm auto }` e imprimia na folha padrão (A4/Carta),
+  saindo uma folha grande quase em branco. Agora `printHtml` detecta os comprovantes de 80 mm, monta o quadro com 80 mm de
+  largura, mede a altura real do conteúdo e define a página com o tamanho exato (80 mm × altura, sem margens). Vale para o
+  pedido, o recibo de venda e o cupom NFC-e.
