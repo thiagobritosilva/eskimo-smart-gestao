@@ -16,7 +16,7 @@ import { printNfce, type FiscalDoc } from '../components/nfce-danfe';
 import { printHtml } from '../lib/print';
 
 // ------------------------------------------------------------------ tipos
-interface Terminal { id: string; code: string; name: string; is_active: boolean; location_codes: string[] | null; open_session: { id: string; number: string; opened_at: string; opened_by: string } | null }
+interface Terminal { id: string; code: string; name: string; is_active: boolean; location_codes: string[] | null; open_session: { id: string; number: string; opened_at: string; opened_by: string; opened_by_id: string } | null }
 interface State { terminal: Terminal; session: { id: string; number: string; opened_at: string; opened_by: string; opened_by_name: string | null } | null; summary: { sales: number; total: string; cancelled: number; byMethod: { method_code: string; method_name: string; amount: string; count: number }[]; ifood?: { count: number; amount: string } } | null }
 interface Product { id: string; internal_code: string; barcode: string | null; name: string; unit_code: string; sale_price: string | null; is_active: boolean; stock: string }
 interface CartLine { product: Product; qty: number }
@@ -314,7 +314,7 @@ function PaymentDialog({ total, onConfirm, onCancel, busy, error }: { total: num
 }
 
 // ------------------------------------------------------------------ caixa
-function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChangeTerminal: () => void }) {
+function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string; onChangeTerminal: () => void; onPick: (id: string) => void }) {
   const qc = useQueryClient();
   const { user, can } = useAuth();
   const owner = useIsOwner();
@@ -462,8 +462,8 @@ function Register({ terminalId, onChangeTerminal }: { terminalId: string; onChan
   const st = state.data!;
 
   if (closed) return <ClosedScreen result={closed.result} terminalName={st.terminal.name} other={closed.other} onOk={() => { setClosed(null); setDialog(null); void state.refetch(); }} />;
-  if (!st.session) return <OpenRegister state={st} onChangeTerminal={onChangeTerminal} />;
-  if (user && st.session.opened_by !== user.id) return <BusyRegister state={st} onChangeTerminal={onChangeTerminal} onClosed={(r) => setClosed({ result: r, other: true })} />;
+  if (!st.session) return <OpenRegister state={st} onChangeTerminal={onChangeTerminal} onPick={onPick} />;
+  if (user && st.session.opened_by !== user.id) return <BusyRegister state={st} onChangeTerminal={onChangeTerminal} onPick={onPick} onClosed={(r) => setClosed({ result: r, other: true })} />;
 
   return (
     <div className="flex h-screen flex-col bg-slate-100">
@@ -686,7 +686,42 @@ function IfoodOrderInPos({ onDone }: { onDone: () => void }) {
   );
 }
 
-function BusyRegister({ state, onChangeTerminal, onClosed }: { state: State; onChangeTerminal: () => void; onClosed: (r: CloseResult) => void }) {
+/**
+ * Todos os caixas abertos agora (a loja pode ter vários). Proprietário/gerência acompanham o turno de cada um
+ * (vendas ao vivo, no Financeiro); quem tem um caixa aberto em outro terminal volta para ele com um toque.
+ */
+function OpenRegistersList({ currentId, onPick }: { currentId: string; onPick: (id: string) => void }) {
+  const { can, user } = useAuth();
+  const owner = useIsOwner();
+  const list = useQuery({ queryKey: ['pos', 'terminals'], queryFn: () => api.get<Terminal[]>('/pos/terminals'), refetchInterval: 30_000 });
+  const open = (list.data ?? []).filter((t) => t.is_active && t.open_session);
+  if (!open.length) return null;
+  const canWatch = owner || can('finance.view');
+  return (
+    <div className="rounded-lg border border-slate-200">
+      <div className="border-b border-slate-100 px-3 py-2 text-sm font-semibold text-ink-900">Caixas abertos agora ({open.length})</div>
+      <ul className="divide-y divide-slate-100 text-sm">
+        {open.map((t) => {
+          const mine = t.open_session!.opened_by_id === user?.id;
+          return (
+            <li key={t.id} className={clsx('flex flex-wrap items-center justify-between gap-2 px-3 py-2', t.id === currentId && 'bg-amber-50')}>
+              <div>
+                <div className="font-medium text-ink-900">{t.name}{t.id === currentId && <span className="ml-1 text-xs text-slate-500">(este computador)</span>}</div>
+                <div className="text-xs text-slate-500">{mine ? 'Aberto por você' : `Aberto por ${t.open_session!.opened_by}`} · desde {formatDateTime(t.open_session!.opened_at)}</div>
+              </div>
+              <div className="flex gap-2">
+                {mine && t.id !== currentId && <button className="btn-primary py-1 text-xs" onClick={() => onPick(t.id)}>Ir para o meu caixa</button>}
+                {canWatch && <Link className="btn-secondary py-1 text-xs" to={`/financeiro?aba=caixa&acompanhar=${t.open_session!.id}`}>Acompanhar</Link>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function BusyRegister({ state, onChangeTerminal, onClosed, onPick }: { state: State; onChangeTerminal: () => void; onClosed: (r: CloseResult) => void; onPick: (id: string) => void }) {
   const { can, logout } = useAuth();
   const owner = useIsOwner();
   const [closing, setClosing] = useState(false);
@@ -704,6 +739,7 @@ function BusyRegister({ state, onChangeTerminal, onClosed }: { state: State; onC
         {can('pos.manage') && <button className="btn-secondary w-full" onClick={() => setClosing(true)}>Fechar o caixa de {who} (gerência)</button>}
         {owner && !state.summary?.sales && !state.summary?.cancelled && <button className="btn-ghost w-full text-red-600" onClick={() => setCancelling(true)}>Cancelar abertura feita por engano</button>}
         <button className="btn-ghost w-full text-xs" onClick={onChangeTerminal}>Este computador é outro caixa</button>
+        <OpenRegistersList currentId={state.terminal.id} onPick={onPick} />
       </div>
       {cancelling && (
         <ReasonAction title={`Cancelar abertura de ${who}`} confirm="Cancelar abertura" onClose={() => setCancelling(false)}
@@ -718,7 +754,7 @@ function BusyRegister({ state, onChangeTerminal, onClosed }: { state: State; onC
   );
 }
 
-function OpenRegister({ state, onChangeTerminal }: { state: State; onChangeTerminal: () => void }) {
+function OpenRegister({ state, onChangeTerminal, onPick }: { state: State; onChangeTerminal: () => void; onPick: (id: string) => void }) {
   const qc = useQueryClient();
   const { user, logout } = useAuth();
   const [counted, setCounted] = useState('');
@@ -742,6 +778,7 @@ function OpenRegister({ state, onChangeTerminal }: { state: State; onChangeTermi
           <button className="btn-primary w-full" disabled={m.isPending}>Abrir caixa</button>
         </form>
         <button className="btn-ghost mt-3 w-full text-xs" onClick={onChangeTerminal}>Este computador é outro caixa</button>
+        <div className="mt-3"><OpenRegistersList currentId={state.terminal.id} onPick={onPick} /></div>
       </div>
     </div>
   );
@@ -1159,5 +1196,5 @@ export function PosPage() {
   const valid = useMemo(() => terminals.data?.some((t) => t.id === terminalId && t.is_active) ?? true, [terminals.data, terminalId]);
   const pick = (id: string | null) => { saveTerminal(id); setTerminalId(id); };
   if (!terminalId || !valid) return <TerminalPicker onPick={pick} />;
-  return <Register terminalId={terminalId} onChangeTerminal={() => pick(null)} />;
+  return <Register terminalId={terminalId} onChangeTerminal={() => pick(null)} onPick={(id) => pick(id)} />;
 }

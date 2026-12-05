@@ -79,6 +79,9 @@ describe('frente de caixa', () => {
     expect(closed.statusCode).toBe(422);
     const o = await call(operador.cookie, { method: 'POST', url: `/api/pos/terminals/${terminalId}/open`, payload: { counted: '100.00' } });
     expect(o.statusCode, o.body).toBe(201);
+    // lista de caixas mostra quem abriu (nome e id): a tela do caixa ocupado lista todos os abertos
+    const list = (await call(owner.cookie, { method: 'GET', url: '/api/pos/terminals' })).json();
+    expect(list.find((t: { id: string }) => t.id === terminalId).open_session).toMatchObject({ opened_by_id: operador.id });
   });
 
   it('leitor de código de barras: encontra pelo GTIN (e pelo código interno)', async () => {

@@ -214,7 +214,13 @@ function CashTab() {
   const owner = useIsOwner();
   const [ownerAction, setOwnerAction] = useState<{ kind: 'delete' | 'cancel'; account: FinAccount } | null>(null);
   const [report, setReport] = useState<string | null>(null);
-  const [watch, setWatch] = useState<string | null>(null); // turno aberto acompanhado ao vivo
+  const [watchParams, setWatchParams] = useSearchParams();
+  // turno aberto acompanhado ao vivo (também pelo link "Acompanhar" da tela do caixa: ?acompanhar=<sessão>)
+  const [watch, setWatchState] = useState<string | null>(() => watchParams.get('acompanhar'));
+  const setWatch = (id: string | null) => {
+    setWatchState(id);
+    if (!id && watchParams.get('acompanhar')) { const n = new URLSearchParams(watchParams); n.delete('acompanhar'); setWatchParams(n, { replace: true }); }
+  };
   const [lateFor, setLateFor] = useState<CashSession | null>(null);
   const canLate = can('finance.manage') || owner;
   const qc = useQueryClient();

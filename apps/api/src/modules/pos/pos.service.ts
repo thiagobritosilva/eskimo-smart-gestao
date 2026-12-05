@@ -47,7 +47,7 @@ export async function listTerminals() {
   const { rows } = await getPool().query(
     `SELECT t.id, t.code, t.name, t.cash_account_id, a.name AS cash_account_name, t.location_ids, t.is_active,
             (SELECT array_agg(l.code ORDER BY array_position(t.location_ids, l.id)) FROM locations l WHERE l.id = ANY(t.location_ids)) AS location_codes,
-            (SELECT jsonb_build_object('id', s.id, 'number', s.number, 'opened_at', s.opened_at, 'opened_by', u.name)
+            (SELECT jsonb_build_object('id', s.id, 'number', s.number, 'opened_at', s.opened_at, 'opened_by', u.name, 'opened_by_id', s.opened_by)
                FROM cash_sessions s LEFT JOIN users u ON u.id = s.opened_by WHERE s.account_id = t.cash_account_id AND s.status = 'aberta') AS open_session
      FROM pos_terminals t JOIN financial_accounts a ON a.id = t.cash_account_id
      WHERE t.deleted_at IS NULL
