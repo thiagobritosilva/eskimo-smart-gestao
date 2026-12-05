@@ -53,7 +53,19 @@ function defaultFactor(i: NfeItem, p: MatchedProduct | null): number {
     const f = Number(i.tribQuantity) / Number(i.quantity);
     if (Number.isInteger(f) && f > 1) return f;
   }
+  // fardo/caixa na nota e unidade no cadastro (ou produto novo): lê "12X310ML", "6X473ML", "9X2L", "15X500" da descrição
+  const fromDesc = packFromDescription(i);
+  if (fromDesc && (!p || p.unit_code === 'UN')) return fromDesc;
   return 1;
+}
+
+/** Unidades por embalagem escritas na descrição do item (ex.: "LT 12X310ML" = 12), só quando a nota vem em caixa/fardo. */
+export function packFromDescription(i: Pick<NfeItem, 'unit' | 'description'>): number | null {
+  const nfUnit = mapUnit(i.unit);
+  if (!nfUnit || nfUnit === 'UN') return null;
+  const m = i.description.match(/(?:^|[\s(])(\d{1,3})\s*[xX]\s*\d+(?:[.,]\d+)?\s*(?:ML|L|LT|G|KG|UN)?\b/i);
+  const n = m ? Number(m[1]) : 0;
+  return n > 1 && n <= 200 ? n : null;
 }
 
 const qty3 = (q: number) => q.toFixed(3);
@@ -118,6 +130,7 @@ export async function previewNfe(actor: Actor, xml: string) {
     const nfUnit = mapUnit(i.unit);
     if (m.product && nfUnit && nfUnit !== m.product.unit_code && factor === 1) w.push(`Nota em ${i.unit}, cadastro em ${m.product.unit_code}: confira a conversão (unidades por embalagem).`);
     if (!nfUnit) w.push(`Unidade "${i.unit}" desconhecida: será usada UN.`);
+    if (factor > 1 && packFromDescription(i) === factor && !(m.product?.qty_per_box)) w.push(`${factor} un. por embalagem lido da descrição ("${factor}X"): confira.`);
     if (toCents(i.discount) > 0) w.push(`Desconto de R$ ${i.discount.replace('.', ',')} neste item: já abatido do custo unitário.`);
     return {
       ...i, factor, net: fromCents(lineNetCents(i)),

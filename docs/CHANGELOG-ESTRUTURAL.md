@@ -887,3 +887,7 @@ com impacto e estratégia de preservação de dados.
 - **Correção:** reimportar uma nota **estornada** dava "Registro duplicado" (a chave de idempotência continuava a da importação
   estornada). Agora cada reimportação após estorno usa chave própria.
 - Notas recebidas: atalho "Estornar…" em cada linha (abre o pedido, onde fica o botão de estorno).
+- Estornar a nota de um pedido **gerado pelo XML** (sem outro recebimento ativo) cancela esse pedido junto.
+- **Unidades por embalagem automáticas:** item da nota em caixa/fardo (CX, FD…) com cadastro em UN (ou produto novo) tem o fator
+  lido da descrição — "LT 12X310ML" = 12, "PET 9X2L" = 9, "15X500" = 15 — com aviso "lido da descrição: confira". Antes ficava 1
+  (entrava 1 lata por caixa e o custo unitário saía o da caixa).
