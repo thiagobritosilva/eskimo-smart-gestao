@@ -141,6 +141,7 @@ describe('entrada de mercadoria pelo XML da NF-e', () => {
     expect(pv.lines[0].match).toMatchObject({ by: 'codigo_fornecedor', product: { id: existingId } });
     // estorna e importa de novo cadastrando produto novo
     expect((await post(owner.cookie, `/purchase-receipts/${c1.json().receiptId}/reverse`, { reason: 'Item ligado ao produto errado' })).statusCode).toBe(201);
+    expect((await getPool().query('SELECT o.status FROM purchase_orders o JOIN purchase_receipts r ON r.order_id = o.id WHERE r.id = $1', [c1.json().receiptId])).rows[0].status).toBe('cancelado');
     const c2 = await post(owner.cookie, '/purchases/nfe/commit', { xml: xm, lines: [{ line: 1, createNew: true, salePrice: '12.00' }], payable: { generate: true } });
     expect(c2.statusCode, c2.body).toBe(201);
     expect(c2.json().productsCreated).toBe(1);

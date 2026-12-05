@@ -563,6 +563,14 @@ export async function reverseReceipt(actor: Actor, receiptId: string, reason: st
       [receiptId, actor.userId, reason, mv.id],
     );
     await refreshOrderStatus(db, r.order_id);
+    // pedido gerado automaticamente pela NF-e (XML): sem outro recebimento ativo, é cancelado junto — a nota pode ser
+    // importada de novo (corrigida), gerando outro pedido, sem deixar este pendurado como "enviado"
+    const o = (await db.query<{ source: string | null; status: string }>('SELECT source, status FROM purchase_orders WHERE id = $1', [r.order_id])).rows[0];
+    const active = (await db.query('SELECT 1 FROM purchase_receipts WHERE order_id = $1 AND reversed_at IS NULL', [r.order_id])).rowCount;
+    if (o?.source === 'nfe' && !active && o.status !== 'cancelado') {
+      await db.query(`UPDATE purchase_orders SET status = 'cancelado', cancelled_by = $2, cancelled_at = now(), cancel_reason = $3 WHERE id = $1`,
+        [r.order_id, actor.userId, `Nota estornada: ${reason}`.slice(0, 300)]);
+    }
     await writeAudit(db, actor.audit, { action: 'purchase.receipt_reversed', entity: 'purchase_receipt', entityId: receiptId, metadata: { reason, reverseMovementId: mv.id } });
     return { reversed: true };
   });
