@@ -69,13 +69,13 @@ export async function rentableCarts() {
 export async function rentalsForCalendar(from: string, to: string) {
   const { rows } = await getPool().query(
     `SELECT r.id, l.code AS cart_code, r.renter_name, r.renter_phone, r.started_on::text, r.expected_return::text, r.returned_on::text,
-            r.amount::text, r.created_by, r.notes
+            r.amount::text, r.created_by, r.notes, (SELECT v.document_number FROM sales v WHERE v.id = r.sale_id) AS sale_number
      FROM cart_rentals r JOIN locations l ON l.id = r.cart_id
      WHERE r.cancelled_at IS NULL AND r.started_on <= $2::date
        AND (r.started_on >= $1::date OR coalesce(r.returned_on, r.expected_return, $2::date) >= $1::date OR r.returned_on IS NULL)
      ORDER BY r.started_on`, [from, to],
   );
-  return rows as { id: string; cart_code: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null; returned_on: string | null; amount: string | null; created_by: string; notes: string | null }[];
+  return rows as { id: string; cart_code: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null; returned_on: string | null; amount: string | null; created_by: string; notes: string | null; sale_number: string | null }[];
 }
 
 export async function listRentals(cartId: string) {
@@ -258,6 +258,8 @@ export async function cancelRental(actor: Actor, rentalId: string, reason: strin
     if (!r) throw Errors.notFound('Aluguel não encontrado.');
     if (r.cancelled_at) throw Errors.conflict('Reserva já cancelada.');
     if (r.returned_on) throw Errors.businessRule('Aluguel já devolvido não pode ser cancelado.');
+    const sale = (await db.query<{ n: string | null }>('SELECT (SELECT document_number FROM sales WHERE id = r.sale_id) AS n FROM cart_rentals r WHERE r.id = $1', [rentalId])).rows[0]?.n;
+    if (sale) throw Errors.businessRule(`Este aluguel faz parte da venda a cliente nº ${sale}: altere ou cancele pela venda (Vendas a clientes).`);
     if (r.title_id) {
       need(actor, 'finance.manage');
       const t = (await db.query<{ status: string }>('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0];

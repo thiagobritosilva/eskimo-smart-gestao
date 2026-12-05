@@ -367,6 +367,13 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     // sem conta própria de aluguel; reserva continua (o carrinho fica ocupado nos dias)
     const r = (await getPool().query('SELECT title_id, billed_in_sale FROM cart_rentals WHERE sale_id = $1', [s.id])).rows[0];
     expect(r).toEqual({ title_id: null, billed_in_sale: true });
+    // aluguel da venda não é cancelado pela agenda/carrinhos: é pela venda
+    const rid = (await getPool().query('SELECT id FROM cart_rentals WHERE sale_id = $1', [s.id])).rows[0].id;
+    const cr = await call(owner.cookie, 'POST', `/cart-rentals/${rid}/cancel`, { reason: 'Tentando cancelar pela agenda' });
+    expect(cr.statusCode).toBe(422);
+    expect(cr.json().error.message).toMatch(/venda a cliente/);
+    const cal = (await call(owner.cookie, 'GET', '/calendar?from=2031-04-01&to=2031-04-05')).json();
+    expect(cal.find((x: { kind: string; rental?: { id: string } }) => x.kind === 'aluguel' && x.rental?.id === rid)?.rental).toMatchObject({ saleNumber: expect.any(String) });
     expect((await call(owner.cookie, 'POST', `/carts/${cart.id}/rentals`, { renterName: 'Outro', startedOn: '2031-04-03', idempotencyKey: randomUUID() })).statusCode).toBe(422);
     const c = await call(owner.cookie, 'POST', `/wholesale/sales/${s.id}/cancel`, { reason: 'Teste de aluguel dentro da nota' });
     expect(c.statusCode, c.body).toBe(200);

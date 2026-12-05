@@ -897,3 +897,12 @@ com impacto e estratégia de preservação de dados.
   (quantidade e total) e o dinheiro esperado na gaveta; botão **"Acompanhar turno (vendas ao vivo)"** abre o relatório do turno
   em andamento (por forma de pagamento, cada venda, iFood, sangrias/suprimentos), atualizado a cada 30 s.
 - `GET /finance/accounts` devolve `open_session` (nº, abertura, operador, troco, vendas e total).
+
+## Agenda: corrigir ou apagar itens errados (sem migration) (2026-12-05)
+- Cada item do dia ganhou ações conforme a origem:
+  - **Evento:** "Editar / excluir" (como antes).
+  - **Conta a pagar/receber:** "Abrir / alterar" abre a própria conta no Financeiro (`?titulo=`), onde se altera vencimento/valor ou
+    cancela com motivo. Conta de venda a cliente: orienta a usar "Alterar venda".
+  - **Aluguel de carrinho avulso:** "Devolução" e "Cancelar" (com motivo) direto na agenda. Aluguel que faz parte de uma venda a
+    cliente não é cancelado por aqui (a API recusa): altera-se ou cancela-se pela venda.
+- Nada é apagado de verdade: cancelamentos ficam no histórico com motivo e usuário.

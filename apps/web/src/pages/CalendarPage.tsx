@@ -6,7 +6,7 @@ import { Bell, BellRing, ChevronLeft, ChevronRight, Crown, IceCreamCone, Lock, P
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { formatDate, formatMoney, toDecimal } from '../lib/format';
+import { formatDate, formatMoney, toDecimal, todayYMD } from '../lib/format';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 
 type Visibility = 'privado' | 'proprietarios' | 'equipe';
@@ -15,6 +15,7 @@ export interface CalItem {
   id: string; eventId: string | null; kind: 'evento' | 'pagar' | 'receber' | 'aluguel'; title: string; description: string | null;
   start: string; end: string | null; allDay: boolean; visibility?: Visibility; recurrence?: Recurrence; remindMinutes?: number | null;
   createdByName?: string; canEdit?: boolean; amount?: string; link?: string;
+  rental?: { id: string; saleNumber: string | null; returned: boolean };
 }
 interface EventRow {
   id: string; title: string; description: string | null; starts_at: string; ends_at: string | null; all_day: boolean; visibility: Visibility;
@@ -136,10 +137,28 @@ function DayItem({ it, onEdit }: { it: CalItem; onEdit: () => void }) {
             {it.createdByName && it.visibility !== 'privado' && <span>por {it.createdByName}</span>}
           </div>
         </div>
-        {it.link && it.kind !== 'aluguel' && <Link to={it.link} className="btn-ghost px-2 py-1 text-xs">Abrir</Link>}
-        {it.canEdit && <button className="btn-ghost px-2 py-1 text-xs" onClick={onEdit}>Editar</button>}
+        {it.link && it.kind !== 'aluguel' && <Link to={it.link} className="btn-ghost px-2 py-1 text-xs" title="Abre a conta no Financeiro: lá dá para alterar vencimento/valor ou cancelar (com motivo)">{it.kind === 'evento' ? 'Abrir' : 'Abrir / alterar'}</Link>}
+        {it.canEdit && <button className="btn-ghost px-2 py-1 text-xs" onClick={onEdit}>Editar / excluir</button>}
+        {it.rental && !it.rental.saleNumber && <RentalActions rental={it.rental} />}
       </div>
+      {it.rental?.saleNumber && <div className="ml-14 mt-1 text-[11px] text-slate-500">Faz parte da venda a cliente nº {it.rental.saleNumber}: altere ou cancele pela venda (<Link className="underline" to="/vendas-clientes">Vendas a clientes</Link>).</div>}
+      {(it.kind === 'pagar' || it.kind === 'receber') && it.title.includes('Venda a cliente nº') && <div className="ml-14 mt-1 text-[11px] text-slate-500">Conta de venda a cliente: para mudar valores, use "Alterar venda" em <Link className="underline" to="/vendas-clientes">Vendas a clientes</Link>.</div>}
     </li>
+  );
+}
+
+/** Aluguel avulso na agenda: cancelar a reserva (com motivo) ou registrar a devolução. */
+function RentalActions({ rental }: { rental: { id: string; returned: boolean } }) {
+  const qc = useQueryClient();
+  const done = () => { void qc.invalidateQueries({ queryKey: ['calendar'] }); void qc.invalidateQueries({ queryKey: ['carts'] }); };
+  const cancel = useMutation({ mutationFn: (reason: string) => api.post(`/cart-rentals/${rental.id}/cancel`, { reason }), onSuccess: done, onError: (e) => alert(errorMessage(e)) });
+  const ret = useMutation({ mutationFn: () => api.post(`/cart-rentals/${rental.id}/return`, { returnedOn: todayYMD() }), onSuccess: done, onError: (e) => alert(errorMessage(e)) });
+  if (rental.returned) return null;
+  return (
+    <>
+      <button className="btn-ghost px-2 py-1 text-xs" disabled={ret.isPending} onClick={() => { if (confirm('Registrar a devolução do carrinho hoje?')) ret.mutate(); }}>Devolução</button>
+      <button className="btn-ghost px-2 py-1 text-xs text-red-700" disabled={cancel.isPending} onClick={() => { const r = prompt('Motivo do cancelamento da reserva (ex.: lançado errado):'); if (r && r.trim().length >= 3) cancel.mutate(r.trim()); }}>Cancelar</button>
+    </>
   );
 }
 

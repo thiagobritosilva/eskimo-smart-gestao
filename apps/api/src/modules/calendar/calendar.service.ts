@@ -23,6 +23,8 @@ export interface Occurrence {
   id: string; eventId: string | null; kind: 'evento' | 'pagar' | 'receber' | 'aluguel'; title: string; description: string | null;
   start: string; end: string | null; allDay: boolean; visibility?: Visibility; recurrence?: Recurrence; remindMinutes?: number | null;
   createdBy?: string; createdByName?: string; canEdit?: boolean; amount?: string; link?: string;
+  /** aluguel de carrinho: ações na agenda (cancelar / devolução); ligado a venda → altera pela venda */
+  rental?: { id: string; saleNumber: string | null; returned: boolean };
 }
 
 const OWNER = 'PROPRIETARIO';
@@ -90,8 +92,8 @@ export async function listCalendar(actor: Actor, from: string, to: string) {
     }
   }
   if (actor.permissions.includes('finance.view')) {
-    const { rows } = await db.query<{ id: string; direction: 'pagar' | 'receber'; description: string; counterparty: string | null; due: string; open: string }>(
-      `SELECT i.id, t.direction, t.description, t.counterparty, i.due_date::text AS due, (i.amount - i.settled)::text AS open
+    const { rows } = await db.query<{ id: string; title_id: string; direction: 'pagar' | 'receber'; description: string; counterparty: string | null; due: string; open: string }>(
+      `SELECT i.id, t.id AS title_id, t.direction, t.description, t.counterparty, i.due_date::text AS due, (i.amount - i.settled)::text AS open
        FROM financial_installments i JOIN financial_titles t ON t.id = i.title_id
        WHERE t.status <> 'cancelado' AND i.settled < i.amount AND i.due_date BETWEEN $1::date AND $2::date
        ORDER BY i.due_date LIMIT 1000`, [from, to],
@@ -100,7 +102,7 @@ export async function listCalendar(actor: Actor, from: string, to: string) {
       items.push({
         id: `fin:${r.id}`, eventId: null, kind: r.direction, title: `${r.direction === 'pagar' ? 'Pagar' : 'Receber'}: ${r.description}`,
         description: r.counterparty, start: new Date(`${r.due}T00:00:00-03:00`).toISOString(), end: null, allDay: true, amount: r.open,
-        link: `/financeiro?aba=${r.direction === 'pagar' ? 'pagar' : 'receber'}`,
+        link: `/financeiro?aba=${r.direction === 'pagar' ? 'pagar' : 'receber'}&titulo=${r.title_id}`,
       });
     }
   }
@@ -117,14 +119,14 @@ export async function listCalendar(actor: Actor, from: string, to: string) {
       const oneDay = !!end && end === r.started_on;
       if (inRange(r.started_on)) {
         const tag = oneDay ? (r.returned_on ? ' (1 dia · devolvido)' : ' (1 dia)') : ' (retirada)';
-        items.push({ id: `aluguel:${r.id}:retirada`, eventId: null, kind: 'aluguel', title: `Aluguel ${who}${tag}`, description: desc, start: day(r.started_on), end: null, allDay: true, amount, link: '/agenda?aluguel=1' });
+        items.push({ id: `aluguel:${r.id}:retirada`, eventId: null, kind: 'aluguel', title: `Aluguel ${who}${tag}`, description: desc, start: day(r.started_on), end: null, allDay: true, amount, link: '/agenda?aluguel=1', rental: { id: r.id, saleNumber: r.sale_number, returned: !!r.returned_on } });
       }
       if (!oneDay) {
         if (r.returned_on) {
-          if (inRange(r.returned_on)) items.push({ id: `aluguel:${r.id}:devolvido`, eventId: null, kind: 'aluguel', title: `Devolvido ${who}`, description: desc, start: day(r.returned_on), end: null, allDay: true, link: '/agenda?aluguel=1' });
+          if (inRange(r.returned_on)) items.push({ id: `aluguel:${r.id}:devolvido`, eventId: null, kind: 'aluguel', title: `Devolvido ${who}`, description: desc, start: day(r.returned_on), end: null, allDay: true, link: '/agenda?aluguel=1', rental: { id: r.id, saleNumber: r.sale_number, returned: true } });
         } else if (r.expected_return && inRange(r.expected_return)) {
           const late = r.expected_return < today;
-          items.push({ id: `aluguel:${r.id}:previsto`, eventId: null, kind: 'aluguel', title: `${late ? 'ATRASADO — ' : ''}Devolução prevista ${who}`, description: desc, start: day(r.expected_return), end: null, allDay: true, link: '/agenda?aluguel=1' });
+          items.push({ id: `aluguel:${r.id}:previsto`, eventId: null, kind: 'aluguel', title: `${late ? 'ATRASADO — ' : ''}Devolução prevista ${who}`, description: desc, start: day(r.expected_return), end: null, allDay: true, link: '/agenda?aluguel=1', rental: { id: r.id, saleNumber: r.sale_number, returned: false } });
         }
       }
     }
