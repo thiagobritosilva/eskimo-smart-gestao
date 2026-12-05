@@ -131,6 +131,27 @@ describe('entrada de mercadoria pelo XML da NF-e', () => {
     expect(total).toBe('90.00');
   });
 
+  it('reconhecimento errado: estorna, importa de novo escolhendo "cadastrar produto novo" e o código do fornecedor passa a apontar para o novo', async () => {
+    const gM = gtin(`789${tag}00077`);
+    const xm = nfe(n1 + 20, [{ code: `F-MANGO-${tag}`, ean: gM, desc: `ENERGETICO MANGO ${tag}`, u: 'UN', q: '6.0000', v: '8.0000', tot: '48.00' }], { vNF: '48.00' });
+    // 1ª importação: ligado (por engano) ao produto existente
+    const c1 = await post(owner.cookie, '/purchases/nfe/commit', { xml: xm, lines: [{ line: 1, productId: existingId }], payable: { generate: true } });
+    expect(c1.statusCode, c1.body).toBe(201);
+    const pv = (await post(owner.cookie, '/purchases/nfe/preview', { xml: nfe(n1 + 21, [{ code: `F-MANGO-${tag}`, ean: gM, desc: `ENERGETICO MANGO ${tag}`, u: 'UN', q: '1.0000', v: '8.0000', tot: '8.00' }], { vNF: '8.00' }) })).json();
+    expect(pv.lines[0].match).toMatchObject({ by: 'codigo_fornecedor', product: { id: existingId } });
+    // estorna e importa de novo cadastrando produto novo
+    expect((await post(owner.cookie, `/purchase-receipts/${c1.json().receiptId}/reverse`, { reason: 'Item ligado ao produto errado' })).statusCode).toBe(201);
+    const c2 = await post(owner.cookie, '/purchases/nfe/commit', { xml: xm, lines: [{ line: 1, createNew: true, salePrice: '12.00' }], payable: { generate: true } });
+    expect(c2.statusCode, c2.body).toBe(201);
+    expect(c2.json().productsCreated).toBe(1);
+    const novo = (await getPool().query('SELECT id, barcode, sale_price::text FROM products WHERE barcode = $1', [gM])).rows[0];
+    expect(novo).toMatchObject({ barcode: gM, sale_price: '12.00' });
+    expect(novo.id).not.toBe(existingId);
+    // próximas notas: reconhecido como o produto novo
+    const pv2 = (await post(owner.cookie, '/purchases/nfe/preview', { xml: nfe(n1 + 22, [{ code: `F-MANGO-${tag}`, ean: gM, desc: `ENERGETICO MANGO ${tag}`, u: 'UN', q: '1.0000', v: '8.0000', tot: '8.00' }], { vNF: '8.00' }) })).json();
+    expect(pv2.lines[0].match.product.id).toBe(novo.id);
+  });
+
   it('recusa nota não autorizada, arquivo que não é NF-e e usuário sem permissão', async () => {
     const bad = nfe(Number(`3${tag}`), [{ code: 'X', ean: G_NEW, desc: 'X', u: 'UN', q: '1.0000', v: '1.0000', tot: '1.00' }], { vNF: '1.00', cStat: '110' });
     expect((await post(owner.cookie, '/purchases/nfe/commit', { xml: bad, lines: [], payable: { generate: true } })).statusCode).toBe(422);

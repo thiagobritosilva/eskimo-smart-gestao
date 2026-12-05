@@ -23,7 +23,7 @@ interface Preview {
   lines: Line[]; warnings: string[]; summary: { items: number; existing: number; newWithGtin: number; newWithoutGtin: number };
 }
 interface Result { duplicate: boolean; receiptNumber: string; orderNumber?: string; productsCreated?: number; withoutGtin?: { id: string; name: string }[]; supplier?: { name: string; created: boolean } }
-interface Decision { mode: 'auto' | 'vincular'; productId: string; factor: string; salePrice: string }
+interface Decision { mode: 'auto' | 'vincular' | 'novo'; productId: string; factor: string; salePrice: string }
 
 const BY: Record<string, string> = { gtin: 'pelo GTIN', codigo_fornecedor: 'pelo código do fornecedor (nota anterior)', codigo_interno: 'pelo código interno' };
 const qtyBR = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
@@ -58,8 +58,9 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
         return {
           line: l.line,
           productId: d.mode === 'vincular' && d.productId ? d.productId : null,
+          createNew: l.match && d.mode === 'novo' ? true : null,
           factor: Number(toDecimal(d.factor) || '1') || 1,
-          salePrice: !l.match && d.mode === 'auto' && d.salePrice ? toDecimal(d.salePrice) : null,
+          salePrice: ((!l.match && d.mode === 'auto') || d.mode === 'novo') && d.salePrice ? toDecimal(d.salePrice) : null,
         };
       }),
       payable: payable ? { generate: true } : { generate: false, reason },
@@ -147,8 +148,21 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
                   </td>
                   <td className="td min-w-[260px]">
                     {l.match ? (
-                      <div><span className="rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-800"><CheckCircle2 className="mr-0.5 inline h-3 w-3" />já cadastrado</span>
-                        <div className="mt-1">{l.match.product.name}</div><div className="text-xs text-slate-500">{l.match.product.internal_code} · reconhecido {BY[l.match.by]}</div></div>
+                      <div className="space-y-1">
+                        <div><span className="rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-800"><CheckCircle2 className="mr-0.5 inline h-3 w-3" />reconhecido</span>
+                          <span className="ml-1 text-xs text-slate-500">{BY[l.match.by]}</span></div>
+                        {/* o reconhecimento pode errar (ex.: código do fornecedor ligado a outro produto): dá para corrigir aqui */}
+                        <select className="input py-1 text-sm" value={d.mode} onChange={(e) => set(l.line, { mode: e.target.value as Decision['mode'] })}>
+                          <option value="auto">Usar: {l.match.product.name}</option>
+                          <option value="vincular">Não é esse — é outro produto já cadastrado</option>
+                          <option value="novo">Não é esse — cadastrar produto novo</option>
+                        </select>
+                        {d.mode === 'auto' && <div className="text-xs text-slate-500">{l.match.product.internal_code}{l.match.product.barcode ? ` · GTIN ${l.match.product.barcode}` : ''}</div>}
+                        {d.mode === 'vincular' && <ProductPicker products={products.data ?? []} value={d.productId} onChange={(id) => set(l.line, { productId: id })} />}
+                        {d.mode === 'novo' && <input className="input py-1 text-sm" inputMode="decimal" placeholder="Preço de venda (opcional)" value={d.salePrice} onChange={(e) => set(l.line, { salePrice: e.target.value })} />}
+                        {linked && <div className="text-xs text-slate-500">{linked.internal_code}{linked.barcode ? ` · GTIN ${linked.barcode}` : ''}</div>}
+                        {d.mode !== 'auto' && <div className="text-xs text-amber-700">O sistema passa a ligar o cód. {l.supplierCode} deste fornecedor ao produto escolhido nas próximas notas.</div>}
+                      </div>
                     ) : (
                       <div className="space-y-1">
                         <select className="input py-1 text-sm" value={d.mode} onChange={(e) => set(l.line, { mode: e.target.value as Decision['mode'] })}>

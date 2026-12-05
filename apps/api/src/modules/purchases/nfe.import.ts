@@ -145,7 +145,8 @@ export async function previewNfe(actor: Actor, xml: string) {
 
 export interface NfeCommitInput {
   xml: string;
-  lines: { line: number; productId?: string | null; factor?: number | null; name?: string | null; salePrice?: string | null }[];
+  /** createNew: cadastra produto novo mesmo que o sistema tenha reconhecido um existente (reconhecimento errado) */
+  lines: { line: number; productId?: string | null; factor?: number | null; name?: string | null; salePrice?: string | null; createNew?: boolean | null }[];
   payable: { generate: true } | { generate: false; reason: string };
   toLocationId?: string | null;
 }
@@ -155,12 +156,15 @@ export async function commitNfe(actor: Actor, input: NfeCommitInput) {
   let doc: NfeDoc;
   try { doc = parseNfeXml(input.xml); } catch (e) { throw Errors.badRequest((e as Error).message); }
   if (!doc.authorized) throw Errors.businessRule('Nota sem autorização da SEFAZ: não pode ser importada.');
-  const idem = `nfe:${doc.accessKey}`;
+  const idemBase = `nfe:${doc.accessKey}`;
   return withTransaction(async (db) => {
     const dup = (await db.query<{ id: string; number: string }>(
       'SELECT id, number::text FROM purchase_receipts WHERE invoice_key = $1 AND reversed_at IS NULL', [doc.accessKey],
     )).rows[0];
     if (dup) return { duplicate: true, receiptId: dup.id, receiptNumber: dup.number };
+    // nota importada antes e ESTORNADA (ex.: item ligado ao produto errado): nova importação com chave própria
+    const reversed = (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM purchase_receipts WHERE invoice_key = $1 AND reversed_at IS NOT NULL', [doc.accessKey])).rows[0]!.n;
+    const idem = reversed ? `${idemBase}:r${reversed}` : idemBase;
 
     // 1) fornecedor: reconhece pelo CNPJ ou cadastra com os dados da nota
     let supplier = await supplierByDoc(db, doc);
@@ -185,7 +189,7 @@ export async function commitNfe(actor: Actor, input: NfeCommitInput) {
     const orderLines: { productId: string; quantity: string; unitCost: string; item: NfeItem; cents: number }[] = [];
     for (const [idx, it] of doc.items.entries()) {
       const d = decisions.get(it.line);
-      let productId = d?.productId ?? matches[idx]!.product?.id ?? null;
+      let productId = d?.createNew ? null : (d?.productId ?? matches[idx]!.product?.id ?? null);
       const factor = d?.factor && d.factor > 0 ? d.factor : defaultFactor(it, matches[idx]!.product);
       const stockQty = Number(it.quantity) * factor;
       const cents = lineNetCents(it); // valor do item já com o desconto do próprio item (vProd − vDesc)
@@ -199,15 +203,17 @@ export async function commitNfe(actor: Actor, input: NfeCommitInput) {
         const codeTaken = async (c: string) => !!(await db.query('SELECT 1 FROM products WHERE lower(internal_code) = lower($1)', [c])).rowCount;
         let code = it.gtin ?? it.supplierCode;
         for (let n = 2; await codeTaken(code); n++) code = `${it.gtin ?? it.supplierCode}-${n}`;
+        // GTIN já usado por outro produto (o que foi reconhecido errado): cadastra sem código de barras e avisa
+        const gtinTaken = it.gtin ? !!(await db.query('SELECT 1 FROM products WHERE barcode = $1', [it.gtin])).rowCount : false;
         const p = await insertProduct(db as pg.PoolClient, {
-          internalCode: code, barcode: it.gtin, name: (d?.name?.trim() || it.description).slice(0, 200), unitCode: unit,
+          internalCode: code, barcode: gtinTaken ? null : it.gtin, name: (d?.name?.trim() || it.description).slice(0, 200), unitCode: unit,
           qtyPerBox: factor > 1 ? String(factor) : null, costPrice: unitCost(cents, stockQty), salePrice: d?.salePrice || null,
           description: it.ncm ? `NCM ${it.ncm}` : null,
           ncm: it.ncm && /^\d{8}$/.test(it.ncm) ? it.ncm : null, // sugestão do fornecedor (o contador confirma)
         }, actor.userId, actor.audit);
         productId = (p as { id: string }).id;
-        if (!it.gtin) await db.query('UPDATE products SET needs_gtin = true WHERE id = $1', [productId]);
-        created.push({ id: productId, name: it.description, gtin: it.gtin });
+        if (!it.gtin || gtinTaken) await db.query('UPDATE products SET needs_gtin = true WHERE id = $1', [productId]);
+        created.push({ id: productId, name: it.description, gtin: gtinTaken ? null : it.gtin });
       }
       await db.query(
         `INSERT INTO supplier_product_codes (supplier_id, supplier_code, product_id, created_by) VALUES ($1, $2, $3, $4)

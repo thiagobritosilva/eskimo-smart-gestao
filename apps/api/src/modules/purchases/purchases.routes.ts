@@ -171,6 +171,7 @@ export async function purchasesRoutes(app: FastifyInstance) {
         line: z.number().int().positive(), productId: uuidSchema.nullable().optional(),
         factor: z.number().positive().max(10000).nullable().optional(), name: z.string().trim().max(200).nullable().optional(),
         salePrice: z.string().regex(/^\d{1,9}(\.\d{1,2})?$/, 'Preço inválido.').nullable().optional(),
+        createNew: z.boolean().nullable().optional(),
       })).max(2000).default([]),
       payable: z.union([z.object({ generate: z.literal(true) }), z.object({ generate: z.literal(false), reason: z.string().trim().min(3, 'Informe o motivo.') })]),
     }), req.body);
