@@ -876,3 +876,14 @@ com impacto e estratégia de preservação de dados.
 - **Correção pelo Proprietário:** "Corrigir contagem do fechamento" no relatório do turno (`POST /finance/cash-sessions/:id/recount`,
   motivo ≥ 10 caracteres, uma vez por sessão). O fechamento original não muda; é lançado um ajuste de caixa (sobra/quebra) pela
   diferença e registrado em `cash_session_recounts` (imutável), com auditoria. O relatório mostra a contagem corrigida e a diferença final.
+
+## Entrada por XML: corrigir item reconhecido errado e reimportar nota estornada (sem migration) (2026-12-05)
+- Caso real: item "MONS MANGO LOCO LT 6X473ML" (cód. 9054) foi reconhecido como outro produto e a tela não deixava trocar
+  ("já cadastrado"). Agora cada item reconhecido tem: **Usar o reconhecido**, **Não é esse — é outro produto já cadastrado** ou
+  **Não é esse — cadastrar produto novo** (`createNew`). O código do fornecedor passa a apontar para o produto escolhido.
+- **GTIN no produto certo:** ao dizer que o item reconhecido não é aquele produto, o GTIN da nota sai do produto errado (que fica
+  "sem GTIN" nas Notificações) e vai para o produto novo ou para o escolhido (se ele ainda não tiver código). Auditoria
+  `product.gtin_moved` / `product.gtin_set`.
+- **Correção:** reimportar uma nota **estornada** dava "Registro duplicado" (a chave de idempotência continuava a da importação
+  estornada). Agora cada reimportação após estorno usa chave própria.
+- Notas recebidas: atalho "Estornar…" em cada linha (abre o pedido, onde fica o botão de estorno).
