@@ -85,7 +85,8 @@ export function printCashReport(r: CashReport) {
 }
 
 export function CashReportView({ sessionId }: { sessionId: string }) {
-  const q = useQuery({ queryKey: ['cash-report', sessionId], queryFn: () => api.get<CashReport>(`/pos/sessions/${sessionId}/report`) });
+  // turno aberto: atualiza sozinho a cada 30 s (acompanhamento ao vivo)
+  const q = useQuery({ queryKey: ['cash-report', sessionId], queryFn: () => api.get<CashReport>(`/pos/sessions/${sessionId}/report`), refetchInterval: (query) => (query.state.data && !query.state.data.session.closed_at ? 30_000 : false) });
   if (q.isLoading) return <Spinner />;
   if (q.error) return <Alert>{errorMessage(q.error)}</Alert>;
   const r = q.data!;

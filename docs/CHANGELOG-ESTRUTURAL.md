@@ -891,3 +891,9 @@ com impacto e estratégia de preservação de dados.
 - **Unidades por embalagem automáticas:** item da nota em caixa/fardo (CX, FD…) com cadastro em UN (ou produto novo) tem o fator
   lido da descrição — "LT 12X310ML" = 12, "PET 9X2L" = 9, "15X500" = 15 — com aviso "lido da descrição: confira". Antes ficava 1
   (entrava 1 lata por caixa e o custo unitário saía o da caixa).
+
+## Caixas abertos: acompanhamento pelos Proprietários (sem migration) (2026-12-05)
+- Financeiro › Caixa: cada caixa aberto mostra sessão, **quem abriu e quando**, troco da abertura, **vendas do turno até agora**
+  (quantidade e total) e o dinheiro esperado na gaveta; botão **"Acompanhar turno (vendas ao vivo)"** abre o relatório do turno
+  em andamento (por forma de pagamento, cada venda, iFood, sangrias/suprimentos), atualizado a cada 30 s.
+- `GET /finance/accounts` devolve `open_session` (nº, abertura, operador, troco, vendas e total).

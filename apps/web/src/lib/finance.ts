@@ -18,6 +18,7 @@ export interface FinAccount {
   balance: string;
   transactions_count: number;
   open_session_id: string | null;
+  open_session?: { number: string; opened_at: string; opened_by: string; opening: string; sales: number; total: string } | null;
 }
 
 export interface FinCategory { id: string; kind: 'receita' | 'despesa'; name: string; dre_group: string; is_active: boolean; titles_count: number }

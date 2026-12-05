@@ -214,6 +214,7 @@ function CashTab() {
   const owner = useIsOwner();
   const [ownerAction, setOwnerAction] = useState<{ kind: 'delete' | 'cancel'; account: FinAccount } | null>(null);
   const [report, setReport] = useState<string | null>(null);
+  const [watch, setWatch] = useState<string | null>(null); // turno aberto acompanhado ao vivo
   const [lateFor, setLateFor] = useState<CashSession | null>(null);
   const canLate = can('finance.manage') || owner;
   const qc = useQueryClient();
@@ -251,6 +252,13 @@ function CashTab() {
                 )}
               </div>
             </div>
+            {a.open_session && (
+              <div className="mt-3 rounded-lg bg-emerald-50 p-2 text-sm text-emerald-900">
+                <div>Sessão nº {a.open_session.number} · aberto por <b>{a.open_session.opened_by}</b> em {formatDateTime(a.open_session.opened_at)} · troco {formatMoney(a.open_session.opening)}</div>
+                <div>Até agora: <b>{a.open_session.sales} venda(s) · {formatMoney(a.open_session.total)}</b> · dinheiro esperado na gaveta: <b>{formatMoney(a.balance)}</b></div>
+                <button className="mt-1 text-xs font-semibold text-brand-700 underline" onClick={() => setWatch(a.open_session_id)}>Acompanhar turno (vendas ao vivo)</button>
+              </div>
+            )}
             {a.name.toLowerCase() === 'tesouraria (cofre)' && <div className="mt-2 text-xs text-slate-500">Dinheiro entregue pelos caixas no fechamento, aguardando depósito no banco. Ao depositar, use "Transferência entre contas" na aba Extrato.</div>}
             {canCash && a.name.toLowerCase() !== 'tesouraria (cofre)' && (
               <div className="mt-4 flex flex-wrap gap-2">
@@ -269,6 +277,9 @@ function CashTab() {
           </div>
         ))}
       </div>
+      <Modal open={!!watch} size="xl" title="Turno em andamento" onClose={() => setWatch(null)}>
+        {watch && <CashReportView sessionId={watch} />}
+      </Modal>
       <CashFundSetting />
       <OpenSaleNotesPanel />
       <HandoversPanel />

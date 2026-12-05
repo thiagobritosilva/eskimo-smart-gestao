@@ -32,6 +32,10 @@ export async function listAccounts(db: Queryable = getPool()) {
             a.opening_date::text, a.allow_negative, a.is_active, b.balance::text, b.opening_known,
             (SELECT count(*)::int FROM financial_transactions t WHERE t.account_id = a.id) AS transactions_count,
             (SELECT s.id FROM cash_sessions s WHERE s.account_id = a.id AND s.status = 'aberta') AS open_session_id,
+            (SELECT json_build_object('number', s.number::text, 'opened_at', s.opened_at, 'opened_by', u.name, 'opening', s.opening_counted::text,
+                      'sales', (SELECT count(*) FROM sales v WHERE v.cash_session_id = s.id AND v.status = 'concluida'),
+                      'total', (SELECT coalesce(sum(v.net_amount), 0)::text FROM sales v WHERE v.cash_session_id = s.id AND v.status = 'concluida'))
+             FROM cash_sessions s JOIN users u ON u.id = s.opened_by WHERE s.account_id = a.id AND s.status = 'aberta') AS open_session,
             (SELECT t.id FROM pos_terminals t WHERE t.cash_account_id = a.id AND t.deleted_at IS NULL) AS pos_terminal_id
      FROM financial_accounts a JOIN financial_account_balances b ON b.account_id = a.id
      ORDER BY a.is_active DESC, CASE a.kind WHEN 'caixa' THEN 0 WHEN 'banco' THEN 1 ELSE 2 END, a.name`,
