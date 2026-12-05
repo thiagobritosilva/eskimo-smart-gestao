@@ -2,6 +2,8 @@ import type pg from 'pg';
 import { getPool, withTransaction, type Queryable } from '../../db/pool.js';
 import { writeAudit, type AuditContext } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
+import { requireOwnerActor } from '../../lib/actor.js';
+import type { Actor } from '../stock/stock.service.js';
 
 export interface ProductInput {
   internalCode: string;
@@ -96,8 +98,9 @@ export async function getProductHistory(id: string) {
     ),
     db.query(
       `SELECT h.avg_cost_before::text, h.avg_cost_after::text, h.qty_before::text, h.qty_after::text,
-              h.occurred_at, m.number::text AS movement_number, m.movement_type
+              h.occurred_at, m.number::text AS movement_number, m.movement_type, h.reason, cu.name AS changed_by_name
        FROM product_cost_history h LEFT JOIN stock_movements m ON m.id = h.movement_id
+       LEFT JOIN users cu ON cu.id = h.changed_by
        WHERE h.product_id = $1 ORDER BY h.id DESC LIMIT 100`,
       [id],
     ),
@@ -218,6 +221,31 @@ export async function updateProduct(
     return after;
   };
   return existingTx ? run(existingTx) : withTransaction(run);
+}
+
+/**
+ * Correção do custo médio (somente Proprietário, com motivo). Uso: entrada lançada com custo errado
+ * (ex.: XML com a caixa de 6 lançada como 1 unidade). Não altera estoque nem lançamentos: grava um novo
+ * registro no histórico de custo (imutável) e auditoria; as próximas entradas seguem a média a partir daqui.
+ */
+export async function correctAvgCost(actor: Actor, id: string, newAvg: string, reason: string, ctx: AuditContext) {
+  requireOwnerActor(actor, 'Somente o Proprietário pode corrigir o custo médio.');
+  if (!reason?.trim() || reason.trim().length < 10) throw Errors.badRequest('Explique o motivo da correção (mínimo 10 caracteres).');
+  if (!(Number(newAvg) > 0)) throw Errors.badRequest('Informe um custo médio maior que zero.');
+  return withTransaction(async (db) => {
+    const p = (await db.query<{ avg_cost: string | null; name: string }>('SELECT avg_cost::text, name FROM products WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!p) throw Errors.notFound('Produto não encontrado.');
+    if (p.avg_cost !== null && Number(p.avg_cost) === Number(newAvg)) throw Errors.badRequest('O novo custo médio é igual ao atual.');
+    const qty = (await db.query<{ q: string }>('SELECT coalesce(sum(quantity), 0)::text AS q FROM stock_balances WHERE product_id = $1', [id])).rows[0]!.q;
+    await db.query('UPDATE products SET avg_cost = $2 WHERE id = $1', [id, newAvg]);
+    await db.query(
+      `INSERT INTO product_cost_history (product_id, movement_id, avg_cost_before, avg_cost_after, qty_before, qty_after, reason, changed_by)
+       VALUES ($1, NULL, $2, $3, $4, $4, $5, $6)`,
+      [id, p.avg_cost, newAvg, qty, reason.trim(), actor.userId],
+    );
+    await writeAudit(db, ctx, { action: 'product.avg_cost_corrected', entity: 'product', entityId: id, before: { avg_cost: p.avg_cost }, after: { avg_cost: newAvg }, metadata: { reason: reason.trim(), qty } });
+    return getProduct(id, db);
+  });
 }
 
 /** Dados fiscais em lote: aplica só os campos informados aos produtos escolhidos (cada um auditado). */

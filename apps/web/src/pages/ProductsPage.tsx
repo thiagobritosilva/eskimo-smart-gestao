@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, FileCheck2, FileUp, Pencil, Plus, Tags } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useAuth, useIsOwner } from '../lib/auth';
 import { formatMoneyOrDash, formatQty, fromDecimal, toDecimal } from '../lib/format';
 import type { Category, Product, Unit } from '../lib/types';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
@@ -108,6 +108,7 @@ function ProductForm({ product, onClose }: { product?: Product; onClose: () => v
           </div>
         )}
       </div>
+      {canCost && product && <AvgCostFix product={product} costPrice={cost} onDone={onClose} />}
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Estoque mínimo (total da loja)"><input className="input" inputMode="decimal" value={f.minStock} onChange={set('minStock')} /></Field>
         <Field label="Estoque máximo (referência)" hint="Base do alerta de estoque frágil."><input className="input" inputMode="decimal" value={f.maxStock} onChange={set('maxStock')} /></Field>
@@ -144,6 +145,41 @@ function ProductForm({ product, onClose }: { product?: Product; onClose: () => v
         <button className="btn-primary" disabled={m.isPending}>{m.isPending ? 'Salvando…' : 'Salvar'}</button>
       </div>
     </form>
+  );
+}
+
+/**
+ * Custo médio muito diferente do custo de aquisição (ex.: XML com a caixa lançada como 1 unidade).
+ * O Proprietário corrige com motivo — fica no histórico de custo e na auditoria; estoque e lançamentos não mudam.
+ */
+function AvgCostFix({ product, costPrice, onDone }: { product: Product; costPrice: number; onDone: () => void }) {
+  const qc = useQueryClient();
+  const isOwner = useIsOwner();
+  const avg = Number(product.avg_cost ?? 0);
+  const m = useMutation({
+    mutationFn: (v: { avgCost: string; reason: string }) => api.post(`/products/${product.id}/avg-cost`, v),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['products'] }); onDone(); },
+  });
+  const far = avg > 0 && costPrice > 0 && (avg / costPrice > 1.5 || costPrice / avg > 1.5);
+  if (!far && !m.error) return null;
+  const fix = () => {
+    const v = window.prompt('Novo custo médio por unidade (R$):', costPrice ? costPrice.toFixed(2).replace('.', ',') : '');
+    if (!v) return;
+    const reason = window.prompt('Motivo da correção (mínimo 10 caracteres). Ex.: XML lançado com a caixa de 6 como 1 unidade.');
+    if (!reason) return;
+    m.mutate({ avgCost: v.trim().replace(/\./g, '').replace(',', '.'), reason });
+  };
+  return (
+    <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      <p>
+        O <b>custo médio</b> ({formatMoneyOrDash(product.avg_cost)}) está muito diferente do custo de aquisição ({formatMoneyOrDash(String(costPrice))}).
+        A margem da lista usa o custo médio. Causa comum: entrada de nota (XML) com o preço da <b>caixa</b> lançado como <b>1 unidade</b>.
+      </p>
+      {isOwner ? (
+        <button type="button" className="btn-secondary mt-2 py-1 text-xs" disabled={m.isPending} onClick={fix}>Corrigir custo médio…</button>
+      ) : <p className="mt-1 text-xs">Somente o Proprietário pode corrigir o custo médio.</p>}
+    </div>
   );
 }
 

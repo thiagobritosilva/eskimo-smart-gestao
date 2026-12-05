@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { actorOf } from '../../lib/actor.js';
 import { auditCtx, hasPermission, requirePermission } from '../../lib/http.js';
 import { optionalDecimal, parse, uuidSchema } from '../../lib/validation.js';
 import { maskCosts } from '../stock/stock.queries.js';
@@ -98,6 +99,13 @@ export async function productsRoutes(app: FastifyInstance) {
       .merge(productSchema.pick({ ncm: true, cest: true, cfop: true, taxCode: true, taxOrigin: true })).strict(), req.body);
     const { productIds, ...fields } = b;
     return svc.bulkFiscal(productIds, fields, req.auth!.id, auditCtx(req));
+  });
+  // Proprietário corrige o custo médio (ex.: XML lançado com o custo da caixa como unidade) — com motivo
+  app.post('/products/:id/avg-cost', { preHandler: requirePermission('products.view_cost') }, async (req) => {
+    const { id } = parse(z.object({ id: uuidSchema }), req.params);
+    const b = parse(z.object({ avgCost: z.string().trim().regex(/^\d+([.,]\d{1,4})?$/, 'Custo inválido.').transform((v) => v.replace(',', '.')),
+      reason: z.string().trim().min(10, 'Explique o motivo (mínimo 10 caracteres).').max(300) }).strict(), req.body);
+    return svc.correctAvgCost(actorOf(req), id, b.avgCost, b.reason, auditCtx(req));
   });
   app.patch('/products/:id', { preHandler: requirePermission('products.manage') }, async (req) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);

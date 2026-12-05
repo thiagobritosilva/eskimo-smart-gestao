@@ -906,3 +906,12 @@ com impacto e estratégia de preservação de dados.
   - **Aluguel de carrinho avulso:** "Devolução" e "Cancelar" (com motivo) direto na agenda. Aluguel que faz parte de uma venda a
     cliente não é cancelado por aqui (a API recusa): altera-se ou cancela-se pela venda.
 - Nada é apagado de verdade: cancelamentos ficam no histórico com motivo e usuário.
+
+## 0060_correcao_custo_medio (2026-12-05)
+- **O quê:** `product_cost_history` ganha `reason` e `changed_by`; nova rota `POST /products/:id/avg-cost`
+  (somente Proprietário, motivo ≥ 10 caracteres). Cadastro do produto avisa quando o custo médio difere
+  mais de 50% do custo de aquisição (causa típica: XML com o preço da caixa lançado como 1 unidade).
+- **Impacto:** colunas novas e anuláveis; registros antigos preservados. Restrição: registro sem movimento
+  de estoque exige motivo e autor.
+- **Garantias:** histórico de custo continua imutável (correção = novo registro); auditoria
+  `product.avg_cost_corrected`; estoque e lançamentos financeiros não são alterados.
