@@ -190,6 +190,21 @@ export async function commitNfe(actor: Actor, input: NfeCommitInput) {
     for (const [idx, it] of doc.items.entries()) {
       const d = decisions.get(it.line);
       let productId = d?.createNew ? null : (d?.productId ?? matches[idx]!.product?.id ?? null);
+      // o usuário disse que o item reconhecido NÃO é aquele produto: o GTIN da nota sai do produto errado (vai para o certo)
+      const wrong = matches[idx]!.product && (d?.createNew || (d?.productId && d.productId !== matches[idx]!.product!.id)) ? matches[idx]!.product! : null;
+      if (wrong && it.gtin && wrong.barcode === it.gtin) {
+        await db.query('UPDATE products SET barcode = NULL, needs_gtin = true WHERE id = $1', [wrong.id]);
+        await writeAudit(db, actor.audit, { action: 'product.gtin_moved', entity: 'product', entityId: wrong.id, metadata: { gtin: it.gtin, reason: `NF-e ${doc.number}: item "${it.description}" não é este produto` } });
+      }
+      // vinculado a outro produto já cadastrado sem código de barras: recebe o GTIN da nota
+      if (d?.productId && it.gtin && !d.createNew) {
+        const t = (await db.query<{ barcode: string | null }>('SELECT barcode FROM products WHERE id = $1', [d.productId])).rows[0];
+        const taken = !!(await db.query('SELECT 1 FROM products WHERE barcode = $1 AND id <> $2', [it.gtin, d.productId])).rowCount;
+        if (t && !t.barcode && !taken) {
+          await db.query('UPDATE products SET barcode = $2, needs_gtin = false WHERE id = $1', [d.productId, it.gtin]);
+          await writeAudit(db, actor.audit, { action: 'product.gtin_set', entity: 'product', entityId: d.productId, metadata: { gtin: it.gtin, source: `NF-e ${doc.number}` } });
+        }
+      }
       const factor = d?.factor && d.factor > 0 ? d.factor : defaultFactor(it, matches[idx]!.product);
       const stockQty = Number(it.quantity) * factor;
       const cents = lineNetCents(it); // valor do item já com o desconto do próprio item (vProd − vDesc)

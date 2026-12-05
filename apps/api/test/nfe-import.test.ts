@@ -145,11 +145,25 @@ describe('entrada de mercadoria pelo XML da NF-e', () => {
     expect(c2.statusCode, c2.body).toBe(201);
     expect(c2.json().productsCreated).toBe(1);
     const novo = (await getPool().query('SELECT id, barcode, sale_price::text FROM products WHERE barcode = $1', [gM])).rows[0];
+    expect(novo).toBeTruthy(); // GTIN da nota no produto novo
     expect(novo).toMatchObject({ barcode: gM, sale_price: '12.00' });
     expect(novo.id).not.toBe(existingId);
     // próximas notas: reconhecido como o produto novo
     const pv2 = (await post(owner.cookie, '/purchases/nfe/preview', { xml: nfe(n1 + 22, [{ code: `F-MANGO-${tag}`, ean: gM, desc: `ENERGETICO MANGO ${tag}`, u: 'UN', q: '1.0000', v: '8.0000', tot: '8.00' }], { vNF: '8.00' }) })).json();
     expect(pv2.lines[0].match.product.id).toBe(novo.id);
+  });
+
+  it('reconhecido pelo GTIN errado: o GTIN sai do produto errado e vai para o produto novo', async () => {
+    const gX = gtin(`789${tag}00088`);
+    const errado = (await post(owner.cookie, '/products', { internalCode: `RIO${tag}`, barcode: gX, name: `ENERGETICO RIO ${tag}`, unitCode: 'UN', salePrice: '9.00' })).json();
+    const xm = nfe(n1 + 30, [{ code: `F-LOCO-${tag}`, ean: gX, desc: `ENERGETICO LOCO ${tag}`, u: 'UN', q: '6.0000', v: '8.0000', tot: '48.00' }], { vNF: '48.00' });
+    const pv = (await post(owner.cookie, '/purchases/nfe/preview', { xml: xm })).json();
+    expect(pv.lines[0].match).toMatchObject({ by: 'gtin', product: { id: errado.id } });
+    const c = await post(owner.cookie, '/purchases/nfe/commit', { xml: xm, lines: [{ line: 1, createNew: true }], payable: { generate: true } });
+    expect(c.statusCode, c.body).toBe(201);
+    const rows = (await getPool().query('SELECT id, barcode FROM products WHERE id = $1 OR barcode = $2', [errado.id, gX])).rows;
+    expect(rows.find((r) => r.id === errado.id).barcode).toBeNull();
+    expect(rows.find((r) => r.id !== errado.id).barcode).toBe(gX);
   });
 
   it('recusa nota não autorizada, arquivo que não é NF-e e usuário sem permissão', async () => {

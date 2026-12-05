@@ -161,7 +161,7 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
                         {d.mode === 'vincular' && <ProductPicker products={products.data ?? []} value={d.productId} onChange={(id) => set(l.line, { productId: id })} />}
                         {d.mode === 'novo' && <input className="input py-1 text-sm" inputMode="decimal" placeholder="Preço de venda (opcional)" value={d.salePrice} onChange={(e) => set(l.line, { salePrice: e.target.value })} />}
                         {linked && <div className="text-xs text-slate-500">{linked.internal_code}{linked.barcode ? ` · GTIN ${linked.barcode}` : ''}</div>}
-                        {d.mode !== 'auto' && <div className="text-xs text-amber-700">O sistema passa a ligar o cód. {l.supplierCode} deste fornecedor ao produto escolhido nas próximas notas.</div>}
+                        {d.mode !== 'auto' && <div className="text-xs text-amber-700">O cód. {l.supplierCode} deste fornecedor passa a apontar para o produto escolhido{l.gtin ? <> e o <b>GTIN {l.gtin}</b> fica no produto certo{l.match.product.barcode === l.gtin ? ` (sai de "${l.match.product.name}")` : ''}</> : ''}.</div>}
                       </div>
                     ) : (
                       <div className="space-y-1">
