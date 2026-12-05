@@ -209,7 +209,7 @@ function Receipts() {
       {isLoading ? <Spinner /> : !data?.length ? <div className="card px-6 py-10 text-center text-sm text-slate-500">Nenhuma nota recebida no período.</div> : (
         <div className="card overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-200">
-            <thead className="bg-slate-50"><tr><th className="th">Recebida em</th><th className="th">Nota fiscal</th><th className="th">Fornecedor</th><th className="th">Pedido</th><th className="th">Conta a pagar</th><th className="th text-right">Valor</th></tr></thead>
+            <thead className="bg-slate-50"><tr><th className="th">Recebida em</th><th className="th">Nota fiscal</th><th className="th">Fornecedor</th><th className="th">Pedido</th><th className="th">Conta a pagar</th><th className="th text-right">Valor</th><th className="th" /></tr></thead>
             <tbody className="divide-y divide-slate-100">
               {data.map((r) => (
                 <tr key={r.id} className={clsx(r.reversed_at && 'opacity-50')}>
@@ -219,6 +219,7 @@ function Receipts() {
                   <td className="td"><Link className="font-mono text-brand-700 hover:underline" to={`/compras/pedidos/${r.order_id}`}>#{r.order_number}</Link></td>
                   <td className="td text-sm">{r.title_number ? `nº ${r.title_number} · ${r.title_status}` : 'não gerada'}</td>
                   <td className="td text-right font-semibold tabular-nums">{formatMoneyOrDash(r.invoice_amount)}</td>
+                  <td className="td text-right">{!r.reversed_at && <Link className="whitespace-nowrap text-sm text-red-700 hover:underline" to={`/compras/pedidos/${r.order_id}`} title="Abre o pedido desta nota, onde fica o botão Estornar recebimento">Estornar…</Link>}</td>
                 </tr>
               ))}
             </tbody>
