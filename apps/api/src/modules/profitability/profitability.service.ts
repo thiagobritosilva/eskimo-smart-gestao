@@ -21,7 +21,7 @@ const CHANNEL = `CASE WHEN c.provider = 'ifood' THEN 'iFood'
                       WHEN c.provider = 'eskimo' THEN 'Caixa (loja)'
                       ELSE 'PDV anterior' END`;
 
-interface ItemRow { product_id: string | null; code: string | null; name: string; category: string | null; channel: string; qty: string; revenue: string; cmv: string | null; no_cost: boolean }
+interface ItemRow { product_id: string | null; code: string | null; name: string; category: string | null; channel: string; qty: string; revenue: string; cmv: string; qty_missing: string; avg_cost: string | null }
 
 function days(from: string, to: string) {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
@@ -45,26 +45,35 @@ export async function profitability(from: string, to: string, idleDays: number, 
        GROUP BY s.channel, i.product_id, s.id, s.stock_movement_id
      ),
      cost AS (
-       SELECT l.movement_id, l.product_id, sum(l.quantity * l.unit_cost) AS cmv, bool_or(l.unit_cost IS NULL) AS no_cost
+       SELECT l.movement_id, l.product_id, sum(l.quantity * l.unit_cost) FILTER (WHERE l.unit_cost IS NOT NULL) AS cmv,
+              sum(l.quantity) FILTER (WHERE l.unit_cost IS NOT NULL) AS qty_costed
        FROM stock_movement_lines l WHERE l.movement_id IN (SELECT stock_movement_id FROM s WHERE stock_movement_id IS NOT NULL)
        GROUP BY l.movement_id, l.product_id
      )
      SELECT it.product_id, p.internal_code AS code, coalesce(p.name, '(item sem cadastro vinculado)') AS name, cat.name AS category, it.channel,
             sum(it.qty)::text AS qty, sum(it.revenue)::text AS revenue,
-            round(sum(cost.cmv), 2)::text AS cmv,
-            bool_or(it.stock_movement_id IS NULL OR cost.movement_id IS NULL OR coalesce(cost.no_cost, true)) AS no_cost
+            round(coalesce(sum(cost.cmv), 0), 2)::text AS cmv,
+            -- unidades vendidas sem custo na baixa (venda sem baixa de estoque, baixa pendente ou produto sem custo na época)
+            sum(greatest(it.qty - coalesce(cost.qty_costed, 0), 0))::text AS qty_missing,
+            p.avg_cost::text AS avg_cost
      FROM it
      LEFT JOIN cost ON cost.movement_id = it.stock_movement_id AND cost.product_id = it.product_id
      LEFT JOIN products p ON p.id = it.product_id
      LEFT JOIN categories cat ON cat.id = p.category_id
-     GROUP BY it.product_id, p.internal_code, p.name, cat.name, it.channel`,
+     GROUP BY it.product_id, p.internal_code, p.name, cat.name, it.channel, p.avg_cost`,
     [from, to],
   )).rows;
 
-  type Acc = { revenue: number; cmv: number; qty: number; noCost: boolean };
+  // Unidade vendida sem custo gravado na baixa: estima pelo custo médio ATUAL do produto (sinalizado como estimativa).
+  // Sem custo médio nenhum, a margem não é calculada.
+  type Acc = { revenue: number; cmv: number; qty: number; noCost: boolean; estQty: number; estCents: number };
   const add = (m: Map<string, Acc & Record<string, unknown>>, key: string, extra: Record<string, unknown>, r: ItemRow) => {
-    const a = m.get(key) ?? { revenue: 0, cmv: 0, qty: 0, noCost: false, ...extra };
-    a.revenue += cents(r.revenue); a.cmv += cents(r.cmv); a.qty += Number(r.qty); a.noCost ||= r.no_cost;
+    const a = m.get(key) ?? { revenue: 0, cmv: 0, qty: 0, noCost: false, estQty: 0, estCents: 0, ...extra };
+    const missing = Number(r.qty_missing);
+    const est = missing > 0 && r.avg_cost != null ? Math.round(missing * Number(r.avg_cost) * 100) : 0;
+    a.revenue += cents(r.revenue); a.cmv += cents(r.cmv) + est; a.qty += Number(r.qty);
+    if (missing > 0 && r.avg_cost == null) a.noCost = true;
+    if (est) { a.estQty += missing; a.estCents += est; }
     m.set(key, a);
   };
   const byProduct = new Map<string, Acc & Record<string, unknown>>();
@@ -79,10 +88,11 @@ export async function profitability(from: string, to: string, idleDays: number, 
   const totCmv = [...byProduct.values()].reduce((s, a) => s + a.cmv, 0);
   const totProfit = totRevenue - totCmv;
   const shape = (a: Acc & Record<string, unknown>) => {
-    const { revenue, cmv, qty, noCost, ...rest } = a;
+    const { revenue, cmv, qty, noCost, estQty, estCents, ...rest } = a;
     return {
       ...(rest as { productId?: string | null; code?: string | null; name?: string; category?: string | null; channel?: string }), qty: String(Math.round(qty * 1000) / 1000), revenue: fromCents(revenue), cmv: fromCents(cmv), profit: fromCents(revenue - cmv),
       margin_pct: noCost ? null : pct(revenue - cmv, revenue), profit_share_pct: noCost ? null : pct(revenue - cmv, totProfit), without_cost: noCost,
+      estimated_qty: estQty ? String(Math.round(estQty * 1000) / 1000) : null, estimated_cost: estCents ? fromCents(estCents) : null,
     };
   };
   const sortProfit = (a: { profit: string }, b: { profit: string }) => cents(b.profit) - cents(a.profit);
@@ -171,7 +181,9 @@ export async function profitability(from: string, to: string, idleDays: number, 
 
   const caveats: string[] = [];
   const noCost = products.filter((p) => p.without_cost).length;
-  if (noCost) caveats.push(`${noCost} produto(s) vendido(s) sem custo na baixa de estoque (venda sem baixa ou produto sem custo): margem desses itens não calculada e lucro total superestimado.`);
+  if (noCost) caveats.push(`${noCost} produto(s) vendido(s) sem custo na baixa de estoque e sem custo médio cadastrado: margem desses itens não calculada e lucro total superestimado.`);
+  const est = products.filter((p) => p.estimated_qty);
+  if (est.length) caveats.push(`${est.length} produto(s) com unidades vendidas sem custo gravado na baixa (ex.: venda feita sem saldo em estoque): o custo dessas unidades foi estimado pelo custo médio atual do produto (marcado com *).`);
   if (salesCount.pend) caveats.push(`${salesCount.pend} venda(s) com baixa de estoque pendente no período: o custo delas ainda não está registrado.`);
   if (stockWithoutCost) caveats.push(`${stockWithoutCost} produto(s) com saldo em estoque sem custo médio: valor em estoque e giro subestimados.`);
 

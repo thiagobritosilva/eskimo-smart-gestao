@@ -74,6 +74,19 @@ describe('Rentabilidade', () => {
     expect(Number(d2.summary.idle_value)).toBeGreaterThanOrEqual(30);
   });
 
+  it('venda feita sem saldo (sem custo na baixa): custo estimado pelo custo médio atual, sinalizado', async () => {
+    const r = await call(owner.cookie, 'POST', '/products', { internalCode: `RT${tag}C`, name: `Rentab C ${tag}`, unitCode: 'UN', costPrice: '3.77', salePrice: '7.00' });
+    expect(r.statusCode, r.body).toBe(201);
+    const pid = r.json().id;
+    const s = await call(owner.cookie, 'POST', '/pos/sales', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: pid, quantity: '2' }], payments: [{ methodCode: 'pix', amount: '14.00' }] });
+    expect(s.statusCode, s.body).toBe(201);
+    const d = (await call(owner.cookie, 'GET', '/profitability')).json();
+    const p = d.products.find((x: { productId: string }) => x.productId === pid);
+    expect(p).toMatchObject({ revenue: '14.00', cmv: '7.54', profit: '6.46', without_cost: false, estimated_qty: '2', estimated_cost: '7.54' });
+    expect(p.margin_pct).toBeCloseTo(46.14, 1);
+    expect(d.caveats.some((c: string) => c.includes('estimado pelo custo médio atual'))).toBe(true);
+  });
+
   it('exige permissão de ver custo; período inválido é recusado', async () => {
     expect((await call(op.cookie, 'GET', '/profitability')).statusCode).toBe(403);
     expect((await call(owner.cookie, 'GET', '/profitability?from=2026-12-10&to=2026-01-01')).statusCode).toBe(200); // corrigido para os últimos 30 dias

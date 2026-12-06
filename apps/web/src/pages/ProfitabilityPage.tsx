@@ -7,7 +7,7 @@ import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, formatQty,
 import { Alert, Field, PageHeader, Spinner } from '../components/ui';
 
 /** Rentabilidade (Fase 7): somente dados reais — margem pelo custo gravado na baixa de cada venda. */
-interface Row { productId?: string | null; code?: string | null; name?: string; category?: string | null; channel?: string; qty: string; revenue: string; cmv: string; profit: string; margin_pct: number | null; profit_share_pct: number | null; without_cost: boolean }
+interface Row { productId?: string | null; code?: string | null; name?: string; category?: string | null; channel?: string; qty: string; revenue: string; cmv: string; profit: string; margin_pct: number | null; profit_share_pct: number | null; without_cost: boolean; estimated_qty: string | null; estimated_cost: string | null }
 interface Turn { productId: string; code: string; name: string; category: string | null; unit: string; stock_qty: string; stock_value: string | null; qty_sold: string; cmv: string; turnover: number | null; coverage_days: number | null }
 interface Idle { productId: string; code: string; name: string; category: string | null; unit: string; stock_qty: string; stock_value: string | null; last_sale_at: string | null; last_entry_at: string | null; days_idle: number | null; never_sold: boolean }
 interface BreakEven { revenue: string; cmv: string; variable: string; fixed: string; contribution: string; contribution_pct: number | null; break_even_revenue: string | null; break_even_daily: string | null; shortfall: string | null; safety_margin_pct: number | null; result: string; basis: string; caveats: string[] }
@@ -60,7 +60,11 @@ function MarginTable({ rows, label, empty }: { rows: Row[]; label: (r: Row) => R
               <td className="px-3 py-2">{label(r)}</td>
               <td className="px-3 text-right tabular-nums">{formatQty(r.qty)}</td>
               <td className="px-3 text-right tabular-nums">{formatMoney(r.revenue)}</td>
-              <td className="px-3 text-right tabular-nums">{r.without_cost ? <span className="text-amber-700" title="Venda sem baixa de estoque ou produto sem custo">{formatMoney(r.cmv)}*</span> : formatMoney(r.cmv)}</td>
+              <td className="px-3 text-right tabular-nums">
+                {r.without_cost ? <span className="text-amber-700" title="Vendido sem custo na baixa e sem custo médio cadastrado">{formatMoney(r.cmv)}*</span>
+                  : r.estimated_qty ? <span className="text-amber-700" title={`${formatQty(r.estimated_qty)} un. vendida(s) sem custo na baixa: ${formatMoney(r.estimated_cost!)} estimados pelo custo médio atual`}>{formatMoney(r.cmv)}*<div className="text-[10px] leading-tight">{formatQty(r.estimated_qty)} un. estimada(s)</div></span>
+                  : formatMoney(r.cmv)}
+              </td>
               <td className={clsx('px-3 text-right font-medium tabular-nums', Number(r.profit) < 0 && 'text-red-600')}>{formatMoney(r.profit)}</td>
               <td className="px-3"><MarginBar v={r.margin_pct} /></td>
               <td className="px-3 text-right tabular-nums text-slate-500">{pctFmt(r.profit_share_pct)}</td>
