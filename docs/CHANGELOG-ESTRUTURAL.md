@@ -915,3 +915,12 @@ com impacto e estratégia de preservação de dados.
   de estoque exige motivo e autor.
 - **Garantias:** histórico de custo continua imutável (correção = novo registro); auditoria
   `product.avg_cost_corrected`; estoque e lançamentos financeiros não são alterados.
+
+## Rentabilidade — Fase 7 (2026-12-06, sem migration)
+- **O quê:** módulo `profitability` (`GET /profitability?from&to&idleDays`) e tela "Rentabilidade":
+  margem por produto/categoria/canal, giro e cobertura de estoque, valor parado e ponto de equilíbrio.
+- **Fontes:** receita = valor líquido dos itens vendidos (vendas concluídas); custo = custo médio gravado na
+  baixa de estoque da própria venda; estoque pelo custo médio atual; ponto de equilíbrio a partir do DRE gerencial.
+- **Acesso:** `reports.view` + `products.view_cost`; ponto de equilíbrio também exige acesso financeiro.
+- **Garantias:** somente leitura; itens sem custo e divergências com o financeiro aparecem como ressalva
+  (nada é estimado sem aviso).

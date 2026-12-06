@@ -31,6 +31,7 @@ import { FinancePage } from './pages/FinancePage';
 import { PurchasesPage } from './pages/PurchasesPage';
 import { PurchaseOrderPage } from './pages/PurchaseOrderPage';
 import { PdvPage } from './pages/PdvPage';
+import { ProfitabilityPage } from './pages/ProfitabilityPage';
 
 function Protected({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -57,7 +58,6 @@ function Home() {
 
 const FUTURE = [
   { path: 'assistente', title: 'Assistente IA', phase: 6, perm: 'ai.chat', desc: 'Consultas em linguagem natural via Claude e ChatGPT, somente leitura, sobre os dados reais da loja.' },
-  { path: 'indicadores', title: 'Rentabilidade', phase: 7, perm: 'reports.view', desc: 'Margens, giro, valor parado em estoque e ponto de equilíbrio.' },
 ];
 
 export function App() {
@@ -91,6 +91,7 @@ export function App() {
         <Route path="compras" element={<RequirePermission permission="purchases.view"><PurchasesPage /></RequirePermission>} />
         <Route path="compras/pedidos/:id" element={<RequirePermission permission="purchases.view"><PurchaseOrderPage /></RequirePermission>} />
         <Route path="financeiro" element={<RequirePermission permission="finance.view"><FinancePage /></RequirePermission>} />
+        <Route path="indicadores" element={<RequirePermission permission="products.view_cost"><ProfitabilityPage /></RequirePermission>} />
         <Route path="estoque" element={<RequirePermission permission="stock.view"><StockPage /></RequirePermission>} />
         <Route path="inventario" element={<RequirePermission permission="stock.view"><InventoryListPage /></RequirePermission>} />
         <Route path="inventario/:id" element={<RequirePermission permission="stock.view"><InventoryCountPage /></RequirePermission>} />
