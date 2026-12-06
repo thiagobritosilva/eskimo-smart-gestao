@@ -47,6 +47,8 @@ describe('Rentabilidade', () => {
     const d = r.json();
     const p = d.products.find((x: { productId: string }) => x.productId === sold);
     expect(p).toMatchObject({ qty: '4', revenue: '20.00', cmv: '8.00', profit: '12.00', margin_pct: 60, without_cost: false });
+    // "margem hoje" = cadastro atual (preço 5,00 × custo médio 9,00), como na lista de Produtos
+    expect(p).toMatchObject({ current_sale_price: '5.00', current_margin_pct: -80 });
     expect(d.channels.find((c: { channel: string }) => c.channel === 'Caixa (loja)')).toBeTruthy();
     expect(d.products.find((x: { productId: string }) => x.productId === idle)).toBeUndefined();
     expect(d.breakEven).toMatchObject({ basis: expect.any(String) });

@@ -21,7 +21,7 @@ const CHANNEL = `CASE WHEN c.provider = 'ifood' THEN 'iFood'
                       WHEN c.provider = 'eskimo' THEN 'Caixa (loja)'
                       ELSE 'PDV anterior' END`;
 
-interface ItemRow { product_id: string | null; code: string | null; name: string; category: string | null; channel: string; qty: string; revenue: string; cmv: string; qty_missing: string; avg_cost: string | null }
+interface ItemRow { product_id: string | null; code: string | null; name: string; category: string | null; channel: string; qty: string; revenue: string; cmv: string; qty_missing: string; avg_cost: string | null; sale_price: string | null }
 
 function days(from: string, to: string) {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000) + 1;
@@ -55,12 +55,12 @@ export async function profitability(from: string, to: string, idleDays: number, 
             round(coalesce(sum(cost.cmv), 0), 2)::text AS cmv,
             -- unidades vendidas sem custo na baixa (venda sem baixa de estoque, baixa pendente ou produto sem custo na época)
             sum(greatest(it.qty - coalesce(cost.qty_costed, 0), 0))::text AS qty_missing,
-            p.avg_cost::text AS avg_cost
+            p.avg_cost::text AS avg_cost, p.sale_price::text AS sale_price
      FROM it
      LEFT JOIN cost ON cost.movement_id = it.stock_movement_id AND cost.product_id = it.product_id
      LEFT JOIN products p ON p.id = it.product_id
      LEFT JOIN categories cat ON cat.id = p.category_id
-     GROUP BY it.product_id, p.internal_code, p.name, cat.name, it.channel, p.avg_cost`,
+     GROUP BY it.product_id, p.internal_code, p.name, cat.name, it.channel, p.avg_cost, p.sale_price`,
     [from, to],
   )).rows;
 
@@ -80,7 +80,11 @@ export async function profitability(from: string, to: string, idleDays: number, 
   const byCategory = new Map<string, Acc & Record<string, unknown>>();
   const byChannel = new Map<string, Acc & Record<string, unknown>>();
   for (const r of items) {
-    add(byProduct, r.product_id ?? `sem:${r.name}`, { productId: r.product_id, code: r.code, name: r.name, category: r.category }, r);
+    // "hoje": preço de venda e custo médio atuais do cadastro (o mesmo cálculo da lista de Produtos), para conferência
+    const nowMargin = r.sale_price && Number(r.sale_price) > 0 && r.avg_cost != null
+      ? Math.round(((Number(r.sale_price) - Number(r.avg_cost)) / Number(r.sale_price)) * 10000) / 100 : null;
+    add(byProduct, r.product_id ?? `sem:${r.name}`, { productId: r.product_id, code: r.code, name: r.name, category: r.category,
+      current_avg_cost: r.avg_cost, current_sale_price: r.sale_price, current_margin_pct: nowMargin }, r);
     add(byCategory, r.category ?? 'Sem categoria', { category: r.category ?? 'Sem categoria' }, r);
     add(byChannel, r.channel, { channel: r.channel }, r);
   }
@@ -90,7 +94,7 @@ export async function profitability(from: string, to: string, idleDays: number, 
   const shape = (a: Acc & Record<string, unknown>) => {
     const { revenue, cmv, qty, noCost, estQty, estCents, ...rest } = a;
     return {
-      ...(rest as { productId?: string | null; code?: string | null; name?: string; category?: string | null; channel?: string }), qty: String(Math.round(qty * 1000) / 1000), revenue: fromCents(revenue), cmv: fromCents(cmv), profit: fromCents(revenue - cmv),
+      ...(rest as { productId?: string | null; code?: string | null; name?: string; category?: string | null; channel?: string; current_avg_cost?: string | null; current_sale_price?: string | null; current_margin_pct?: number | null }), qty: String(Math.round(qty * 1000) / 1000), revenue: fromCents(revenue), cmv: fromCents(cmv), profit: fromCents(revenue - cmv),
       margin_pct: noCost ? null : pct(revenue - cmv, revenue), profit_share_pct: noCost ? null : pct(revenue - cmv, totProfit), without_cost: noCost,
       estimated_qty: estQty ? String(Math.round(estQty * 1000) / 1000) : null, estimated_cost: estCents ? fromCents(estCents) : null,
     };

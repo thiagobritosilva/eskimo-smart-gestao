@@ -161,7 +161,8 @@ function AvgCostFix({ product, costPrice, onDone }: { product: Product; costPric
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['products'] }); onDone(); },
   });
   const far = avg > 0 && costPrice > 0 && (avg / costPrice > 1.5 || costPrice / avg > 1.5);
-  if (!far && !m.error) return null;
+  const differs = avg > 0 && costPrice > 0 && Math.abs(avg - costPrice) >= 0.01;
+  if (!differs && !m.error) return null;
   const fix = () => {
     const v = window.prompt('Novo custo médio por unidade (R$):', costPrice ? costPrice.toFixed(2).replace('.', ',') : '');
     if (!v) return;
@@ -169,6 +170,14 @@ function AvgCostFix({ product, costPrice, onDone }: { product: Product; costPric
     if (!reason) return;
     m.mutate({ avgCost: v.trim().replace(/\./g, '').replace(',', '.'), reason });
   };
+  if (!far) return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      O <b>custo médio</b> ({formatMoneyOrDash(product.avg_cost)}) é o que vale no estoque, na margem da lista e na Rentabilidade. Ele vem das <b>entradas</b> (notas/compras):
+      alterar o "Custo de aquisição" aqui não muda o custo médio.
+      {isOwner && <> Se o custo médio estiver errado, <button type="button" className="font-semibold text-brand-700 underline" disabled={m.isPending} onClick={fix}>corrija o custo médio</button>.</>}
+    </div>
+  );
   return (
     <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}

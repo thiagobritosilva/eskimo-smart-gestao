@@ -7,7 +7,7 @@ import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, formatQty,
 import { Alert, Field, PageHeader, Spinner } from '../components/ui';
 
 /** Rentabilidade (Fase 7): somente dados reais — margem pelo custo gravado na baixa de cada venda. */
-interface Row { productId?: string | null; code?: string | null; name?: string; category?: string | null; channel?: string; qty: string; revenue: string; cmv: string; profit: string; margin_pct: number | null; profit_share_pct: number | null; without_cost: boolean; estimated_qty: string | null; estimated_cost: string | null }
+interface Row { productId?: string | null; code?: string | null; name?: string; category?: string | null; channel?: string; qty: string; revenue: string; cmv: string; profit: string; margin_pct: number | null; profit_share_pct: number | null; without_cost: boolean; estimated_qty: string | null; estimated_cost: string | null; current_avg_cost?: string | null; current_sale_price?: string | null; current_margin_pct?: number | null }
 interface Turn { productId: string; code: string; name: string; category: string | null; unit: string; stock_qty: string; stock_value: string | null; qty_sold: string; cmv: string; turnover: number | null; coverage_days: number | null }
 interface Idle { productId: string; code: string; name: string; category: string | null; unit: string; stock_qty: string; stock_value: string | null; last_sale_at: string | null; last_entry_at: string | null; days_idle: number | null; never_sold: boolean }
 interface BreakEven { revenue: string; cmv: string; variable: string; fixed: string; contribution: string; contribution_pct: number | null; break_even_revenue: string | null; break_even_daily: string | null; shortfall: string | null; safety_margin_pct: number | null; result: string; basis: string; caveats: string[] }
@@ -45,14 +45,14 @@ function MarginBar({ v }: { v: number | null }) {
   );
 }
 
-function MarginTable({ rows, label, empty }: { rows: Row[]; label: (r: Row) => ReactNode; empty: string }) {
+function MarginTable({ rows, label, empty, showNow }: { rows: Row[]; label: (r: Row) => ReactNode; empty: string; showNow?: boolean }) {
   if (!rows.length) return <div className="card p-6 text-center text-sm text-slate-500">{empty}</div>;
   const tot = rows.reduce((s, r) => ({ revenue: s.revenue + Number(r.revenue), cmv: s.cmv + Number(r.cmv) }), { revenue: 0, cmv: 0 });
   return (
     <div className="card overflow-x-auto">
       <table className="min-w-full text-sm">
         <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-          <tr><th className="px-3 py-2 text-left">Item</th><th className="px-3 text-right">Qtd.</th><th className="px-3 text-right">Receita</th><th className="px-3 text-right">Custo (CMV)</th><th className="px-3 text-right">Lucro bruto</th><th className="px-3 text-right">Margem</th><th className="px-3 text-right">% do lucro</th></tr>
+          <tr><th className="px-3 py-2 text-left">Item</th><th className="px-3 text-right">Qtd.</th><th className="px-3 text-right">Receita</th><th className="px-3 text-right">Custo (CMV)</th><th className="px-3 text-right">Lucro bruto</th><th className="px-3 text-right">Margem nas vendas</th><th className="px-3 text-right">% do lucro</th>{showNow && <th className="px-3 text-right" title="Preço de venda e custo médio atuais do cadastro — o mesmo cálculo da lista de Produtos">Margem hoje (cadastro)</th>}</tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
           {rows.map((r, i) => (
@@ -68,12 +68,18 @@ function MarginTable({ rows, label, empty }: { rows: Row[]; label: (r: Row) => R
               <td className={clsx('px-3 text-right font-medium tabular-nums', Number(r.profit) < 0 && 'text-red-600')}>{formatMoney(r.profit)}</td>
               <td className="px-3"><MarginBar v={r.margin_pct} /></td>
               <td className="px-3 text-right tabular-nums text-slate-500">{pctFmt(r.profit_share_pct)}</td>
+              {showNow && (
+                <td className="px-3 text-right text-xs tabular-nums text-slate-600">
+                  {r.current_margin_pct == null ? '—' : <><div className={clsx('text-sm', r.current_margin_pct < 0 ? 'text-red-600' : '')}>{pctFmt(r.current_margin_pct)}</div>
+                    <div className="text-slate-400">{formatMoney(r.current_sale_price!)} · custo {formatMoney(r.current_avg_cost!)}</div></>}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
         <tfoot className="border-t-2 border-slate-200 font-semibold">
           <tr><td className="px-3 py-2">Total</td><td /><td className="px-3 text-right tabular-nums">{formatMoney(tot.revenue)}</td><td className="px-3 text-right tabular-nums">{formatMoney(tot.cmv)}</td>
-            <td className="px-3 text-right tabular-nums">{formatMoney(tot.revenue - tot.cmv)}</td><td className="px-3"><MarginBar v={tot.revenue > 0 ? ((tot.revenue - tot.cmv) / tot.revenue) * 100 : null} /></td><td /></tr>
+            <td className="px-3 text-right tabular-nums">{formatMoney(tot.revenue - tot.cmv)}</td><td className="px-3"><MarginBar v={tot.revenue > 0 ? ((tot.revenue - tot.cmv) / tot.revenue) * 100 : null} /></td><td />{showNow && <td />}</tr>
         </tfoot>
       </table>
     </div>
@@ -160,7 +166,12 @@ export function ProfitabilityPage() {
             ))}
           </div>
 
-          {tab === 'produtos' && <MarginTable rows={d.products} label={productLabel} empty="Nenhuma venda no período." />}
+          {tab === 'produtos' && (
+            <div className="space-y-2">
+              <p className="text-xs text-slate-500"><b>Margem nas vendas</b> = pelo preço cobrado e pelo custo gravado no dia de cada venda (não muda se você alterar o produto depois). <b>Margem hoje</b> = preço e custo médio atuais do cadastro, igual à lista de Produtos. Diferença entre as duas = preço ou custo mudou, desconto dado ou entrada com custo diferente.</p>
+              <MarginTable rows={d.products} label={productLabel} empty="Nenhuma venda no período." showNow />
+            </div>
+          )}
           {tab === 'categorias' && <MarginTable rows={d.categories} label={(r) => <span className="font-medium">{r.category}</span>} empty="Nenhuma venda no período." />}
           {tab === 'canais' && <MarginTable rows={d.channels} label={(r) => <span className="font-medium">{r.channel}</span>} empty="Nenhuma venda no período." />}
 
