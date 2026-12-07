@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { prepareExchange, recordExchange, type ExchangeInput } from './exchange.service.js';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { requireOwnerActor } from '../../lib/actor.js';
 import { writeAudit } from '../../lib/audit.js';
@@ -395,6 +396,8 @@ export interface SaleInput {
   orderId?: string | null;
   /** pedido pago (entrega futura): a NFC-e fica pendente e é emitida depois, na entrega ("Emitir nota") */
   fiscalDeferred?: boolean | null;
+  /** troca depois do pagamento: itens devolvidos de uma venda anterior viram crédito desta venda */
+  exchange?: ExchangeInput | null;
 }
 
 // ------------------------------------------------------------------ desconto sócios (preço de custo com senha do sócio)
@@ -509,7 +512,10 @@ export async function createSale(actor: Actor, input: SaleInput) {
     }
   } else need(actor, 'pos.operate');
   if (!input.items.length) throw Errors.badRequest('Adicione ao menos um produto.');
-  if (!input.payments.length) throw Errors.badRequest('Informe a forma de pagamento.');
+  if (input.exchange && (input.late || input.orderId || input.ownerAuthorizationId || input.fiscalDeferred)) {
+    throw Errors.businessRule('Troca não se combina com pedido, desconto sócios ou venda depois do fechamento.');
+  }
+  if (!input.payments.length && !input.exchange) throw Errors.badRequest('Informe a forma de pagamento.');
   const result = await withTransaction(async (db) => {
     const conn = await connectorId(db as never);
     const externalId = `caixa:${input.idempotencyKey}`;
@@ -592,6 +598,14 @@ export async function createSale(actor: Actor, input: SaleInput) {
     }
     const net = gross - discount;
 
+    // troca: o valor dos itens devolvidos (pago na venda original) é crédito desta venda
+    const exch = input.exchange ? await prepareExchange(db, input.exchange) : null;
+    const credit = exch?.credit ?? 0;
+    if (credit > net) {
+      throw Errors.businessRule(`O crédito da troca (R$ ${fromCents(credit).replace('.', ',')}) é maior que a nova venda (R$ ${fromCents(net).replace('.', ',')}). Inclua mais itens: troca por valor menor (devolver dinheiro) só com o Proprietário, pelo cancelamento da venda.`);
+    }
+    const due = net - credit; // o que o cliente ainda paga
+
     // pagamentos: só o dinheiro pode passar do total (troco)
     const methods = new Set((await db.query<{ code: string }>('SELECT code FROM payment_methods WHERE is_active')).rows.map((r) => r.code));
     let nonCash = 0;
@@ -602,9 +616,9 @@ export async function createSale(actor: Actor, input: SaleInput) {
       if (v <= 0) throw Errors.badRequest('Valor de pagamento deve ser positivo.');
       if (p.methodCode === 'dinheiro') cash += v; else nonCash += v;
     }
-    if (nonCash > net) throw Errors.businessRule('Pagamentos em cartão/Pix maiores que o total da venda.');
-    if (nonCash + cash < net) throw Errors.businessRule(`Falta receber R$ ${fromCents(net - nonCash - cash).replace('.', ',')}.`);
-    const change = nonCash + cash - net;
+    if (nonCash > due) throw Errors.businessRule('Pagamentos em cartão/Pix maiores que o total da venda.');
+    if (nonCash + cash < due) throw Errors.businessRule(`Falta receber R$ ${fromCents(due - nonCash - cash).replace('.', ',')}.`);
+    const change = nonCash + cash - due;
     const cashKept = cash - change;
 
     const number = (await db.query<{ n: string }>(`SELECT nextval('pos_sale_number_seq')::text AS n`)).rows[0]!.n;
@@ -635,6 +649,10 @@ export async function createSale(actor: Actor, input: SaleInput) {
       await db.query(`INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount) VALUES ($1, $2, $3, $4)`,
         [saleId, NFCE_CODE[p.methodCode] ?? '99', p.methodCode, fromCents(toCents(p.amount))]);
     }
+    if (credit > 0) {
+      // crédito de troca (NFC-e: 05 — crédito loja): não é dinheiro nem recebível
+      await db.query(`INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount) VALUES ($1, '05', 'troca', $2)`, [saleId, fromCents(credit)]);
+    }
     if (cashKept > 0) {
       // dinheiro entra na hora no caixa: título de receita (competência = hoje) quitado na conta do caixa
       const cat = (await db.query<{ id: string }>(
@@ -662,10 +680,12 @@ export async function createSale(actor: Actor, input: SaleInput) {
       await db.query('UPDATE sales SET owner_discount_by = $2 WHERE id = $1', [saleId, ownerAuth.owner_id]);
     }
 
+    // troca: primeiro devolve ao estoque (o mesmo produto pode ser levado de novo), depois baixa a nova venda
+    const exchange = exch ? await recordExchange(db, elevate(actor, 'stock.move'), exch, saleId, number, input.exchange!.reason) : null;
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, {
       action: input.late ? 'pos.sale_late' : 'pos.sale', entity: 'sale', entityId: saleId,
-      metadata: { order: order ? order.number : undefined, fiscalDeferred: input.fiscalDeferred ? true : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
+      metadata: { exchange: exchange ? { number: exchange.number, originalSale: exch!.original.document_number, credit: fromCents(credit), returned: exch!.items.map((i) => ({ product: i.name, quantity: i.quantity, amount: fromCents(i.amountCents) })), reason: input.exchange!.reason.trim() } : undefined, order: order ? order.number : undefined, fiscalDeferred: input.fiscalDeferred ? true : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
     });
     return { saleId, duplicate: false };
   });
@@ -695,8 +715,14 @@ export async function getSaleReceipt(saleId: string) {
   const c = (await db.query<{ value: Record<string, string | null | undefined> }>(
     `SELECT value FROM app_settings WHERE key = 'company.profile'`,
   )).rows[0]?.value ?? {};
+  // troca: de qual venda veio o crédito / em qual venda os itens foram trocados
+  const exchange = (await db.query(
+    `SELECT e.number::text, e.credit_amount::text, e.reason, o.document_number AS original_number,
+            coalesce((SELECT json_agg(json_build_object('name', p.name, 'quantity', i.quantity::text, 'amount', i.amount::text)) FROM pos_exchange_items i JOIN products p ON p.id = i.product_id WHERE i.exchange_id = e.id), '[]') AS returned
+     FROM pos_exchanges e JOIN sales o ON o.id = e.original_sale_id WHERE e.new_sale_id = $1`, [saleId],
+  )).rows[0] ?? null;
   return {
-    ...s, items, payments, fiscal: await documentForSale(saleId),
+    ...s, items, payments, exchange, fiscal: await documentForSale(saleId),
     company: {
       name: c.legalName || c.tradeName || null, tradeName: c.tradeName ?? null, document: c.document ?? null,
       stateRegistration: c.stateRegistration ?? null, municipalRegistration: c.municipalRegistration ?? null,
@@ -735,6 +761,13 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
     )).rows[0];
     if (!s) throw Errors.notFound('Venda não encontrada.');
     if (s.status === 'cancelada') throw Errors.conflict('Venda já cancelada.');
+    // troca: a devolução e a nova venda formam um só registro — cancelar uma das pontas deixaria estoque/crédito errados
+    const ex = (await db.query<{ number: string; side: string }>(
+      `SELECT number::text, CASE WHEN original_sale_id = $1 THEN 'original' ELSE 'nova' END AS side FROM pos_exchanges WHERE original_sale_id = $1 OR new_sale_id = $1 LIMIT 1`, [saleId],
+    )).rows[0];
+    if (ex) throw Errors.businessRule(ex.side === 'original'
+      ? `Esta venda já teve troca (nº ${ex.number}): os itens trocados voltaram ao estoque e o valor virou crédito de outra venda. Ela não pode mais ser cancelada; se o cliente desistir de vez, faça uma nova troca ou registre a devolução de dinheiro no Financeiro.`
+      : `Esta venda foi gerada pela troca nº ${ex.number} (paga com crédito de troca) e não pode ser cancelada. Se o cliente quiser outro produto, faça uma nova troca a partir desta venda.`);
     const pays = (await db.query<{ method_code: string; settled_title_id: string | null }>(
       'SELECT method_code, settled_title_id FROM sale_payments WHERE sale_id = $1', [saleId],
     )).rows;

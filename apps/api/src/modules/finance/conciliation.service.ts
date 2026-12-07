@@ -107,7 +107,7 @@ export async function conciliation(db: Queryable, from: string, to: string) {
               coalesce(sum(p.amount) FILTER (WHERE s.consolidated_at IS NULL AND p.settled_title_id IS NULL AND ${day('s.sold_at')} >= $3::date), 0) AS hoje,
               coalesce(sum(p.amount) FILTER (WHERE p.settled_title_id IS NOT NULL), 0) AS na_hora
        FROM sales s JOIN sale_payments p ON p.sale_id = s.id
-       WHERE s.status = 'concluida' AND ${day('s.sold_at')} BETWEEN $1::date AND $2::date GROUP BY 1
+       WHERE s.status = 'concluida' AND p.method_code <> 'troca' AND ${day('s.sold_at')} BETWEEN $1::date AND $2::date GROUP BY 1
      ), cons AS (
        SELECT c.method_code, sum(c.amount) AS v,
               sum((SELECT coalesce(sum(i.settled), 0) FROM financial_installments i WHERE i.title_id = c.title_id)) AS rec,

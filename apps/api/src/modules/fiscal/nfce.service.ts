@@ -13,7 +13,7 @@ import { getFiscalConfig, pisCofinsItemFields, readFiscalToken, simplesNotice, t
  * - Rejeição da SEFAZ ou dado fiscal faltando → "rejeitada" com o motivo; corrige e reenvia.
  */
 const TZ = 'America/Sao_Paulo';
-const PAY: Record<string, string> = { dinheiro: '01', credito: '03', debito: '04', pix: '17', transferencia: '18', boleto: '15', outros: '99' };
+const PAY: Record<string, string> = { dinheiro: '01', credito: '03', debito: '04', pix: '17', transferencia: '18', boleto: '15', outros: '99', troca: '05' }; // 05 = crédito loja (crédito de troca)
 const HOMOLOG_ITEM = 'NOTA FISCAL EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL';
 const digits = (v: string | null | undefined) => (v ?? '').replace(/\D/g, '');
 const isGtin = (v: string | null | undefined) => /^(\d{8}|\d{12,14})$/.test(digits(v));

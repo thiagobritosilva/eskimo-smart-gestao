@@ -7,6 +7,7 @@ import { Errors } from '../../lib/errors.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './pos.service.js';
 import * as orders from './orders.service.js';
+import * as exchange from './exchange.service.js';
 
 const money = z.union([z.string(), z.number()]).transform((v) => String(v).trim()).refine((v) => /^\d{1,10}(\.\d{1,2})?$/.test(v), 'Valor inválido.');
 const idParams = z.object({ id: uuidSchema });
@@ -150,12 +151,18 @@ export async function posRoutes(app: FastifyInstance) {
       items: z.array(z.object({ productId: uuidSchema, quantity: z.string().regex(/^\d{1,9}(\.\d{1,3})?$/, 'Quantidade inválida.') })).min(1).max(300),
       discount: money.nullable().optional(),
       discountReason: z.string().trim().max(200).nullable().optional(),
-      payments: z.array(z.object({ methodCode: z.string().regex(/^[a-z_]+$/), amount: money })).min(1).max(10),
+      // pagamento interno "troca" não vem da tela: o crédito é calculado pelo sistema a partir da devolução
+      payments: z.array(z.object({ methodCode: z.string().regex(/^[a-z_]+$/).refine((v) => v !== 'troca', 'Forma de pagamento inválida.'), amount: money })).max(10),
       customerName: z.string().trim().min(2).max(120).nullable().optional(),
       customerDocument: z.string().transform((v) => v.replace(/\D/g, '')).refine((v) => v === '' || /^(\d{11}|\d{14})$/.test(v), 'CPF (11) ou CNPJ (14 dígitos).').transform((v) => v || null).nullable().optional(),
       ownerAuthorizationId: uuidSchema.nullable().optional(),
       orderId: uuidSchema.nullable().optional(),
       fiscalDeferred: z.boolean().nullable().optional(),
+      exchange: z.object({
+        originalSaleId: uuidSchema,
+        returns: z.array(z.object({ productId: uuidSchema, quantity: z.string().regex(/^\d{1,9}(\.\d{1,3})?$/, 'Quantidade inválida.') })).min(1).max(100),
+        reason: z.string().trim().min(3, 'Informe o motivo da troca.').max(300),
+      }).nullable().optional(),
     }), req.body);
     const r = await svc.createSale(actorOf(req), b);
     reply.code(r.duplicate ? 200 : 201);
@@ -187,6 +194,14 @@ export async function posRoutes(app: FastifyInstance) {
     return orders.cancelOrder(actorOf(req), id, b.reason);
   });
   app.get('/pos/sales/:id', { preHandler: operate }, async (req) => svc.getSaleReceipt(parse(idParams, req.params).id));
+  // troca depois do pagamento: o que ainda pode ser devolvido da venda; busca da venda pelo número do recibo
+  app.get('/pos/sales/:id/returnable', { preHandler: operate }, async (req) => exchange.returnableItems(parse(idParams, req.params).id));
+  app.get('/pos/sales-lookup', { preHandler: operate }, async (req) => {
+    const { number } = parse(z.object({ number: z.string().trim().regex(/^\d{1,12}$/, 'Informe o número da venda (só dígitos).') }), req.query);
+    const r = (await getPool().query<{ id: string }>(`SELECT id FROM sales WHERE document_model = 'CAIXA' AND document_number = $1 ORDER BY sold_at DESC LIMIT 1`, [number])).rows[0];
+    if (!r) throw Errors.notFound(`Venda do caixa nº ${number} não encontrada.`);
+    return exchange.returnableItems(r.id);
+  });
   app.post('/pos/sales/:id/cancel', { preHandler: operate }, async (req) => {
     const { id } = parse(idParams, req.params);
     const { reason } = parse(z.object({ reason: z.string().trim().min(3, 'Informe o motivo do cancelamento.').max(300) }), req.body);

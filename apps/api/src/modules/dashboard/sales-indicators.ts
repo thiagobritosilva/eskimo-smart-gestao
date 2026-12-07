@@ -26,11 +26,14 @@ function catJoin(f: DashboardFilters, values: unknown[]) {
   };
 }
 
+// faturamento sem o crédito de troca: a mercadoria trocada já foi faturada na venda original
+const NET = `(s.net_amount - coalesce((SELECT sum(x.amount) FROM sale_payments x WHERE x.sale_id = s.id AND x.method_code = 'troca'), 0))`;
+
 async function salesTotals(db: Queryable, from: string, to: string, f: DashboardFilters) {
   const values: unknown[] = [from, to];
   const c = catJoin(f, values);
   const { rows } = await db.query<{ net: string; n: number; cancelled: number }>(
-    `SELECT coalesce(sum(s.net_amount) FILTER (WHERE s.status = 'concluida'), 0)::text AS net,
+    `SELECT coalesce(sum(${NET}) FILTER (WHERE s.status = 'concluida'), 0)::text AS net,
             count(*) FILTER (WHERE s.status = 'concluida')::int AS n,
             count(*) FILTER (WHERE s.status = 'cancelada')::int AS cancelled
      FROM sales s WHERE ${day('s.sold_at')} BETWEEN $1::date AND $2::date${c.where}`,
@@ -137,7 +140,7 @@ export async function salesByDayChart(db: Queryable, f: DashboardFilters): Promi
   const empty = await hasSales(db);
   if (empty) return { value: null, status: empty.status, reason: empty.reason, series: [] };
   const { rows } = await db.query(
-    `SELECT to_char(${day('s.sold_at')}, 'DD/MM') AS label, sum(s.net_amount)::text AS value, count(*)::int AS count
+    `SELECT to_char(${day('s.sold_at')}, 'DD/MM') AS label, sum(${NET})::text AS value, count(*)::int AS count
      FROM sales s WHERE s.status = 'concluida' AND ${day('s.sold_at')} BETWEEN $1::date AND $2::date
      GROUP BY ${day('s.sold_at')} ORDER BY ${day('s.sold_at')}`,
     [f.from, f.to],
@@ -150,7 +153,7 @@ export async function salesByMonthChart(db: Queryable): Promise<ChartData> {
   if (empty) return { value: null, status: empty.status, reason: empty.reason, series: [] };
   const start = addMonths(`${todaySP().slice(0, 7)}-01`, -11);
   const { rows } = await db.query(
-    `SELECT to_char(${day('s.sold_at')}, 'MM/YY') AS label, sum(s.net_amount)::text AS value, count(*)::int AS count
+    `SELECT to_char(${day('s.sold_at')}, 'MM/YY') AS label, sum(${NET})::text AS value, count(*)::int AS count
      FROM sales s WHERE s.status = 'concluida' AND ${day('s.sold_at')} >= $1::date
      GROUP BY to_char(${day('s.sold_at')}, 'YYYY-MM'), 1 ORDER BY to_char(${day('s.sold_at')}, 'YYYY-MM')`,
     [start],

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Banknote, Bike, ClipboardList, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Settings2, Tag, Trash2, UserRound, X } from 'lucide-react';
+import { ArrowLeft, Banknote, Bike, ClipboardList, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Repeat, Settings2, Split, Tag, Trash2, UserRound, X } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
@@ -34,6 +34,15 @@ interface ReceiptData {
     address: string | null; phone: string | null; city: string | null; receiptMessage: string | null;
   };
   fiscal?: FiscalDoc | null;
+  exchange?: { number: string; credit_amount: string; reason: string; original_number: string; returned: { name: string; quantity: string; amount: string }[] } | null;
+}
+/** Troca depois do pagamento: itens devolvidos de uma venda anterior viram crédito na nova venda */
+interface Exchange { saleId: string; saleNumber: string; returns: { productId: string; name: string; quantity: string; amountCents: number }[]; reason: string; credit: number }
+interface Returnable {
+  sale: { id: string; number: string; terminal: string; sold_at: string; net_amount: string; status: string; customer_name: string | null };
+  items: { productId: string; name: string; unit: string; sold: string; returned: string; returnable: string; unitPrice: string; net: string; returnedAmount: string }[];
+  exchanges: { number: string; credit_amount: string; created_at: string; new_sale_number: string }[];
+  blocked: string | null;
 }
 
 const METHODS: { code: string; label: string; icon: typeof Banknote; key: string }[] = [
@@ -105,6 +114,10 @@ export function printReceipt(r: ReceiptData, copy = false) {
       ${pays}
       ${change > 0 ? `<tr><td>Troco</td><td class="r">R$ ${num(change)}</td></tr>` : ''}
     </table>
+    ${r.exchange ? `<hr><div class="b">TROCA nº ${esc(r.exchange.number)} — da venda nº ${esc(r.exchange.original_number)}</div>
+      <table>${r.exchange.returned.map((i) => `<tr><td>Devolvido: ${esc(i.name)} (${num(i.quantity, Number(i.quantity) % 1 ? 3 : 0)})</td><td class="r">R$ ${num(i.amount)}</td></tr>`).join('')}
+      <tr class="b"><td>Crédito de troca usado</td><td class="r">R$ ${num(r.exchange.credit_amount)}</td></tr></table>
+      <div class="sm">Motivo: ${esc(r.exchange.reason)}</div>` : ''}
     <hr>
     <div class="c">Venda nº ${esc(r.number)} · Caixa ${esc(r.terminal)} · ${esc(formatDateTime(r.sold_at))} · Via consumidor</div>
     ${r.operator_name ? `<div class="c sm">Operador: ${esc(r.operator_name)}</div>` : ''}
@@ -258,7 +271,31 @@ function PaymentDialog({ total, onConfirm, onCancel, busy, error }: { total: num
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
-  const done = paid >= total && payments.length > 0;
+  const done = paid >= total && (payments.length > 0 || total === 0);
+  // dividir em 2 formas: forma 1 com o valor digitado; a forma 2 fica com o restante
+  const [split, setSplit] = useState<null | { m1: string; v1: string; m2: string; received: string }>(null);
+  const splitV1 = split ? cents(toDecimal(split.v1) || '0') : 0;
+  const splitV2 = Math.max(remaining - splitV1, 0);
+  const splitReceived = split?.m2 === 'dinheiro' && split.received ? cents(toDecimal(split.received) || '0') : splitV2;
+  const splitError = !split ? null
+    : splitV1 <= 0 || splitV1 >= remaining ? `O valor da 1ª forma deve ser maior que zero e menor que ${brl(remaining)}.`
+    : split.m1 === split.m2 ? 'Escolha duas formas diferentes.'
+    : split.m1 === 'dinheiro' && split.m2 === 'dinheiro' ? 'Escolha duas formas diferentes.'
+    : splitReceived < splitV2 ? `O valor recebido em dinheiro não cobre ${brl(splitV2)}.` : null;
+  const confirmSplit = () => {
+    if (!split || splitError) return;
+    setPayments((ps) => [...ps, { methodCode: split.m1, amount: (splitV1 / 100).toFixed(2) }, { methodCode: split.m2, amount: (splitReceived / 100).toFixed(2) }]);
+    setSplit(null);
+  };
+  const methodPicker = (value: string, onPick: (code: string) => void, label: string) => (
+    <div className="grid grid-cols-4 gap-1" role="group" aria-label={label}>
+      {METHODS.map((m) => (
+        <button key={m.code} type="button" onClick={() => onPick(m.code)} className={clsx('flex flex-col items-center gap-0.5 rounded-md border-2 p-2 text-xs font-semibold', value === m.code ? 'border-brand-600 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600')}>
+          <m.icon className="h-4 w-4" />{m.label}
+        </button>
+      ))}
+    </div>
+  );
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-3 gap-2 text-center">
@@ -266,7 +303,34 @@ function PaymentDialog({ total, onConfirm, onCancel, busy, error }: { total: num
         <div className="rounded-lg bg-slate-50 p-3"><div className="text-xs text-slate-500">Falta</div><div className={clsx('text-2xl font-bold', remaining > 0 ? 'text-brand-700' : 'text-emerald-700')}>{brl(remaining)}</div></div>
         <div className={clsx('rounded-lg p-3', change > 0 ? 'bg-emerald-600 text-white' : 'bg-slate-50')}><div className={clsx('text-xs', change > 0 ? 'text-emerald-50' : 'text-slate-500')}>Troco</div><div className={clsx('text-2xl font-bold', change > 0 ? '' : 'text-emerald-700')}>{brl(change)}</div></div>
       </div>
-      {!done && (
+      {total === 0 && <Alert kind="success">O crédito da troca cobre toda a nova venda: não há nada a receber. Confira e finalize.</Alert>}
+      {!done && !split && payments.length === 0 && (
+        <button type="button" className="btn-secondary w-full border-dashed" onClick={() => setSplit({ m1: method === 'dinheiro' ? 'pix' : method, v1: '', m2: 'dinheiro', received: '' })}>
+          <Split className="h-4 w-4" /> Cliente vai pagar em 2 formas (dividir o pagamento)
+        </button>
+      )}
+      {!done && split && (
+        <form className="space-y-3 rounded-lg border-2 border-brand-200 bg-brand-50/40 p-3" onSubmit={(e) => { e.preventDefault(); confirmSplit(); }}>
+          <div className="flex items-center justify-between"><div className="font-semibold text-ink-900">Pagamento em 2 formas — total {brl(remaining)}</div><button type="button" className="text-xs text-slate-500 underline" onClick={() => setSplit(null)}>Voltar para 1 forma</button></div>
+          <div className="space-y-1">
+            <div className="text-sm font-medium">1ª forma</div>
+            {methodPicker(split.m1, (c) => setSplit({ ...split, m1: c, m2: split.m2 === c ? (c === 'dinheiro' ? 'pix' : 'dinheiro') : split.m2 }), '1ª forma de pagamento')}
+            <input autoFocus className="input text-right text-xl font-bold" inputMode="decimal" placeholder="Valor da 1ª forma" aria-label="Valor da 1ª forma" value={split.v1} onChange={(e) => setSplit({ ...split, v1: e.target.value })} />
+          </div>
+          <div className="space-y-1">
+            <div className="text-sm font-medium">2ª forma — restante: <b className="text-brand-700">{brl(splitV2)}</b></div>
+            {methodPicker(split.m2, (c) => setSplit({ ...split, m2: c, m1: split.m1 === c ? (c === 'dinheiro' ? 'pix' : 'dinheiro') : split.m1 }), '2ª forma de pagamento')}
+            {split.m2 === 'dinheiro' && (
+              <input className="input text-right" inputMode="decimal" placeholder={`Valor recebido em dinheiro (opcional, para troco)`} aria-label="Valor recebido em dinheiro" value={split.received} onChange={(e) => setSplit({ ...split, received: e.target.value })} />
+            )}
+            {split.m2 === 'dinheiro' && splitReceived > splitV2 && <div className="rounded-lg bg-emerald-600 px-4 py-1.5 text-center font-bold text-white">Troco a devolver: {brl(splitReceived - splitV2)}</div>}
+          </div>
+          {split.v1 && splitError && <p className="text-sm text-red-700">{splitError}</p>}
+          <p className="text-xs text-slate-500">Cartão e Pix: passe cada valor na maquininha separadamente e confirme o valor aprovado.</p>
+          <button className="btn-primary w-full" disabled={!!splitError}>Confirmar as 2 formas</button>
+        </form>
+      )}
+      {!done && !split && (
         <>
           <div className="grid grid-cols-4 gap-2">
             {METHODS.map((m) => (
@@ -324,7 +388,9 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const [msg, setMsg] = useState<{ kind: 'error' | 'warning'; text: string } | null>(null);
   const [discount, setDiscount] = useState<{ value: string; reason: string } | null>(null);
   const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
-  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders'>(null);
+  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders' | 'exchange'>(null);
+  const [exch, setExch] = useState<Exchange | null>(null);
+  const [exchSaleId, setExchSaleId] = useState<string | null>(null);
   // pedido aprovado carregado no caixa: itens e preços travados (do pedido)
   const [order, setOrder] = useState<{ id: string; number: string; deferred?: boolean } | null>(null);
   const [customer, setCustomer] = useState<{ name: string; document: string } | null>(null);
@@ -366,6 +432,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const ownerDiscCents = ownerDisc ? cart.reduce((s, l) => s + Math.round(l.qty * cents(l.product.sale_price ?? 0)) - Math.round(l.qty * unitPrice(l)), 0) : 0;
   const disc = ownerDisc ? ownerDiscCents : discount ? cents(toDecimal(discount.value) || '0') : 0;
   const total = Math.max(gross - disc, 0);
+  const credit = exch?.credit ?? 0;
+  const due = Math.max(total - credit, 0);
   const itemsCount = cart.reduce((s, l) => s + l.qty, 0);
 
   const addProduct = (p: Product, qty: number) => {
@@ -406,6 +474,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       ownerAuthorizationId: ownerDisc?.authorizationId ?? null,
       customerName: customer?.name.trim() || null, customerDocument: customer?.document.replace(/\D/g, '') || null,
       orderId: order?.id ?? null, fiscalDeferred: order?.deferred ? true : null,
+      exchange: exch ? { originalSaleId: exch.saleId, returns: exch.returns.map((r) => ({ productId: r.productId, quantity: r.quantity })), reason: exch.reason } : null,
     }),
     onSuccess: (r) => {
       if (order?.deferred) {
@@ -417,7 +486,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         void qc.invalidateQueries({ queryKey: ['pos'] });
         return;
       }
-      setOrder(null);
+      setOrder(null); setExch(null);
       setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
       if (autoPrint) printReceipt(r);
       void qc.invalidateQueries({ queryKey: ['pos'] });
@@ -446,6 +515,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   };
   const startCheckout = () => {
     if (!cart.length || missingCost.length > 0) return;
+    if (exch && credit > total) { setMsg({ kind: 'error', text: `O crédito da troca (${brl(credit)}) é maior que a nova venda (${brl(total)}). Inclua mais produtos ou diminua a devolução. Para devolver dinheiro, o Proprietário cancela a venda original.` }); return; }
     if (ownerDisc?.mode === 'degustacao') { if (!tasting.isPending && confirm(`Registrar a retirada para DEGUSTAÇÃO destes itens (a preço de custo, sem pagamento)?`)) tasting.mutate(); return; }
     sale.reset();
     setDialog(customer?.document ? 'pay' : 'cpf');
@@ -486,6 +556,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
           {can('ifood.operate') && <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('ifood')}><Bike className="mr-1 inline h-4 w-4" /> Pedido iFood</button>}
           <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('orders')}><ClipboardList className="mr-1 inline h-4 w-4" /> Pedidos</button>
           <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('sales')}><Receipt className="mr-1 inline h-4 w-4" /> Vendas</button>
+          <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => { setExchSaleId(null); setDialog('exchange'); }}><Repeat className="mr-1 inline h-4 w-4" /> Troca de produto</button>
           {owner && !st.summary?.sales && !st.summary?.cancelled && <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('cancelOpening')}><X className="mr-1 inline h-4 w-4" /> Cancelar abertura</button>}
           <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('close')}><LogOut className="mr-1 inline h-4 w-4" /> Fechar caixa</button>
           <Link to="/" className="rounded-md px-3 py-1.5 hover:bg-white/10"><ArrowLeft className="mr-1 inline h-4 w-4" /> Sistema</Link>
@@ -547,19 +618,28 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
               </div>
             )}
             {order && <div className="mt-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2 text-xs text-emerald-900"><b>Pedido nº {order.number}</b> {order.deferred ? '— pedido pago: receba agora; nota fiscal na entrega.' : 'aprovado — itens e preços do pedido (mercadoria já separada).'}</div>}
-            <div className="mt-2 text-xs uppercase text-slate-500">Total</div>
-            <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(total)}</div>
+            {exch && (
+              <div className="mt-2 rounded-lg border border-violet-300 bg-violet-50 p-2 text-xs text-violet-900">
+                <div className="flex justify-between font-semibold"><span><Repeat className="mr-1 inline h-3.5 w-3.5" />Troca da venda nº {exch.saleNumber}</span><span>−{brl(credit)}</span></div>
+                <div>Devolvido: {exch.returns.map((r) => `${formatQty(r.quantity)} ${r.name}`).join(', ')}. Passe os produtos novos que o cliente vai levar.</div>
+                {credit > total && <div className="mt-1 font-semibold text-red-700">O crédito ainda é maior que a nova venda ({brl(total)}).</div>}
+                <button className="mt-1 underline" onClick={() => { if (confirm('Desfazer a troca? (Nada foi gravado ainda.)')) setExch(null); }}>Desfazer troca</button>
+              </div>
+            )}
+            {exch && <div className="mt-2 flex justify-between text-sm text-slate-500"><span>Total da nova venda</span><span>{brl(total)}</span></div>}
+            <div className="mt-2 text-xs uppercase text-slate-500">{exch ? 'A pagar (diferença)' : 'Total'}</div>
+            <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(exch ? due : total)}</div>
           </div>
-          <button className="btn-primary h-16 text-xl" disabled={!cart.length || missingCost.length > 0} onClick={startCheckout}>{ownerDisc?.mode === 'degustacao' ? (tasting.isPending ? 'Registrando…' : 'Registrar degustação (F4)') : 'Finalizar (F4)'}</button>
+          <button className="btn-primary h-16 text-xl" disabled={(!cart.length) || missingCost.length > 0} onClick={startCheckout}>{ownerDisc?.mode === 'degustacao' ? (tasting.isPending ? 'Registrando…' : 'Registrar degustação (F4)') : 'Finalizar (F4)'}</button>
           <button className={clsx('btn-secondary justify-start', customer && 'border-brand-300 text-brand-700')} onClick={() => setDialog('customer')}>
             <UserRound className="h-4 w-4" /> {customer ? [customer.name, customer.document].filter(Boolean).join(' · ') : 'Cliente: consumidor não identificado (F10)'}
           </button>
           <div className="grid grid-cols-2 gap-2">
             <button className="btn-secondary" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('discount')}>Desconto (F9)</button>
-            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm(order ? `Tirar o pedido nº ${order.number} do caixa? (O pedido continua separado; cancele em Pedidos se o cliente desistiu.)` : 'Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); setOrder(null); setCustomer(null); } }}>Limpar venda</button>
-            <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} disabled={!!order} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
-            <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!discount} onClick={() => setDialog('newOrder')} title="Recebe o pagamento agora, separa a mercadoria e a nota fiscal sai na entrega"><ClipboardList className="h-4 w-4" /> Gerar pedido pago</button>
-            {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
+            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm(order ? `Tirar o pedido nº ${order.number} do caixa? (O pedido continua separado; cancele em Pedidos se o cliente desistiu.)` : 'Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); setOrder(null); setCustomer(null); setExch(null); } }}>Limpar venda</button>
+            <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} disabled={!!order || !!exch} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
+            <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!discount || !!exch} onClick={() => setDialog('newOrder')} title="Recebe o pagamento agora, separa a mercadoria e a nota fiscal sai na entrega"><ClipboardList className="h-4 w-4" /> Gerar pedido pago</button>
+            {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!exch} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
           </div>
           {st.summary && (
             <div className="rounded-xl bg-white p-4 text-sm shadow-sm">
@@ -581,7 +661,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         {dialog === 'cpf' && <CpfPrompt onDone={(document) => { if (document) setCustomer({ name: customer?.name ?? '', document }); setDialog('pay'); }} />}
       </Modal>
       <Modal open={dialog === 'pay'} size="lg" title="Pagamento" onClose={() => setDialog(null)}>
-        {dialog === 'pay' && <PaymentDialog total={total} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
+        {dialog === 'pay' && <PaymentDialog total={exch ? due : total} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
       </Modal>
       <Modal open={dialog === 'search'} size="lg" title="Buscar produto" onClose={() => setDialog(null)}>
         {dialog === 'search' && <ProductSearch onPick={(p) => { addProduct(p, 1); setDialog(null); }} />}
@@ -602,7 +682,15 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         {dialog === 'receipt' && receipt && <ReceiptView r={receipt} onClose={() => setDialog(null)} />}
       </Modal>
       <Modal open={dialog === 'sales'} size="lg" title="Vendas desta sessão" onClose={() => setDialog(null)}>
-        {dialog === 'sales' && <SessionSales terminalId={terminalId} owner={owner} />}
+        {dialog === 'sales' && <SessionSales terminalId={terminalId} owner={owner} onExchange={(id) => { setExchSaleId(id); setDialog('exchange'); }} />}
+      </Modal>
+      <Modal open={dialog === 'exchange'} size="lg" title="Troca de produto (venda já paga)" onClose={() => setDialog(null)}>
+        {dialog === 'exchange' && <ExchangeForm saleId={exchSaleId} busy={!!order || !!ownerDisc} onDone={(x) => {
+          setDialog(null);
+          if (!x) return;
+          setExch(x);
+          setMsg({ kind: 'warning', text: `Troca da venda nº ${x.saleNumber}: crédito de ${brl(x.credit)}. Passe os produtos novos e finalize — o cliente paga só a diferença.` });
+        }} />}
       </Modal>
       <Modal open={dialog === 'newOrder'} size="lg" title="Gerar pedido pago" dismissible={false} onClose={() => setDialog(null)}>
         {dialog === 'newOrder' && <NewOrderForm terminalId={terminalId} initialCustomer={customer} items={cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty) }))}
@@ -942,6 +1030,7 @@ function ReceiptView({ r, onClose }: { r: ReceiptData; onClose: () => void }) {
       <div className="text-sm text-slate-500">Venda nº {r.number}</div>
       <div className="text-4xl font-extrabold">{formatMoney(r.net_amount)}</div>
       {change > 0 && <div className="rounded-lg bg-emerald-50 p-3 text-2xl font-bold text-emerald-700">Troco: {brl(change)}</div>}
+      {r.exchange && <div className="rounded-lg bg-violet-50 p-2 text-sm text-violet-900">Troca nº {r.exchange.number} da venda nº {r.exchange.original_number}: crédito de {formatMoney(r.exchange.credit_amount)} usado. Produto devolvido voltou ao estoque.</div>}
       {r.stock_status === 'pendente' && <Alert kind="warning">Estoque não baixado automaticamente: {r.stock_pending_reason} (aparece nas Notificações).</Alert>}
       {r.fiscal?.status === 'autorizada' && <Alert kind="success">NFC-e nº {r.fiscal.number} autorizada{r.fiscal.environment === 'homologacao' ? ' (homologação — sem valor fiscal)' : ''}.</Alert>}
       {r.fiscal?.status === 'pendente' && <Alert kind="warning">NFC-e pendente: sem comunicação com a SEFAZ agora. O sistema reenvia sozinho; a venda já está registrada.</Alert>}
@@ -954,7 +1043,83 @@ function ReceiptView({ r, onClose }: { r: ReceiptData; onClose: () => void }) {
   );
 }
 
-function SessionSales({ terminalId, owner }: { terminalId: string; owner: boolean }) {
+/** Troca: escolhe a venda (pela lista ou pelo número do recibo), o que o cliente devolve e o motivo. Nada é gravado aqui: grava junto com a nova venda. */
+function ExchangeForm({ saleId, busy, onDone }: { saleId: string | null; busy: boolean; onDone: (x: Exchange | null) => void }) {
+  const [number, setNumber] = useState('');
+  const [query, setQuery] = useState<{ id?: string; number?: string } | null>(saleId ? { id: saleId } : null);
+  const data = useQuery({
+    queryKey: ['pos', 'returnable', query],
+    enabled: !!query,
+    retry: false,
+    queryFn: () => api.get<Returnable>(query!.id ? `/pos/sales/${query!.id}/returnable` : `/pos/sales-lookup?number=${encodeURIComponent(query!.number!)}`),
+  });
+  const [qty, setQty] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState('');
+  const r = data.data;
+  const lines = (r?.items ?? []).map((i) => {
+    const q = Number(toDecimal(qty[i.productId] ?? '') || '0');
+    const left = Number(i.returnable);
+    const netLeft = cents(i.net) - cents(i.returnedAmount);
+    const amountCents = q > 0 ? (Math.abs(q - left) < 1e-9 ? netLeft : Math.round((cents(i.net) * q) / Number(i.sold))) : 0;
+    const error = q < 0 || q > left + 1e-9 ? `máx. ${formatQty(i.returnable)}` : i.unit === 'UN' && !Number.isInteger(q) ? 'só inteiro' : null;
+    return { ...i, q, amountCents, error };
+  });
+  const chosen = lines.filter((l) => l.q > 0);
+  const credit = chosen.reduce((s, l) => s + l.amountCents, 0);
+  const invalid = lines.some((l) => l.error) || !chosen.length || reason.trim().length < 3;
+  if (busy) return <Alert>Tire o pedido / o desconto sócios do caixa antes de fazer uma troca.</Alert>;
+  return (
+    <div className="space-y-3">
+      <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (number.trim()) { setQty({}); setQuery({ number: number.trim() }); } }}>
+        <input autoFocus={!saleId} className="input" inputMode="numeric" placeholder="Nº da venda (no recibo)" aria-label="Número da venda" value={number} onChange={(e) => setNumber(e.target.value.replace(/\D/g, ''))} />
+        <button className="btn-secondary">Buscar venda</button>
+      </form>
+      {data.isLoading && <Spinner />}
+      {data.error && <Alert>{errorMessage(data.error)}</Alert>}
+      {r && (
+        <>
+          <div className="rounded-lg bg-slate-50 p-3 text-sm">
+            <b>Venda nº {r.sale.number}</b> · {formatDateTime(r.sale.sold_at)} · total {formatMoney(r.sale.net_amount)}{r.sale.customer_name ? ` · ${r.sale.customer_name}` : ''}
+            {r.exchanges.map((x) => <div key={x.number} className="text-xs text-violet-800">Já teve a troca nº {x.number} ({formatMoney(x.credit_amount)}) — venda nova nº {x.new_sale_number}</div>)}
+          </div>
+          {r.blocked ? <Alert>{r.blocked}</Alert> : (
+            <>
+              <div className="text-sm font-medium">Quais produtos o cliente está devolvendo?</div>
+              <table className="min-w-full text-sm">
+                <thead className="text-xs uppercase text-slate-500"><tr><th className="py-1 text-left">Produto</th><th className="text-right">Comprou</th><th className="text-right">Pago (un.)</th><th className="w-28 text-right">Devolve</th><th className="text-right">Crédito</th></tr></thead>
+                <tbody className="divide-y divide-slate-100">
+                  {lines.map((l) => (
+                    <tr key={l.productId} className={clsx(Number(l.returnable) <= 0 && 'text-slate-400')}>
+                      <td className="py-1.5">{l.name}{Number(l.returned) > 0 && <div className="text-xs text-violet-700">já devolvido: {formatQty(l.returned)}</div>}</td>
+                      <td className="text-right tabular-nums">{formatQty(l.sold)}</td>
+                      <td className="text-right tabular-nums">{formatMoney(l.unitPrice)}</td>
+                      <td className="text-right">
+                        <input className={clsx('input w-24 py-1 text-right', l.error && 'border-red-400')} inputMode="decimal" disabled={Number(l.returnable) <= 0} aria-label={`Devolver ${l.name}`} placeholder="0"
+                          value={qty[l.productId] ?? ''} onChange={(e) => setQty({ ...qty, [l.productId]: e.target.value })} />
+                        {l.error && <div className="text-xs text-red-700">{l.error}</div>}
+                      </td>
+                      <td className="text-right font-semibold tabular-nums">{l.amountCents ? brl(l.amountCents) : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <Field label="Motivo da troca *"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: cliente preferiu outro sabor" /></Field>
+              <div className="flex items-center justify-between rounded-lg bg-violet-50 p-3 text-violet-900"><span>Crédito para o cliente usar na troca</span><span className="text-2xl font-bold">{brl(credit)}</span></div>
+              <p className="text-xs text-slate-500">O valor é o que o cliente pagou pelo item (com o desconto da venda). O produto devolvido volta ao estoque e a venda original continua registrada. Se o produto novo custar mais, o cliente paga a diferença; se custar menos, o crédito precisa ser usado inteiro (devolução em dinheiro: só cancelando a venda, pelo Proprietário).</p>
+              <div className="flex justify-end gap-2">
+                <button className="btn-secondary" onClick={() => onDone(null)}>Voltar</button>
+                <button className="btn-primary" disabled={invalid} onClick={() => onDone({ saleId: r.sale.id, saleNumber: r.sale.number, reason: reason.trim(), credit,
+                  returns: chosen.map((l) => ({ productId: l.productId, name: l.name, quantity: String(l.q), amountCents: l.amountCents })) })}>Continuar: passar o produto novo</button>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; owner: boolean; onExchange?: (saleId: string) => void }) {
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ['pos', 'sales', terminalId], queryFn: () => api.get<{ id: string; number: string; sold_at: string; net_amount: string; status: string; payments: string | null; operator_name: string | null; notes?: SaleNote[]; order_number?: string | null; fiscal_deferred?: boolean; fiscal_status?: string | null }[]>(`/pos/terminals/${terminalId}/sales`) });
   const [cancelId, setCancelId] = useState<string | null>(null);
@@ -991,6 +1156,7 @@ function SessionSales({ terminalId, owner }: { terminalId: string; owner: boolea
                 <td className="whitespace-nowrap px-3 py-2 text-right no-underline">
                   <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setNoteFor({ id: s.id, number: s.number })}>Comentar</button>
                   <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void reprint(s.id)}>2ª via</button>
+                  {onExchange && s.status === 'concluida' && !s.order_number && <button className="btn-ghost px-2 py-1 text-xs text-violet-700" onClick={() => onExchange(s.id)}>Trocar produto</button>}
                   {owner && s.status === 'concluida' && <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => setCancelId(s.id)}>Cancelar</button>}
                 </td>
               </tr>
@@ -999,7 +1165,7 @@ function SessionSales({ terminalId, owner }: { terminalId: string; owner: boolea
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-slate-500">Registrou a forma de pagamento errada (ex.: débito no lugar de crédito)? Use <strong>Comentar</strong>: o financeiro vê e corrige. {!owner && 'Cancelar venda: somente o Proprietário.'}</p>
+      <p className="text-xs text-slate-500">Registrou a forma de pagamento errada (ex.: débito no lugar de crédito)? Use <strong>Comentar</strong>: o financeiro vê e corrige. Cliente quer trocar um produto já pago? Use <strong>Trocar produto</strong>. {!owner && 'Cancelar venda: somente o Proprietário.'}</p>
     </div>
   );
 }

@@ -542,7 +542,7 @@ export async function consolidationPreview(connectorId?: string) {
      FROM sales s JOIN sale_payments p ON p.sale_id = s.id JOIN payment_methods pm ON pm.code = p.method_code
      WHERE s.status = 'concluida' AND s.consolidated_at IS NULL AND (s.sold_at AT TIME ZONE '${TZ}')::date < $1::date
        AND ($2::uuid IS NULL OR s.connector_id = $2)
-       AND p.settled_title_id IS NULL
+       AND p.settled_title_id IS NULL AND p.method_code <> 'troca' -- crédito de troca não é recebível
      GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 2, 3`,
     [today, connectorId ?? null],
   );
@@ -563,7 +563,7 @@ export async function consolidateDays(actor: Actor, upTo?: string) {
               sum(p.amount)::text AS amount, count(DISTINCT s.id)::int AS sales_count, array_agg(DISTINCT s.id) AS sale_ids
        FROM sales s JOIN sale_payments p ON p.sale_id = s.id JOIN payment_methods pm ON pm.code = p.method_code
        WHERE s.status = 'concluida' AND s.consolidated_at IS NULL AND (s.sold_at AT TIME ZONE '${TZ}')::date <= $1::date
-         AND p.settled_title_id IS NULL -- dinheiro do caixa já entrou na hora da venda
+         AND p.settled_title_id IS NULL AND p.method_code <> 'troca' -- dinheiro já entrou na hora; crédito de troca não é recebível
        GROUP BY 1, 2, 3, 4, 5 ORDER BY 2, 3`,
       [limit],
     );
@@ -615,7 +615,7 @@ export async function reconciliation(from: string, to: string) {
     `WITH sold AS (
        SELECT (s.sold_at AT TIME ZONE '${TZ}')::date AS d, p.method_code, sum(p.amount) AS v
        FROM sales s JOIN sale_payments p ON p.sale_id = s.id
-       WHERE s.status = 'concluida' AND (s.sold_at AT TIME ZONE '${TZ}')::date BETWEEN $1::date AND $2::date GROUP BY 1, 2
+       WHERE s.status = 'concluida' AND p.method_code <> 'troca' AND (s.sold_at AT TIME ZONE '${TZ}')::date BETWEEN $1::date AND $2::date GROUP BY 1, 2
      ), cons AS (
        SELECT c.sale_date AS d, c.method_code, sum(c.amount) AS v,
               sum((SELECT coalesce(sum(i.settled), 0) FROM financial_installments i WHERE i.title_id = c.title_id)) AS received,

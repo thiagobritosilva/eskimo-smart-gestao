@@ -88,7 +88,7 @@ const finance: ReportDef[] = [
                 (SELECT coalesce(sum(pp.amount), 0) FROM sale_payments pp JOIN sales v ON v.id = pp.sale_id WHERE v.cash_session_id = s.id AND v.status = 'concluida' AND pp.method_code = 'pix')::text AS pix,
                 (SELECT coalesce(sum(pp.amount), 0) FROM sale_payments pp JOIN sales v ON v.id = pp.sale_id WHERE v.cash_session_id = s.id AND v.status = 'concluida' AND pp.method_code = 'debito')::text AS debito,
                 (SELECT coalesce(sum(pp.amount), 0) FROM sale_payments pp JOIN sales v ON v.id = pp.sale_id WHERE v.cash_session_id = s.id AND v.status = 'concluida' AND pp.method_code = 'credito')::text AS credito,
-                (SELECT coalesce(sum(pp.amount), 0) FROM sale_payments pp JOIN sales v ON v.id = pp.sale_id WHERE v.cash_session_id = s.id AND v.status = 'concluida' AND pp.method_code NOT IN ('dinheiro', 'pix', 'debito', 'credito'))::text AS outros,
+                (SELECT coalesce(sum(pp.amount), 0) FROM sale_payments pp JOIN sales v ON v.id = pp.sale_id WHERE v.cash_session_id = s.id AND v.status = 'concluida' AND pp.method_code NOT IN ('dinheiro', 'pix', 'debito', 'credito', 'troca'))::text AS outros,
                 (SELECT count(*) FROM ifood_orders o WHERE o.cash_session_id = s.id AND o.cancelled_at IS NULL)::int AS ifood_pedidos,
                 (SELECT coalesce(sum(o.items_amount - o.store_discount), 0) FROM ifood_orders o WHERE o.cash_session_id = s.id AND o.cancelled_at IS NULL)::text AS ifood,
                 s.closing_expected::text AS esperado, s.closing_counted::text AS contado, s.difference::text AS diferenca

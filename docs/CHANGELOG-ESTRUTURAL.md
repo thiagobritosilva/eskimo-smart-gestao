@@ -924,3 +924,19 @@ com impacto e estratégia de preservação de dados.
 - **Acesso:** `reports.view` + `products.view_cost`; ponto de equilíbrio também exige acesso financeiro.
 - **Garantias:** somente leitura; itens sem custo e divergências com o financeiro aparecem como ressalva
   (nada é estimado sem aviso).
+
+## 0061_troca_caixa — Troca de produto depois do pagamento (2026-12-07)
+- **O quê:** forma de pagamento interna `troca` ("Crédito de troca", inativa para escolha manual, tPag 05);
+  sequência `pos_exchange_number_seq`; tabelas `pos_exchanges` (venda original, venda nova única, crédito > 0,
+  movimentação de devolução única, motivo, autor) e `pos_exchange_items` (produto, quantidade, preço pago, custo histórico).
+- **Fluxo:** no caixa, "Troca de produto" (pelo nº do recibo ou pela lista de Vendas) escolhe o que o cliente devolve;
+  o crédito (valor efetivamente pago pelo item, com desconto rateado) abate a nova venda e o cliente paga só a diferença.
+  O item devolvido volta ao estoque por `devolucao_cliente` (mesmo local e lote da baixa original). A venda original
+  não é alterada. Crédito maior que a nova venda é recusado (devolução em dinheiro = cancelamento pelo Proprietário).
+  Vendas envolvidas em troca não podem ser canceladas isoladamente.
+- **Reflexos:** o pagamento `troca` fica fora da consolidação em contas a receber, da conciliação, dos totais
+  de vendas (painel) e de "outros" no relatório de fechamentos; a rentabilidade lança a devolução como linha negativa.
+- **Caixa (sem migração):** pagamento em 2 formas explícito ("Cliente vai pagar em 2 formas"), com troco quando a 2ª é dinheiro.
+- **Impacto:** somente tabelas e registros novos; nenhum dado existente alterado.
+- **Garantias:** `pos_exchanges` e `pos_exchange_items` imutáveis (trigger); devolução limitada ao saldo não devolvido
+  de cada item (venda original travada com FOR UPDATE); idempotência pela chave da nova venda.

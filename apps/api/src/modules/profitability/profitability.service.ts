@@ -66,6 +66,20 @@ export async function profitability(from: string, to: string, idleDays: number, 
 
   // Unidade vendida sem custo gravado na baixa: estima pelo custo médio ATUAL do produto (sinalizado como estimativa).
   // Sem custo médio nenhum, a margem não é calculada.
+  // trocas no período: o item devolvido sai da receita, da quantidade e do custo (pelo custo gravado na venda original)
+  const returns = (await db.query<ItemRow>(
+    `SELECT i.product_id, p.internal_code AS code, p.name, cat.name AS category, 'Caixa (loja)' AS channel,
+            (-sum(i.quantity))::text AS qty, (-sum(i.amount))::text AS revenue,
+            (-round(sum(i.quantity * coalesce(i.unit_cost, p.avg_cost, 0)), 2))::text AS cmv,
+            '0' AS qty_missing, p.avg_cost::text AS avg_cost, p.sale_price::text AS sale_price
+     FROM pos_exchange_items i JOIN pos_exchanges e ON e.id = i.exchange_id
+     JOIN products p ON p.id = i.product_id LEFT JOIN categories cat ON cat.id = p.category_id
+     WHERE ${localDate('e.created_at')} BETWEEN $1::date AND $2::date
+     GROUP BY i.product_id, p.internal_code, p.name, cat.name, p.avg_cost, p.sale_price`,
+    [from, to],
+  )).rows;
+  items.push(...returns);
+
   type Acc = { revenue: number; cmv: number; qty: number; noCost: boolean; estQty: number; estCents: number };
   const add = (m: Map<string, Acc & Record<string, unknown>>, key: string, extra: Record<string, unknown>, r: ItemRow) => {
     const a = m.get(key) ?? { revenue: 0, cmv: 0, qty: 0, noCost: false, estQty: 0, estCents: 0, ...extra };
@@ -188,6 +202,7 @@ export async function profitability(from: string, to: string, idleDays: number, 
   if (noCost) caveats.push(`${noCost} produto(s) vendido(s) sem custo na baixa de estoque e sem custo médio cadastrado: margem desses itens não calculada e lucro total superestimado.`);
   const est = products.filter((p) => p.estimated_qty);
   if (est.length) caveats.push(`${est.length} produto(s) com unidades vendidas sem custo gravado na baixa (ex.: venda feita sem saldo em estoque): o custo dessas unidades foi estimado pelo custo médio atual do produto (marcado com *).`);
+  if (returns.length) caveats.push(`${returns.length} produto(s) devolvido(s) em trocas no período: descontados da receita, da quantidade e do custo.`);
   if (salesCount.pend) caveats.push(`${salesCount.pend} venda(s) com baixa de estoque pendente no período: o custo delas ainda não está registrado.`);
   if (stockWithoutCost) caveats.push(`${stockWithoutCost} produto(s) com saldo em estoque sem custo médio: valor em estoque e giro subestimados.`);
 
