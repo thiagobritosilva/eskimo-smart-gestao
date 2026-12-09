@@ -95,7 +95,7 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
       const frete = freightParts[idx] ?? 0;
       const it: Record<string, unknown> = {
         numero_item: String(idx + 1), codigo_produto: i.external_code,
-        descricao: env === 'homologacao' && idx === 0 ? HOMOLOG : (i.name ?? i.description).slice(0, 120),
+        descricao: (i.name ?? i.description).slice(0, 120), // NF-e: em homologação só o destinatário leva o aviso (o item mantém o nome)
         codigo_ncm: i.ncm, cfop: i.cfop, unidade_comercial: unit, unidade_tributavel: unit,
         quantidade_comercial: Number(i.quantity).toFixed(4), quantidade_tributavel: Number(i.quantity).toFixed(4),
         valor_unitario_comercial: Number(i.unit_price).toFixed(4), valor_unitario_tributavel: Number(i.unit_price).toFixed(4),

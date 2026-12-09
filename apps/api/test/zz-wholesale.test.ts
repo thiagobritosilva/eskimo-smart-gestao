@@ -134,6 +134,7 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
       indicador_inscricao_estadual_destinatario: '1', consumidor_final: '0', presenca_comprador: '3', modalidade_frete: '0', local_destino: '1',
       municipio_destinatario: 'Brasília', uf_destinatario: 'DF', cep_destinatario: '72110000' });
     expect(post.body.nome_destinatario).toMatch(/HOMOLOGACAO - SEM VALOR FISCAL/);
+    expect(post.body.items[0].descricao).not.toMatch(/HOMOLOGACAO/); // NF-e: o aviso vai só no destinatário
     expect(post.body.items[0]).toMatchObject({ codigo_ncm: '21050010', cfop: '5405', quantidade_comercial: '40.0000', valor_bruto: '160.00', valor_desconto: '10.00' });
     expect(post.body.formas_pagamento[0]).toMatchObject({ forma_pagamento: '17', valor_pagamento: '150.00' });
     expect(post.body.duplicatas).toBeUndefined();
