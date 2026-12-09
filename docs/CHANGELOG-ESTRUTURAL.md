@@ -940,3 +940,10 @@ com impacto e estratégia de preservação de dados.
 - **Impacto:** somente tabelas e registros novos; nenhum dado existente alterado.
 - **Garantias:** `pos_exchanges` e `pos_exchange_items` imutáveis (trigger); devolução limitada ao saldo não devolvido
   de cada item (venda original travada com FOR UPDATE); idempotência pela chave da nova venda.
+
+## 0062_estoquista_precos — Estoquista edita produtos e preço de venda (2026-12-09)
+- **O quê:** o perfil `ESTOQUISTA` recebe `products.manage` (cadastro de produtos e preço de venda). Descrição do perfil atualizada.
+- **Limites mantidos:** sem `products.view_cost`, a API descarta qualquer alteração de custo enviada por ele e não mostra custo;
+  finalizar contagem, estoque inicial, ajuste e estorno continuam com Gerente/Proprietário (`stock.adjust`) — segregação de funções.
+  Ele já tinha entrada por compra (`stock.move`), contagem (`stock.count`) e perdas (`stock.loss`).
+- **Impacto:** só uma linha em `role_permissions`; nenhum dado alterado. Toda troca de preço continua em `product_price_history` (imutável), com o usuário.
