@@ -51,6 +51,8 @@ const METHODS: { code: string; label: string; icon: typeof Banknote; key: string
   { code: 'debito', label: 'Débito', icon: CreditCard, key: 'F7' },
   { code: 'credito', label: 'Crédito', icon: CreditCard, key: 'F8' },
 ];
+/** Tempo sem movimento até a tela de descanso do caixa */
+const IDLE_MS = 60_000;
 const cents = (v: string | number) => Math.round(Number(v) * 100);
 const brl = (c: number) => formatMoney((c / 100).toFixed(2));
 const TERMINAL_KEY = 'eskimo.pos.terminal';
@@ -132,6 +134,73 @@ export function printReceipt(r: ReceiptData, copy = false) {
 }
 
 // ------------------------------------------------------------------ configuração dos caixas
+// ------------------------------------------------------------------ tela de descanso (caixa parado)
+const YELLOW = '#FFD100';
+const Popsicle = ({ x, y, r, s = 1, color, d }: { x: string; y: string; r: number; s?: number; color: string; d: number }) => (
+  <svg className="idle-float absolute" style={{ left: x, top: y, width: 46 * s, height: 110 * s, animationDelay: `${d}s`, ['--r' as string]: `${r}deg` }} viewBox="0 0 46 110" aria-hidden>
+    <rect x="18" y="62" width="10" height="44" rx="5" fill="#F3D9A4" />
+    <rect x="2" y="2" width="42" height="72" rx="21" fill={color} stroke="#fff" strokeWidth="3" />
+    <path d="M10 22 Q23 30 36 22" stroke="#fff" strokeOpacity=".55" strokeWidth="4" fill="none" strokeLinecap="round" />
+  </svg>
+);
+const Cone = ({ x, y, r, s = 1, scoops, d }: { x: string; y: string; r: number; s?: number; scoops: string[]; d: number }) => (
+  <svg className="idle-float absolute" style={{ left: x, top: y, width: 70 * s, height: 120 * s, animationDelay: `${d}s`, ['--r' as string]: `${r}deg` }} viewBox="0 0 70 120" aria-hidden>
+    <path d="M12 52 L35 116 L58 52 Z" fill="#E9A23B" stroke="#fff" strokeWidth="3" strokeLinejoin="round" />
+    <path d="M20 60 L50 84 M50 60 L24 92 M30 56 L46 104" stroke="#B9731F" strokeWidth="2" />
+    {scoops.map((c, i) => <circle key={i} cx={scoops.length > 1 ? (i ? 45 : 25) : 35} cy={scoops.length > 1 && i === 2 ? 18 : 40 - (i === 2 ? 22 : 0)} r="19" fill={c} stroke="#fff" strokeWidth="3" />)}
+  </svg>
+);
+
+/** Tela de descanso: aparece com o caixa vazio e parado. Arte própria (formas simples) nas cores da marca. */
+function IdleScreen({ terminalName, onWake }: { terminalName: string; onWake: () => void }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 15_000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    const onKey = () => onWake(); // sem preventDefault: a tecla (ou o bipe do leitor) segue para o campo do código
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onWake]);
+  return (
+    <div role="button" tabIndex={-1} aria-label="Tela de descanso — toque para começar" onPointerDown={(e) => { e.preventDefault(); onWake(); }}
+      className="fixed inset-0 z-[100] cursor-pointer select-none overflow-hidden" style={{ background: 'radial-gradient(circle at 50% 45%, #F0262E 0%, #D2101A 55%, #A80B13 100%)' }}>
+      <style>{`
+        @keyframes idle-float { 0%,100% { transform: translateY(0) rotate(var(--r)); } 50% { transform: translateY(-18px) rotate(calc(var(--r) + 6deg)); } }
+        @keyframes idle-pop { 0%,100% { transform: rotate(-4deg) scale(1); } 50% { transform: rotate(-4deg) scale(1.04); } }
+        .idle-float { animation: idle-float 6s ease-in-out infinite; transform: rotate(var(--r)); }
+        .idle-pop { animation: idle-pop 3.5s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) { .idle-float, .idle-pop { animation: none; } }
+      `}</style>
+      {/* ondas amarelas */}
+      <svg className="absolute inset-0 h-full w-full" viewBox="0 0 1200 700" preserveAspectRatio="none" aria-hidden>
+        <path d="M-50 120 C 150 40, 260 260, 420 150 S 640 20, 760 110" stroke={YELLOW} strokeWidth="46" fill="none" strokeLinecap="round" />
+        <path d="M1250 560 C 1080 640, 980 420, 840 520 S 600 690, 470 600" stroke={YELLOW} strokeWidth="46" fill="none" strokeLinecap="round" />
+        <path d="M980 -40 C 1040 80, 1160 60, 1240 160" stroke={YELLOW} strokeWidth="34" fill="none" strokeLinecap="round" />
+        <path d="M-40 520 C 60 470, 120 620, 230 700" stroke={YELLOW} strokeWidth="34" fill="none" strokeLinecap="round" />
+      </svg>
+      <Popsicle x="6%" y="10%" r={-20} color="#fff" d={0} />
+      <Popsicle x="84%" y="62%" r={18} color="#F7A9C4" d={1.2} s={1.1} />
+      <Popsicle x="72%" y="8%" r={30} color="#FFB347" d={2.1} s={0.9} />
+      <Popsicle x="16%" y="78%" r={-12} color="#8B5A3C" d={0.6} s={0.95} />
+      <Cone x="88%" y="18%" r={14} scoops={['#FFE7A0', '#F48FB1', '#fff']} d={0.9} />
+      <Cone x="4%" y="28%" r={-14} scoops={['#7B4A2E', '#FFF3D6']} d={1.7} s={1.1} />
+      <Cone x="58%" y="76%" r={8} scoops={['#B5E3A1']} d={2.6} s={0.85} />
+      <div className="relative flex h-full flex-col items-center justify-center px-6 text-center">
+        <img src="/logo-eskimo.png" alt="" className="mb-6 h-24 w-24 rounded-3xl shadow-xl ring-4 ring-white sm:h-28 sm:w-28" />
+        <div className="text-4xl font-extrabold tracking-wide text-white drop-shadow-[0_3px_0_rgba(0,0,0,.25)] sm:text-6xl">Seja Bem-Vindo!</div>
+        <div className="idle-pop mt-5 font-black uppercase italic leading-none" style={{
+          fontSize: 'clamp(2.6rem, 8vw, 6.5rem)', color: '#fff',
+          textShadow: `3px 3px 0 ${YELLOW}, 6px 6px 0 ${YELLOW}, 9px 9px 0 #E8A000, 0 0 0 #000`,
+          WebkitTextStroke: '2px #B30F17',
+        }}>
+          É verão <span style={{ color: YELLOW, WebkitTextStroke: '2px #B30F17', textShadow: '3px 3px 0 #fff, 6px 6px 0 #fff, 9px 9px 0 #E8A000' }}>o ano todo</span>
+        </div>
+        <div className="mt-10 rounded-full bg-white/15 px-6 py-2.5 text-lg font-semibold text-white backdrop-blur-sm">Toque na tela ou passe o produto para começar</div>
+        <div className="absolute bottom-5 left-0 right-0 text-sm font-medium text-white/80">{terminalName} · {now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</div>
+      </div>
+    </div>
+  );
+}
+
 function TerminalSetup({ onDone, count }: { onDone: () => void; count: number }) {
   const qc = useQueryClient();
   const locations = useLocations();
@@ -412,6 +481,21 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
     }, 0);
   }, []);
   useEffect(focus, [focus, cart, dialog]);
+  // tela de descanso: caixa vazio, sem janela aberta e sem mexer por IDLE_MS. Qualquer toque, tecla ou bipe acorda.
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (idle || cart.length || dialog) return;
+    let t = setTimeout(() => setIdle(true), IDLE_MS);
+    const reset = () => { clearTimeout(t); t = setTimeout(() => setIdle(true), IDLE_MS); };
+    const evs = ['keydown', 'mousedown', 'mousemove', 'touchstart', 'wheel'] as const;
+    evs.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    return () => { clearTimeout(t); evs.forEach((e) => window.removeEventListener(e, reset)); };
+  }, [idle, cart.length, dialog]);
+  const wake = useCallback(() => {
+    // foco no campo do código já no 1º toque de tecla: o navegador digita esse caractere (e os seguintes do leitor) nele
+    inputRef.current?.focus({ preventScroll: true });
+    setIdle(false);
+  }, []);
   // item novo bipado: rola só a lista de itens até ele (a tela não se mexe)
   const listRef = useRef<HTMLDivElement>(null);
   const lastLen = useRef(0);
@@ -546,6 +630,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-100 lg:h-screen">
+      {idle && <IdleScreen terminalName={st.terminal.name} onWake={wake} />}
       <header className="flex items-center gap-3 bg-brand-600 px-4 py-2 text-white">
         <Logo compact dark />
         <div className="font-semibold">{st.terminal.name}</div>
