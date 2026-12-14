@@ -6,6 +6,7 @@ import { auditCtx, hasPermission, requirePermission } from '../../lib/http.js';
 import { decimalSchema, optionalDecimal, parse, uuidSchema } from '../../lib/validation.js';
 import * as carts from './carts.service.js';
 import * as freezers from './freezers.service.js';
+import { setQuantity } from './correction.service.js';
 import * as inventory from './inventory.service.js';
 import * as pdvInventory from './pdv-inventory.import.js';
 import * as q from './stock.queries.js';
@@ -241,6 +242,17 @@ export async function stockRoutes(app: FastifyInstance) {
     return result;
   });
 
+  // correção manual de saldo: "contei X neste local" — lança só a diferença como ajuste (com motivo)
+  app.post('/stock/set-quantity', { preHandler: requirePermission('stock.adjust') }, async (req) => {
+    const b = parse(z.object({
+      productId: uuidSchema, locationId: uuidSchema,
+      countedQty: decimalSchema(3, 'Quantidade inválida.'),
+      reason: z.string().trim().min(5, 'Explique o motivo da correção (mínimo 5 letras).').max(300),
+      idempotencyKey: z.string().min(8).max(100),
+      expiryDate: dateStr.nullable().optional(),
+    }), req.body);
+    return setQuantity(actorOf(req), b);
+  });
   app.post('/stock/movements/:id/reverse', { preHandler: requirePermission('stock.adjust') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
     const { reason } = parse(z.object({ reason: z.string().trim().min(3).max(500) }), req.body);

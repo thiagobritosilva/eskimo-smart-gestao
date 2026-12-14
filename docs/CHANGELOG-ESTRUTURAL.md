@@ -947,3 +947,14 @@ com impacto e estratégia de preservação de dados.
   finalizar contagem, estoque inicial, ajuste e estorno continuam com Gerente/Proprietário (`stock.adjust`) — segregação de funções.
   Ele já tinha entrada por compra (`stock.move`), contagem (`stock.count`) e perdas (`stock.loss`).
 - **Impacto:** só uma linha em `role_permissions`; nenhum dado alterado. Toda troca de preço continua em `product_price_history` (imutável), com o usuário.
+
+## 0063_estoquista_ajuste — Estoque unificado e correção de quantidade (2026-12-14)
+- **O quê:** o perfil `ESTOQUISTA` recebe `stock.adjust` (por decisão do proprietário: "estoquista e proprietários"). Passa a corrigir
+  quantidade, finalizar contagem, lançar estoque inicial e estornar movimentação. Continua sem ver custo (`products.view_cost`).
+- **API (sem tabela nova):** `POST /stock/set-quantity` — informa a quantidade contada de um produto num local; o sistema calcula a
+  diferença e grava um `ajuste_inventario` (referência `CORRECAO-SALDO`) com motivo obrigatório (≥ 5 caracteres), saldo do sistema e
+  contado no histórico. Diferença zero não gera lançamento; idempotente pela chave.
+- **Web:** Produtos, Estoque e Inventário viram uma só página "Estoque e produtos" (`/estoque`), com Entrada, Saída, Corrigir e Editar
+  na linha do produto e abas Histórico, Contagens e Validades. `/produtos` e `/inventario` redirecionam.
+- **Impacto:** uma linha em `role_permissions` e a descrição do perfil; nenhum dado alterado. Nada é sobrescrito: a correção é uma
+  movimentação nova, imutável, com usuário e auditoria, e pode ser estornada.

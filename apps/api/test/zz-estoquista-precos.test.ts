@@ -32,12 +32,12 @@ describe('estoquista: preço, entrada e contagem', () => {
     expect(h.changed_by).toBe(est.id);
   });
 
-  it('dá entrada por compra; estoque inicial e finalizar contagem seguem com Gerente/Proprietário', async () => {
+  it('dá entrada por compra e (desde a 0063) lança estoque inicial', async () => {
     const p = await call(owner.cookie, 'POST', '/api/products', { internalCode: `EST-${randomUUID().slice(0, 6)}`, name: 'Pote estoquista', unitCode: 'UN', salePrice: '20.00' });
     const id = p.json().id;
     const buy = await call(est.cookie, 'POST', '/api/stock/movements', { idempotencyKey: randomUUID(), type: 'entrada_compra', referenceDoc: 'sem nota', lines: [{ productId: id, quantity: '4', toLocationId: central, unitCost: '8.00' }] });
     expect(buy.statusCode, buy.body).toBe(201);
     const initial = await call(est.cookie, 'POST', '/api/stock/movements', { idempotencyKey: randomUUID(), type: 'entrada_inicial', lines: [{ productId: id, quantity: '1', toLocationId: central, unitCost: '8.00' }] });
-    expect(initial.statusCode).toBe(403);
+    expect(initial.statusCode, initial.body).toBe(201);
   });
 });

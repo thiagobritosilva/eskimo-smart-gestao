@@ -99,13 +99,15 @@ interface Line { key: string; productId: string; quantity: string; from: string;
 const emptyLine = (from = '', to = ''): Line => ({ key: crypto.randomUUID(), productId: '', quantity: '', from, to, unitCost: '', expiryDate: '', lotCode: '' });
 
 export function MovementForm({
-  defaultType, defaultFrom, defaultTo, allowedTypes, onDone,
+  defaultType, defaultFrom, defaultTo, allowedTypes, defaultProductId, onDone,
 }: {
   defaultType?: string;
   defaultFrom?: string;
   defaultTo?: string;
   /** Restringe os tipos exibidos (ex.: só saídas). */
   allowedTypes?: string[];
+  /** Já abre com este produto no 1º item. */
+  defaultProductId?: string;
   onDone: () => void;
 }) {
   const { can } = useAuth();
@@ -117,7 +119,7 @@ export function MovementForm({
   const [type, setType] = useState(defaultType ?? '');
   const current = available.find((t) => t.code === (type || available[0]?.code));
   const dir = current?.direction;
-  const [lines, setLines] = useState<Line[]>([emptyLine(defaultFrom, defaultTo)]);
+  const [lines, setLines] = useState<Line[]>([{ ...emptyLine(defaultFrom, defaultTo), productId: defaultProductId ?? '' }]);
   const [reason, setReason] = useState('');
   const [referenceDoc, setReferenceDoc] = useState('');
   const [occurredAt, setOccurredAt] = useState('');

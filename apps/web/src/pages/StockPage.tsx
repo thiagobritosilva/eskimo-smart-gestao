@@ -189,7 +189,7 @@ function ProductStockTable() {
   );
 }
 
-function ExpiringTable() {
+export function ExpiringTable() {
   const [days, setDays] = useState('30');
   const { data, isLoading } = useQuery({
     queryKey: ['expiring', days],

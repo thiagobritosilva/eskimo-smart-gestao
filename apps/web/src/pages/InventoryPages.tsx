@@ -16,7 +16,7 @@ const STATUS_BADGE: Record<string, string> = {
   cancelada: 'bg-slate-200 text-slate-600',
 };
 
-export function InventoryListPage() {
+export function InventoryListPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { can } = useAuth();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -31,11 +31,18 @@ export function InventoryListPage() {
   });
   return (
     <>
-      <PageHeader
-        title="Inventário físico"
-        subtitle="Contagem por freezer ou estoque central. As diferenças viram um ajuste registrado, sem apagar o histórico."
-        actions={can('stock.count') && <button className="btn-primary" onClick={() => setOpening(true)}><Plus className="h-4 w-4" /> Nova contagem</button>}
-      />
+      {embedded ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-slate-500">Contagem completa de um freezer ou do estoque central: as diferenças viram um único ajuste registrado. Para corrigir só um produto, use <b>Corrigir quantidade</b> na aba Produtos.</p>
+          {can('stock.count') && <button className="btn-primary" onClick={() => setOpening(true)}><Plus className="h-4 w-4" /> Nova contagem completa</button>}
+        </div>
+      ) : (
+        <PageHeader
+          title="Inventário físico"
+          subtitle="Contagem por freezer ou estoque central. As diferenças viram um ajuste registrado, sem apagar o histórico."
+          actions={can('stock.count') && <button className="btn-primary" onClick={() => setOpening(true)}><Plus className="h-4 w-4" /> Nova contagem</button>}
+        />
+      )}
       <div className="mb-3 w-48">
         <select className="input" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="">Todas</option><option value="aberta">Abertas</option><option value="finalizada">Finalizadas</option><option value="cancelada">Canceladas</option>
@@ -117,7 +124,7 @@ export function InventoryCountPage() {
   });
   const cancel = useMutation({
     mutationFn: () => api.post(`/inventory-counts/${id}/cancel`, { reason: cancelReason }),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['inventory'] }); navigate('/inventario'); },
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['inventory'] }); navigate('/estoque?aba=contagens'); },
   });
   const productById = useMemo(() => new Map((products.data ?? []).map((p) => [p.id, p])), [products.data]);
 
@@ -135,7 +142,7 @@ export function InventoryCountPage() {
 
   return (
     <>
-      <Link to="/inventario" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-ink-900"><ArrowLeft className="h-4 w-4" /> Inventário</Link>
+      <Link to="/estoque?aba=contagens" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-ink-900"><ArrowLeft className="h-4 w-4" /> Contagens</Link>
       <PageHeader
         title={`Contagem nº ${data.number} — ${data.location_name}`}
         subtitle={`Aberta por ${data.started_by_name} em ${formatDateTime(data.started_at)}${data.finished_at ? ` · ${data.status} por ${data.finished_by_name} em ${formatDateTime(data.finished_at)}` : ''}`}

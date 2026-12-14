@@ -172,8 +172,8 @@ describe('movimentações e custo médio ponderado', () => {
     expect(orig.json().reversed_by_id).toBe(r.json().id);
   });
 
-  it('estoquista não estorna; funcionário não lança perda', async () => {
-    const r = await call(estoquista.cookie, { method: 'POST', url: `/api/stock/movements/${compraId}/reverse`, payload: { reason: 'teste' } });
+  it('funcionário não estorna nem lança perda (estoquista estorna desde a 0063)', async () => {
+    const r = await call(funcionario.cookie, { method: 'POST', url: `/api/stock/movements/${compraId}/reverse`, payload: { reason: 'teste' } });
     expect(r.statusCode).toBe(403);
     const perda = await move(funcionario.cookie, { type: 'perda', reason: 'quebrou', lines: [{ productId: pid, quantity: '1', fromLocationId: loc['ESK-01'] }] });
     expect(perda.statusCode).toBe(403);
@@ -231,13 +231,13 @@ describe('inventário físico', () => {
     expect(dup.statusCode).toBe(409);
 
     const view = await call(estoquista.cookie, { method: 'GET', url: `/api/inventory-counts/${id}` });
-    expect(view.json().blind).toBe(true);
-    expect(view.json().expectedProducts[0].system_qty).toBeUndefined();
+    // desde a 0063 o estoquista corrige saldo, então vê o saldo do sistema na contagem (cega só para quem não ajusta)
+    expect(view.json().blind).toBe(false);
 
     const save = await call(estoquista.cookie, { method: 'PUT', url: `/api/inventory-counts/${id}/lines`, payload: { lines: [{ productId: pid, countedQty: '3' }] } });
     expect(save.statusCode, save.body).toBe(200);
 
-    const denied = await call(estoquista.cookie, { method: 'POST', url: `/api/inventory-counts/${id}/finalize`, payload: {} });
+    const denied = await call(funcionario.cookie, { method: 'POST', url: `/api/inventory-counts/${id}/finalize`, payload: {} });
     expect(denied.statusCode).toBe(403);
 
     const fin = await call(owner.cookie, { method: 'POST', url: `/api/inventory-counts/${id}/finalize`, payload: {} });

@@ -1,5 +1,5 @@
 import {
-  BarChart3, Bell, Bike, Bot, Boxes, ClipboardCheck, FileText, LayoutDashboard, Package, Plug, Settings, ShieldCheck,
+  BarChart3, Bell, Bike, Bot, Boxes, FileText, LayoutDashboard, Plug, Settings, ShieldCheck,
   CalendarDays, Clock, Home, Receipt, IceCreamCone, Route, ScanBarcode, ShoppingCart, Snowflake, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 
@@ -27,9 +27,7 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/vendas-clientes', label: 'Vendas a clientes', icon: Receipt, permission: 'wholesale.manage', section: 'Operação' },
   { to: '/vendas-externas', label: 'Vendas externas', icon: Route, permission: 'external.operate', section: 'Operação' },
   { to: '/carrinhos', label: 'Carrinhos', icon: IceCreamCone, permission: 'stock.view', section: 'Operação' },
-  { to: '/estoque', label: 'Estoque', icon: Boxes, permission: 'stock.view', section: 'Operação' },
-  { to: '/inventario', label: 'Inventário', icon: ClipboardCheck, permission: 'stock.view', section: 'Operação' },
-  { to: '/produtos', label: 'Produtos', icon: Package, permission: 'products.view', section: 'Operação' },
+  { to: '/estoque', label: 'Estoque e produtos', icon: Boxes, permission: 'stock.view', section: 'Operação' },
   { to: '/compras', label: 'Compras e fornecedores', icon: ShoppingCart, permission: 'purchases.view', section: 'Operação' },
   { to: '/financeiro', label: 'Financeiro', icon: Wallet, permission: 'finance.view', section: 'Gestão' },
   { to: '/relatorios', label: 'Relatórios', icon: FileText, permission: 'reports.view', section: 'Gestão' },

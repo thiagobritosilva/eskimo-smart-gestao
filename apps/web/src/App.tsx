@@ -1,5 +1,11 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
+
+/** Produtos, Estoque e Inventário viraram uma tela só: links antigos (/produtos?busca=…&id=…) seguem funcionando. */
+function ToStockHub() {
+  const { search } = useLocation();
+  return <Navigate to={`/estoque${search || ''}`} replace />;
+}
 import { useAuth } from './lib/auth';
 import { AppLayout } from './layout/AppLayout';
 import { Spinner } from './components/ui';
@@ -18,15 +24,14 @@ import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ComingSoonPage } from './pages/ComingSoonPage';
-import { ProductsPage } from './pages/ProductsPage';
 import { FreezersPage } from './pages/FreezersPage';
 import { LocationDetailPage } from './pages/LocationDetailPage';
 import { CartsPage } from './pages/CartsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { PosPage } from './pages/PosPage';
 import { ReportsPage, ReportViewPage } from './pages/ReportsPage';
-import { StockPage } from './pages/StockPage';
-import { InventoryCountPage, InventoryListPage } from './pages/InventoryPages';
+import { StockHubPage } from './pages/StockHubPage';
+import { InventoryCountPage } from './pages/InventoryPages';
 import { FinancePage } from './pages/FinancePage';
 import { PurchasesPage } from './pages/PurchasesPage';
 import { PurchaseOrderPage } from './pages/PurchaseOrderPage';
@@ -74,7 +79,7 @@ export function App() {
         <Route path="auditoria" element={<RequirePermission permission="audit.view"><AuditPage /></RequirePermission>} />
         <Route path="configuracoes" element={<RequirePermission permission="settings.manage"><SettingsPage /></RequirePermission>} />
         <Route path="perfil" element={<ProfilePage />} />
-        <Route path="produtos" element={<RequirePermission permission="products.view"><ProductsPage /></RequirePermission>} />
+        <Route path="produtos" element={<ToStockHub />} />
         <Route path="freezers" element={<RequirePermission permission="stock.view"><FreezersPage /></RequirePermission>} />
         <Route path="relatorios" element={<RequirePermission permission="reports.view"><ReportsPage /></RequirePermission>} />
         <Route path="relatorios/:key" element={<RequirePermission permission="reports.view"><ReportViewPage /></RequirePermission>} />
@@ -92,8 +97,8 @@ export function App() {
         <Route path="compras/pedidos/:id" element={<RequirePermission permission="purchases.view"><PurchaseOrderPage /></RequirePermission>} />
         <Route path="financeiro" element={<RequirePermission permission="finance.view"><FinancePage /></RequirePermission>} />
         <Route path="indicadores" element={<RequirePermission permission="products.view_cost"><ProfitabilityPage /></RequirePermission>} />
-        <Route path="estoque" element={<RequirePermission permission="stock.view"><StockPage /></RequirePermission>} />
-        <Route path="inventario" element={<RequirePermission permission="stock.view"><InventoryListPage /></RequirePermission>} />
+        <Route path="estoque" element={<RequirePermission permission="stock.view"><StockHubPage /></RequirePermission>} />
+        <Route path="inventario" element={<Navigate to="/estoque?aba=contagens" replace />} />
         <Route path="inventario/:id" element={<RequirePermission permission="stock.view"><InventoryCountPage /></RequirePermission>} />
         {FUTURE.map((f) => (
           <Route key={f.path} path={f.path} element={<RequirePermission permission={f.perm}><ComingSoonPage title={f.title} phase={f.phase} description={f.desc} /></RequirePermission>} />

@@ -13,7 +13,7 @@ function useCategories() {
   return useQuery({ queryKey: ['categories'], queryFn: () => api.get<Category[]>('/categories') });
 }
 
-function ProductForm({ product, onClose }: { product?: Product; onClose: () => void }) {
+export function ProductForm({ product, onClose }: { product?: Product; onClose: () => void }) {
   const qc = useQueryClient();
   const { can } = useAuth();
   const canCost = can('products.view_cost');
@@ -192,7 +192,7 @@ function AvgCostFix({ product, costPrice, onDone }: { product: Product; costPric
   );
 }
 
-function CategoriesManager() {
+export function CategoriesManager() {
   const qc = useQueryClient();
   const cats = useCategories();
   const [name, setName] = useState('');
@@ -240,7 +240,7 @@ interface Preview {
   imported?: boolean;
 }
 
-function ImportProducts({ onClose }: { onClose: () => void }) {
+export function ImportProducts({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const [file, setFile] = useState<{ name: string; base64: string } | null>(null);
   const [updateExisting, setUpdateExisting] = useState(false);
@@ -317,7 +317,7 @@ function ImportProducts({ onClose }: { onClose: () => void }) {
 }
 
 /** Dados fiscais em lote: escolhe os produtos (filtro + marcação) e aplica NCM/CFOP/CSOSN/CEST/origem de uma vez. */
-function FiscalBulk({ onClose }: { onClose: () => void }) {
+export function FiscalBulk({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ['products', 'todos-ativos-fiscal'], queryFn: () => api.get<Product[]>(`/products${qs({ status: 'ativos' })}`) });
   const [filter, setFilter] = useState('');
