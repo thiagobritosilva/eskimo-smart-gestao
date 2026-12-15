@@ -118,8 +118,8 @@ export function classify(
   if (kind.startsWith('RENTAB')) return out('rendimento', 'Rendimento da aplicação automática');
   if (kind.startsWith('TARIFA')) return out('tarifa', titleCase(l.kind));
   if (cp && companyMatch(cp, company)) return out('transferencia_propria', 'Conta da própria empresa');
-  // sócio com maquininha no nome dele: o que ele transfere para a empresa é repasse de VENDAS, não aporte
-  if (partner?.receives_company_sales && l.direction === 'entrada') return out('maquininha', `Repasse de vendas — maquininha de ${partner.name}`);
+  // sócio cujo Pix para a empresa é VENDA (maquininha no nome dele ou pagamento do que consome na loja), não aporte
+  if (partner?.receives_company_sales && l.direction === 'entrada') return out('maquininha', `Vendas — Pix de ${partner.name} (sócio)`);
   if (partner) return out('socio', partner.name);
   if (cp && /\bIFOOD\b/.test(cp)) return out('ifood', 'iFood');
   if (l.direction === 'entrada' && cp) {

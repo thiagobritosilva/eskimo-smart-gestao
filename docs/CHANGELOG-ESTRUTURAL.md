@@ -1094,3 +1094,6 @@ com impacto e estratégia de preservação de dados.
 - **Motivo:** parte das maquininhas está no CPF de um sócio; o dinheiro cai na conta dele e é repassado à empresa. Tratar como
   aporte inflaria o capital dos sócios e, com o vendido do relatório do caixa, contaria a mesma venda duas vezes.
 - **Impacto:** coluna nova com padrão; nenhum lançamento alterado.
+- **Ajuste (mesma data):** a marcação passou a ser "Pix dele para a empresa é venda?" — cobre também o sócio que paga, por
+  Pix, o que consome na loja (é venda como a de qualquer cliente). No extrato: "Vendas — Pix de <sócio> (sócio)". Um aporte de
+  verdade desse sócio pode ser ajustado na própria linha ("Resolver" › categoria Aporte de sócios).
