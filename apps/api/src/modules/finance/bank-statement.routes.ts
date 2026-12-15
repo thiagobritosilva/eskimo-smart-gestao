@@ -5,6 +5,7 @@ import { Errors } from '../../lib/errors.js';
 import { requirePermission } from '../../lib/http.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './bank-statement.service.js';
+import * as op from './operation.service.js';
 
 const money = z.union([z.string(), z.number()]).transform((v) => String(v).trim())
   .refine((v) => /^\d{1,12}(\.\d{1,2})?$/.test(v), 'Valor monetário inválido.');
@@ -94,5 +95,20 @@ export async function bankStatementRoutes(app: FastifyInstance) {
   app.delete('/finance/bank-statements/rules/:id', { preHandler: reconcile }, async (req) => {
     const { id } = parse(idParams, req.params);
     return svc.deleteRule(actorOf(req), id);
+  });
+
+  // Entradas e saídas da operação, em blocos (desde a data em que a empresa foi assumida)
+  const gran = z.enum(['semana', 'quinzena', 'mes']);
+  app.get('/finance/operation', { preHandler: view }, async (req) => {
+    const q = parse(z.object({ granularity: gran.default('semana') }), req.query);
+    return op.analysis(q.granularity);
+  });
+  app.put('/finance/operation/start', { preHandler: manage }, async (req) => {
+    const b = parse(z.object({ startDate: z.string().date() }), req.body);
+    return op.setStart(actorOf(req), b.startDate);
+  });
+  app.post('/finance/operation/close', { preHandler: manage }, async (req) => {
+    const b = parse(z.object({ granularity: gran, from: z.string().date(), to: z.string().date(), notes: z.string().trim().max(300).nullable().optional() }), req.body);
+    return op.closeBlock(actorOf(req), b);
   });
 }

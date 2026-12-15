@@ -1032,3 +1032,17 @@ com impacto e estratégia de preservação de dados.
   aba Sócios (mesma operação, auditada, sem duplicar).
 - **Impacto:** CHECKs de `financial_categories` e `bank_counterparty_rules` ampliados (nenhum valor existente deixa de ser aceito);
   DRE e tendência de despesas passam a manter "aporte de sócios" fora do resultado. Nenhum dado alterado.
+
+## 0066_fechamento_blocos — Financeiro: "Entradas e saídas" da operação, fechada em blocos (2026-12-15)
+- **Regra do negócio:** a empresa foi assumida numa data (definida pelo Proprietário; caso real: 08/11/2026) com caixa R$ 0 e
+  dívidas R$ 0. A análise mostra só o que a OPERAÇÃO gerou desde então.
+- **Nova aba "Entradas e saídas"** (Financeiro): blocos de semana, quinzena ou mês com entradas por origem (categoria) e por forma de
+  pagamento, saídas por categoria, resultado do bloco, caixa gerado acumulado, dívidas novas, contas a pagar/receber em aberto no fim
+  do bloco (considerando só pagamentos até aquela data) e posição da operação (caixa gerado + a receber − a pagar).
+- **Fora da operação:** sócios (aporte e retirada/distribuição — a dívida entre sócios é assunto deles), transferências entre contas
+  da empresa, sangria/suprimento e movimentos estornados (original + estorno se anulam).
+- **Fechamento:** `finance_block_closures` guarda a fotografia imutável do bloco (quem, quando, observação). Se depois entrar um
+  lançamento atrasado ou estorno com data no período, o bloco aparece como "Fechado — mudou depois" com a diferença campo a campo;
+  fechar de novo exige o motivo. Avisa quando há lançamentos do extrato do banco do período ainda pendentes.
+- **Configuração:** `app_settings` chave `finance.operation` (data de início), alterável só pelo Proprietário (auditado).
+- **Impacto:** somente tabela nova; nenhum lançamento é alterado pelo fechamento.

@@ -18,14 +18,15 @@ import { BillsReminder, MonthlyBillsTab } from '../components/monthly-bills';
 import { PartnersTab } from '../components/partners';
 import { ConciliationTab } from '../components/conciliation';
 import { BankStatementTab } from '../components/bank-statement';
+import { OperationTab } from '../components/operation';
 import { CashReportView } from '../components/cash-report';
 import { LateSaleForm } from '../components/late-sale';
 import { CashFundSetting, HandoversPanel } from '../components/handovers';
 import { OpenSaleNotesPanel } from '../components/sale-notes';
 
-type Tab = 'geral' | 'contas' | 'pagar' | 'receber' | 'fixas' | 'caixa' | 'conciliacao' | 'banco' | 'extrato' | 'fluxo' | 'dre' | 'socios' | 'config';
+type Tab = 'geral' | 'operacao' | 'contas' | 'pagar' | 'receber' | 'fixas' | 'caixa' | 'conciliacao' | 'banco' | 'extrato' | 'fluxo' | 'dre' | 'socios' | 'config';
 const TABS: [Tab, string][] = [
-  ['geral', 'Visão geral'], ['contas', 'Contas do mês'], ['pagar', 'Contas a pagar'], ['receber', 'Contas a receber'], ['fixas', 'Despesas fixas'], ['caixa', 'Caixa'], ['conciliacao', 'Conciliação'],
+  ['geral', 'Visão geral'], ['operacao', 'Entradas e saídas'], ['contas', 'Contas do mês'], ['pagar', 'Contas a pagar'], ['receber', 'Contas a receber'], ['fixas', 'Despesas fixas'], ['caixa', 'Caixa'], ['conciliacao', 'Conciliação'],
   ['banco', 'Extrato do banco'], ['extrato', 'Extrato'], ['fluxo', 'Fluxo de caixa'], ['dre', 'DRE gerencial'], ['socios', 'Sócios'], ['config', 'Configurações'],
 ];
 
@@ -805,6 +806,7 @@ export function FinancePage() {
         ))}
       </div>
       {tab === 'geral' && <Overview go={go} />}
+      {tab === 'operacao' && <OperationTab />}
       {tab === 'contas' && <MonthlyBillsTab />}
       {tab === 'pagar' && <Titles key="pagar" direction="pagar" />}
       {tab === 'receber' && <><OrdersForecast /><Titles key="receber" direction="receber" /></>}
