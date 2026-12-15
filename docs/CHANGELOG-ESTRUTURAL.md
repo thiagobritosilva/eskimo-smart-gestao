@@ -1085,3 +1085,12 @@ com impacto e estratégia de preservação de dados.
   continuam fora). Nenhum lançamento é alterado.
 - **Efeito em blocos já fechados:** os que tinham aporte/retirada aparecem como "Fechado — mudou depois"; fechar de novo exige
   o motivo (ex.: "mudança da regra dos aportes").
+
+## 0068_socio_repassa_vendas — sócio com maquininha no nome dele (2026-12-15)
+- **O quê:** `partners.receives_company_sales` (padrão falso). Marcado pelo Proprietário na aba Sócios ("maquininha no nome
+  dele?"), com motivo e auditoria.
+- **Efeito:** no extrato do banco, o Pix desse sócio para a empresa passa a ser classificado como "Maquininhas e Pix das
+  vendas" (repasse de vendas), não como aporte. Pagamentos da empresa ao sócio continuam em "Sócios".
+- **Motivo:** parte das maquininhas está no CPF de um sócio; o dinheiro cai na conta dele e é repassado à empresa. Tratar como
+  aporte inflaria o capital dos sócios e, com o vendido do relatório do caixa, contaria a mesma venda duas vezes.
+- **Impacto:** coluna nova com padrão; nenhum lançamento alterado.

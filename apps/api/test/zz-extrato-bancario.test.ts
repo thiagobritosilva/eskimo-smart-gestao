@@ -31,7 +31,7 @@ const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
 let app: FastifyInstance;
 let owner: { cookie: string; id: string };
 const cat: Record<string, string> = {};
-const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: Record<string, unknown>) =>
+const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: Record<string, unknown>) =>
   app.inject({ method, url, payload, headers: { cookie: owner.cookie } });
 
 beforeAll(async () => {
@@ -194,6 +194,15 @@ describe('Extrato bancário importado', () => {
     // aporte não é receita: fica fora do resultado do DRE
     const dre = (await call('GET', '/api/finance/dre?from=2026-03-01&to=2026-03-31')).json();
     expect(JSON.stringify(dre)).toContain('aporte_socios');
+
+    // sócio com maquininha no nome dele: o Pix dele para a empresa é repasse de VENDAS, não aporte
+    const up = await call('PATCH', `/api/finance/partners/${p.json().id}`, { receivesCompanySales: true, reason: 'maquininha cadastrada no CPF do sócio (teste)' });
+    expect(up.statusCode, up.body).toBe(200);
+    const d2 = (await call('GET', `/api/finance/bank-statements/lines?accountId=${acc}&from=2026-03-01&to=2026-03-31`)).json();
+    expect(d2.lines[0]).toMatchObject({ group: 'maquininha', partnerId: null });
+    expect(d2.lines[0].label).toContain(pname);
+    expect(d2.lines[1]).toMatchObject({ group: 'socio' }); // pagamento ao sócio continua "Sócios"
+    expect((await getPool().query(`SELECT 1 FROM audit_log WHERE action = 'partners.partner_updated' AND entity_id = $1`, [p.json().id])).rowCount).toBeGreaterThan(0);
 
     // empresa: primeiro nome distintivo da razão social (ex.: outra conta/razão da mesma empresa)
     const c = classify({ kind: 'PIX RECEBIDO', counterparty: 'ACMEGLACE SORVETES', direction: 'entrada' }, [], ['ACMEGLACE GLACIER COMERCIO LTDA']);

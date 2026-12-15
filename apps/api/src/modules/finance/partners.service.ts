@@ -15,8 +15,8 @@ const owner = (a: Actor) => requireOwnerActor(a, 'Somente o Proprietário acessa
 export async function overview(actor: Actor) {
   owner(actor);
   const db = getPool();
-  const partners = (await db.query<{ id: string; name: string; share_percent: string | null; is_active: boolean; notes: string | null }>(
-    `SELECT id, name, share_percent::text, is_active, notes FROM partners ORDER BY is_active DESC, created_at`,
+  const partners = (await db.query<{ id: string; name: string; share_percent: string | null; is_active: boolean; notes: string | null; receives_company_sales: boolean }>(
+    `SELECT id, name, share_percent::text, is_active, notes, receives_company_sales FROM partners ORDER BY is_active DESC, created_at`,
   )).rows;
   const active = partners.filter((p) => p.is_active);
   const entries = (await db.query<{ kind: string; partner_id: string; to_partner_id: string | null; amount: string }>(
@@ -102,7 +102,7 @@ export async function createPartner(actor: Actor, input: { name: string; notes?:
   });
 }
 
-export async function updatePartner(actor: Actor, id: string, input: { name?: string; notes?: string | null; isActive?: boolean; reason: string }) {
+export async function updatePartner(actor: Actor, id: string, input: { name?: string; notes?: string | null; isActive?: boolean; receivesCompanySales?: boolean; reason: string }) {
   owner(actor);
   return withTransaction(async (db) => {
     const before = (await db.query('SELECT * FROM partners WHERE id = $1 FOR UPDATE', [id])).rows[0];
@@ -114,8 +114,9 @@ export async function updatePartner(actor: Actor, id: string, input: { name?: st
       await db.query('UPDATE partners SET share_percent = NULL WHERE share_percent IS NOT NULL');
     }
     if (input.isActive === true && !before.is_active) await db.query('UPDATE partners SET share_percent = NULL WHERE share_percent IS NOT NULL');
-    await db.query('UPDATE partners SET name = coalesce($2, name), notes = CASE WHEN $3::boolean THEN $4 ELSE notes END, is_active = coalesce($5, is_active) WHERE id = $1',
-      [id, input.name?.trim() ?? null, input.notes !== undefined, input.notes?.trim() || null, input.isActive ?? null]);
+    await db.query(`UPDATE partners SET name = coalesce($2, name), notes = CASE WHEN $3::boolean THEN $4 ELSE notes END, is_active = coalesce($5, is_active),
+                    receives_company_sales = coalesce($6, receives_company_sales) WHERE id = $1`,
+      [id, input.name?.trim() ?? null, input.notes !== undefined, input.notes?.trim() || null, input.isActive ?? null, input.receivesCompanySales ?? null]);
     const after = (await db.query('SELECT * FROM partners WHERE id = $1', [id])).rows[0];
     await writeAudit(db, actor.audit, { action: 'partners.partner_updated', entity: 'partner', entityId: id, before, after, metadata: { reason: input.reason } });
     return after;

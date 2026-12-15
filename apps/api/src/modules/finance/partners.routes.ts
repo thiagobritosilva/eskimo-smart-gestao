@@ -24,7 +24,7 @@ export async function partnersRoutes(app: FastifyInstance) {
   });
   app.patch('/finance/partners/:id', { preHandler: only }, async (req) => {
     const { id } = parse(idParams, req.params);
-    const b = parse(z.object({ name: z.string().trim().min(2).max(80).optional(), notes: z.string().trim().max(300).nullable().optional(), isActive: z.boolean().optional(), reason }), req.body);
+    const b = parse(z.object({ name: z.string().trim().min(2).max(80).optional(), notes: z.string().trim().max(300).nullable().optional(), isActive: z.boolean().optional(), receivesCompanySales: z.boolean().optional(), reason }), req.body);
     return svc.updatePartner(actorOf(req), id, b);
   });
   app.put('/finance/partners/shares', { preHandler: only }, async (req) => {

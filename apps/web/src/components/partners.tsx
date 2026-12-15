@@ -7,7 +7,7 @@ import { formatDate, formatDateTime, formatMoney, fromDecimal, todayYMD, toDecim
 import { Alert, Field, Modal, Spinner } from './ui';
 
 interface Partner {
-  id: string; name: string; share_percent: string | null; is_active: boolean; notes: string | null; share: number;
+  id: string; name: string; share_percent: string | null; is_active: boolean; notes: string | null; receives_company_sales: boolean; share: number;
   contributed: string; quota: string; settlementsPaid: string; settlementsReceived: string; balance: string;
 }
 interface Overview {
@@ -164,13 +164,23 @@ export function PartnersTab() {
 
 function PartnerList({ partners, onChange }: { partners: Partner[]; onChange: () => void }) {
   const [toggle, setToggle] = useState<Partner | null>(null);
+  const [sales, setSales] = useState<Partner | null>(null);
   return (
     <div className="text-sm text-slate-600">
       <span className="font-medium">Sócios cadastrados:</span>{' '}
       {partners.map((p, i) => (
         <span key={p.id}>{i > 0 && ' · '}<span className={clsx(!p.is_active && 'line-through')}>{p.name}</span>{' '}
-          <button className="text-xs text-brand-700 underline" onClick={() => setToggle(p)}>{p.is_active ? 'desativar' : 'reativar'}</button></span>
+          <button className="text-xs text-brand-700 underline" onClick={() => setToggle(p)}>{p.is_active ? 'desativar' : 'reativar'}</button>
+          {p.is_active && <>{' '}<button className="text-xs text-brand-700 underline" onClick={() => setSales(p)}>{p.receives_company_sales ? 'maquininha no nome dele: sim' : 'maquininha no nome dele?'}</button></>}</span>
       ))}
+      {sales && (
+        <ReasonModal title={sales.receives_company_sales ? `${sales.name}: deixar de tratar como repasse de vendas` : `${sales.name} recebe vendas da empresa (maquininha no nome dele)`}
+          description={sales.receives_company_sales
+            ? 'Os Pix deste sócio para a empresa voltam a ser sugeridos como aporte de sócio no extrato do banco.'
+            : 'Os Pix deste sócio para a conta da empresa passam a ser classificados no extrato do banco como VENDAS (repasse da maquininha), não como aporte. Pagamentos da empresa para ele continuam como "Sócios". Informe o motivo (ex.: maquininha X cadastrada no CPF dele).'}
+          onClose={() => setSales(null)} onDone={onChange}
+          run={(reason) => api.patch(`/finance/partners/${sales.id}`, { receivesCompanySales: !sales.receives_company_sales, reason })} />
+      )}
       {toggle && (
         <ReasonModal title={`${toggle.is_active ? 'Desativar' : 'Reativar'} ${toggle.name}`}
           description={toggle.is_active ? 'Só é possível desativar sócio sem lançamentos ativos (ex.: cadastrado por engano). Participações personalizadas voltam para partes iguais.' : 'Participações personalizadas voltam para partes iguais.'}

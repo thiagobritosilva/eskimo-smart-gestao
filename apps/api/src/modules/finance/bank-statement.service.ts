@@ -52,7 +52,7 @@ export const norm = (s: string | null | undefined) =>
 
 export interface Rule { id: string; match: string; group_code: string; label: string | null; category_id: string | null; category_name?: string | null }
 export interface Classified { group: string; groupLabel: string; label: string; categoryId: string | null; ruleId: string | null; partnerId: string | null }
-export interface Partner { id: string; name: string }
+export interface Partner { id: string; name: string; receives_company_sales?: boolean }
 
 /** Nomes da empresa (para reconhecer transferências entre contas próprias). */
 async function companyNames(db: Queryable): Promise<string[]> {
@@ -96,7 +96,7 @@ function partnerMatch(cp: string, partners: Partner[]): Partner | undefined {
 }
 
 async function partnersList(db: Queryable): Promise<Partner[]> {
-  return (await db.query<Partner>('SELECT id, name FROM partners WHERE is_active ORDER BY length(name) DESC')).rows;
+  return (await db.query<Partner>('SELECT id, name, receives_company_sales FROM partners WHERE is_active ORDER BY length(name) DESC')).rows;
 }
 
 export function classify(
@@ -118,6 +118,8 @@ export function classify(
   if (kind.startsWith('RENTAB')) return out('rendimento', 'Rendimento da aplicação automática');
   if (kind.startsWith('TARIFA')) return out('tarifa', titleCase(l.kind));
   if (cp && companyMatch(cp, company)) return out('transferencia_propria', 'Conta da própria empresa');
+  // sócio com maquininha no nome dele: o que ele transfere para a empresa é repasse de VENDAS, não aporte
+  if (partner?.receives_company_sales && l.direction === 'entrada') return out('maquininha', `Repasse de vendas — maquininha de ${partner.name}`);
   if (partner) return out('socio', partner.name);
   if (cp && /\bIFOOD\b/.test(cp)) return out('ifood', 'iFood');
   if (l.direction === 'entrada' && cp) {
