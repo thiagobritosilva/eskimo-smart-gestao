@@ -8,6 +8,8 @@ import type { DashboardSummary, Indicator } from '../lib/types';
 import { Alert, PageHeader, Spinner } from '../components/ui';
 import { QuickActions } from '../components/quick-start';
 import { AlertsStrip } from './NotificationsPage';
+import { BillsReminder } from '../components/monthly-bills';
+import { useNavigate } from 'react-router-dom';
 import { StockChart } from './DashboardCharts';
 import { useAuth } from '../lib/auth';
 
@@ -47,6 +49,7 @@ import { GlobalSearch } from '../components/global-search';
 
 export function DashboardPage() {
   const { can } = useAuth();
+  const navigate = useNavigate();
   const [from, setFrom] = useState(firstDayOfMonthYMD());
   const [to, setTo] = useState(todayYMD());
   const { data, isLoading, isFetching, error, refetch } = useQuery({
@@ -70,6 +73,7 @@ export function DashboardPage() {
           </div>
         }
       />
+      <BillsReminder onOpen={() => navigate('/financeiro?aba=contas')} />
       <div className="mb-4"><QuickActions /></div>
       <div className="mb-6"><GlobalSearch /></div>
 

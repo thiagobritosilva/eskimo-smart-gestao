@@ -43,6 +43,9 @@ export interface InstallmentRow {
   open_amount: string;
   overdue: boolean;
   days_to_due: number;
+  /** Último pagamento válido (estornos não contam). */
+  paid_at?: string | null;
+  paid_account?: string | null;
 }
 
 export interface TitleDetail {

@@ -990,3 +990,12 @@ com impacto e estratégia de preservação de dados.
   A API mantém o destino padrão para integrações antigas.
 - **Testes antigos ajustados:** onde mediam "o estoque central", passam a medir o total (central + freezers), que é a nova regra.
 - **Impacto:** nenhuma tabela alterada; histórico intacto.
+
+## (sem migração) — Financeiro: Contas do mês e lembrete de vencimento (2026-12-15)
+- **Aba "Contas do mês"** (Financeiro): contas a pagar mês a mês (◀ ▶), com totais do mês, já pago, em aberto e vencido; filtro
+  Todas / Em aberto / Pagas; "Marcar como paga" usa a baixa existente (escolhe a conta de onde saiu o dinheiro); "Nova conta".
+  Contas de meses anteriores que ficaram sem pagar aparecem no mês atual, em vermelho.
+- **Cores:** vermelho = vencida; amarelo = vence em até 2 dias (hoje, amanhã, em 2 dias); verde = paga, com data e conta.
+- **Lembrete:** faixa no topo do Financeiro e do Dashboard com as vencidas (vermelho) e as que vencem em até 2 dias (amarelo).
+- **API:** `GET /finance/installments` passa a trazer `paid_at` e `paid_account` (último pagamento não estornado).
+- **Impacto:** nenhuma tabela alterada; pagamentos continuam imutáveis e corrigidos só por estorno.

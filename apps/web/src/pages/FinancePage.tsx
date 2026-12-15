@@ -14,6 +14,7 @@ import {
 import { SettleForm, TitleDetailView, TitleForm, TransferForm } from '../components/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { RecurringTab } from '../components/recurring';
+import { BillsReminder, MonthlyBillsTab } from '../components/monthly-bills';
 import { PartnersTab } from '../components/partners';
 import { ConciliationTab } from '../components/conciliation';
 import { CashReportView } from '../components/cash-report';
@@ -21,9 +22,9 @@ import { LateSaleForm } from '../components/late-sale';
 import { CashFundSetting, HandoversPanel } from '../components/handovers';
 import { OpenSaleNotesPanel } from '../components/sale-notes';
 
-type Tab = 'geral' | 'pagar' | 'receber' | 'fixas' | 'caixa' | 'conciliacao' | 'extrato' | 'fluxo' | 'dre' | 'socios' | 'config';
+type Tab = 'geral' | 'contas' | 'pagar' | 'receber' | 'fixas' | 'caixa' | 'conciliacao' | 'extrato' | 'fluxo' | 'dre' | 'socios' | 'config';
 const TABS: [Tab, string][] = [
-  ['geral', 'Visão geral'], ['pagar', 'Contas a pagar'], ['receber', 'Contas a receber'], ['fixas', 'Despesas fixas'], ['caixa', 'Caixa'], ['conciliacao', 'Conciliação'],
+  ['geral', 'Visão geral'], ['contas', 'Contas do mês'], ['pagar', 'Contas a pagar'], ['receber', 'Contas a receber'], ['fixas', 'Despesas fixas'], ['caixa', 'Caixa'], ['conciliacao', 'Conciliação'],
   ['extrato', 'Extrato'], ['fluxo', 'Fluxo de caixa'], ['dre', 'DRE gerencial'], ['socios', 'Sócios'], ['config', 'Configurações'],
 ];
 
@@ -796,12 +797,14 @@ export function FinancePage() {
   return (
     <>
       <PageHeader title="Financeiro" subtitle="Competência para o resultado (DRE), caixa para os saldos. Todo lançamento é auditado e corrigido apenas por estorno." />
+      <BillsReminder onOpen={() => go('contas')} />
       <div className="mb-5 flex gap-1 overflow-x-auto border-b border-slate-200">
         {tabs.map(([k, label]) => (
           <button key={k} onClick={() => go(k)} className={clsx('-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium', tab === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700')}>{label}</button>
         ))}
       </div>
       {tab === 'geral' && <Overview go={go} />}
+      {tab === 'contas' && <MonthlyBillsTab />}
       {tab === 'pagar' && <Titles key="pagar" direction="pagar" />}
       {tab === 'receber' && <><OrdersForecast /><Titles key="receber" direction="receber" /></>}
       {tab === 'fixas' && <RecurringTab />}

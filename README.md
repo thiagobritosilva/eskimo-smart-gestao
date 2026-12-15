@@ -30,7 +30,7 @@ O `create-owner` só funciona enquanto não houver um proprietário ativo. Depoi
 
 ## Testes
 ```bash
-npm test        # 285 testes de API contra PostgreSQL real (banco eskimo_test, recriado a cada execução)
+npm test        # 286 testes de API contra PostgreSQL real (banco eskimo_test, recriado a cada execução)
 npm run typecheck
 ```
 

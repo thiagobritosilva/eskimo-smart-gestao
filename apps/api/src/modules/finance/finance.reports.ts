@@ -40,8 +40,17 @@ export async function listInstallments(f: InstallmentFilters) {
             i.number, (SELECT count(*)::int FROM financial_installments x WHERE x.title_id = t.id) AS installments_count,
             i.due_date::text, i.amount::text, i.settled::text, (i.amount - i.settled)::text AS open_amount,
             (i.settled < i.amount AND i.due_date < ${localDate('now()')}) AS overdue,
-            (i.due_date - ${localDate('now()')})::int AS days_to_due
+            (i.due_date - ${localDate('now()')})::int AS days_to_due,
+            pay.paid_at, pay.paid_account
      FROM financial_installments i
+     LEFT JOIN LATERAL (
+       -- último pagamento válido (estornos não contam): data e conta, para a visão "Contas do mês"
+       SELECT tx.occurred_at AS paid_at, a.name AS paid_account
+       FROM installment_settlements st JOIN financial_transactions tx ON tx.id = st.transaction_id
+       JOIN financial_accounts a ON a.id = tx.account_id
+       WHERE st.installment_id = i.id AND NOT EXISTS (SELECT 1 FROM financial_transactions r WHERE r.reverses_id = tx.id)
+       ORDER BY tx.occurred_at DESC LIMIT 1
+     ) pay ON true
      JOIN financial_titles t ON t.id = i.title_id
      JOIN financial_categories c ON c.id = t.category_id
      WHERE ${where.join(' AND ')}
