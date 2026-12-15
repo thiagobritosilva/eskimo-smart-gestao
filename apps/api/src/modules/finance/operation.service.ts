@@ -31,23 +31,39 @@ const SETTING = 'finance.operation';
 
 export type Granularity = 'semana' | 'quinzena' | 'mes';
 
+export type SalesBasis = 'recebido' | 'relatorio';
+interface OpConfig { startDate?: string; salesBasis?: SalesBasis }
+async function getConfig(db: Queryable): Promise<OpConfig> {
+  return (await db.query<{ value: OpConfig }>(`SELECT value FROM app_settings WHERE key = $1`, [SETTING])).rows[0]?.value ?? {};
+}
+async function saveConfig(db: Queryable, actor: Actor, next: OpConfig) {
+  const before = await getConfig(db);
+  await db.query(
+    `INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ($1, $2, $3, now())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+    [SETTING, JSON.stringify({ ...before, ...next }), actor.userId]);
+  await writeAudit(db, actor.audit, { action: 'settings.updated', entity: 'setting', entityId: SETTING, before, after: { ...before, ...next } });
+}
 export async function getStart(db: Queryable = getPool()): Promise<string | null> {
-  const v = (await db.query<{ value: { startDate?: string } }>(`SELECT value FROM app_settings WHERE key = $1`, [SETTING])).rows[0]?.value;
-  return v?.startDate ?? null;
+  return (await getConfig(db)).startDate ?? null;
+}
+
+/**
+ * Base das entradas de VENDAS na análise:
+ *  - 'recebido' (padrão): o dinheiro de vendas que efetivamente entrou (lançado no caixa/banco);
+ *  - 'relatorio': o valor vendido pelo relatório do caixa conta como entrada (útil sem extrato do banco). Nesse modo os
+ *    recebimentos de vendas lançados no financeiro e as vendas a receber NÃO somam de novo (seria a mesma venda duas vezes).
+ * Não cria lançamento: é só a forma de ler a análise.
+ */
+export async function setSalesBasis(actor: Actor, salesBasis: SalesBasis) {
+  requireOwnerActor(actor, 'Somente o Proprietário escolhe a base das entradas de vendas.');
+  return withTransaction(async (db) => { await saveConfig(db, actor, { salesBasis }); return { salesBasis }; });
 }
 
 export async function setStart(actor: Actor, startDate: string) {
   requireOwnerActor(actor, 'Somente o Proprietário define a data de início da operação.');
   if (startDate > todaySP()) throw Errors.badRequest('A data de início não pode estar no futuro.');
-  return withTransaction(async (db) => {
-    const before = await getStart(db);
-    await db.query(
-      `INSERT INTO app_settings (key, value, updated_by, updated_at) VALUES ($1, $2, $3, now())
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-      [SETTING, JSON.stringify({ startDate }), actor.userId]);
-    await writeAudit(db, actor.audit, { action: 'settings.updated', entity: 'setting', entityId: SETTING, before: { startDate: before }, after: { startDate } });
-    return { startDate };
-  });
+  return withTransaction(async (db) => { await saveConfig(db, actor, { startDate }); return { startDate }; });
 }
 
 export function blocks(start: string, end: string, g: Granularity): { from: string; to: string }[] {
@@ -75,7 +91,7 @@ interface TxRow { d: string; direction: 'entrada' | 'saida'; amount: string; cat
 
 const METHOD_LABEL: Record<string, string> = { dinheiro: 'Dinheiro', pix: 'Pix', credito: 'Cartão de crédito', debito: 'Cartão de débito', boleto: 'Boleto', transferencia: 'Transferência bancária', outros: 'Outras formas', troca: 'Crédito de troca', ifood: 'iFood' };
 
-async function positionAt(db: Queryable, start: string, at: string) {
+async function positionAt(db: Queryable, start: string, at: string, excludeSalesReceivable = false) {
   const { rows } = await db.query<{ direction: string; open: string }>(
     `SELECT ti.direction, coalesce(sum(i.amount - coalesce(p.paid, 0)), 0)::text AS open
      FROM financial_installments i
@@ -86,7 +102,8 @@ async function positionAt(db: Queryable, start: string, at: string) {
        WHERE s.installment_id = i.id AND ${localDate('tx.occurred_at')} <= $2::date AND ${NOT_REVERSED('tx.id')}
      ) p ON true
      WHERE ti.status <> 'cancelado' AND ti.competence_date BETWEEN $1::date AND $2::date AND c.dre_group NOT IN ${SOCIOS}
-     GROUP BY 1`, [start, at]);
+       AND NOT ($3::boolean AND ti.direction = 'receber' AND c.dre_group = 'receita_vendas')
+     GROUP BY 1`, [start, at, excludeSalesReceivable]);
   const v = (d: string) => toCents(rows.find((r) => r.direction === d)?.open ?? '0');
   return { receber: v('receber'), pagar: v('pagar') };
 }
@@ -100,7 +117,10 @@ const list = (m: Map<string, Sum>) => [...m.values()].sort((a, b) => b.cents - a
 
 export async function analysis(g: Granularity) {
   const db = getPool();
-  const start = await getStart(db);
+  const cfg = await getConfig(db);
+  const start = cfg.startDate ?? null;
+  const basis: SalesBasis = cfg.salesBasis ?? 'recebido';
+  const byReport = basis === 'relatorio';
   const today = todaySP();
   if (!start) return { configured: false as const, today };
 
@@ -160,8 +180,8 @@ export async function analysis(g: Granularity) {
       if (t.grp === 'aporte_socios') { aportes += c; continue; }
       if (t.grp === 'distribuicao_lucros') { retiradas += c; continue; }
       if (t.direction === 'entrada') {
+        if (t.grp === 'receita_vendas') { entradasVendas += c; if (byReport) continue; }
         entradas += c;
-        if (t.grp === 'receita_vendas') entradasVendas += c;
         addTo(inCat, t.category ?? (t.kind === 'ajuste_caixa' ? 'Ajuste de caixa' : 'Sem categoria'), c);
         addTo(inMethod, t.method ? (METHOD_LABEL[t.method] ?? t.method) : 'Não informada', c);
       } else {
@@ -169,12 +189,7 @@ export async function analysis(g: Granularity) {
         addTo(outCat, t.category ?? (t.kind === 'ajuste_caixa' ? 'Ajuste de caixa' : 'Sem categoria'), c);
       }
     }
-    cash += entradas - saidas;
     const end = b.to < today ? b.to : today;
-    const pos = await positionAt(db, start, end);
-    const nt = newTitles.filter((t) => t.d >= b.from && t.d <= b.to);
-    const novasPagar = nt.filter((t) => t.direction === 'pagar').reduce((s, t) => s + toCents(t.total), 0);
-    const novasReceber = nt.filter((t) => t.direction === 'receber').reduce((s, t) => s + toCents(t.total), 0);
     let faturamento = 0; let vendasQtd = 0; let diasRelatorio = 0; let diasNfce = 0; let diasSemVenda = 0;
     for (let d = b.from; d <= end; d = addDays(d, 1)) {
       const f = fat.get(d);
@@ -182,8 +197,18 @@ export async function analysis(g: Granularity) {
       faturamento += f.cents; vendasQtd += f.count;
       if (f.src === 'relatorio') diasRelatorio++; else diasNfce++;
     }
+    if (byReport && faturamento > 0) {
+      entradas += faturamento;
+      addTo(inCat, 'Vendas (relatório do caixa)', faturamento);
+      addTo(inMethod, 'Vendas do caixa (forma não informada no relatório)', faturamento);
+    }
+    cash += entradas - saidas;
+    const pos = await positionAt(db, start, end, byReport);
+    const nt = newTitles.filter((t) => t.d >= b.from && t.d <= b.to);
+    const novasPagar = nt.filter((t) => t.direction === 'pagar').reduce((s, t) => s + toCents(t.total), 0);
+    const novasReceber = nt.filter((t) => t.direction === 'receber').reduce((s, t) => s + toCents(t.total), 0);
     fatAcum += faturamento; vendasRecebidasAcum += entradasVendas;
-    const resFat = faturamento + (entradas - entradasVendas) - saidas;
+    const resFat = byReport ? entradas - saidas : faturamento + entradas - entradasVendas - saidas;
     resFatAcum += resFat;
     const snapshot: Snapshot = {
       faturamento: fromCents(faturamento),
@@ -211,7 +236,7 @@ export async function analysis(g: Granularity) {
   const last = out[out.length - 1];
   const tot = (k: 'faturamento' | 'entradas' | 'saidas' | 'aportes' | 'retiradas' | 'novasDividas') => fromCents(out.reduce((s, b) => s + toCents(b[k]), 0));
   return {
-    configured: true as const, today, start, granularity: g,
+    configured: true as const, today, start, granularity: g, salesBasis: basis,
     totals: {
       faturamento: tot('faturamento'), vendasQtd: out.reduce((s, b) => s + b.vendas.qtd, 0),
       resultadoPeloFaturamento: fromCents(resFatAcum), vendasNaoVistasNoCaixa: fromCents(fatAcum - vendasRecebidasAcum),
@@ -254,7 +279,7 @@ export async function closeBlock(actor: Actor, input: { granularity: Granularity
   return withTransaction(async (db) => {
     const { rows } = await db.query<{ id: string }>(
       `INSERT INTO finance_block_closures (granularity, period_from, period_to, snapshot, notes, closed_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-      [input.granularity, b.from, b.to, JSON.stringify({ ...snapshot, bancoPendentes: b.bancoPendentes }), input.notes?.trim() || null, actor.userId]);
+      [input.granularity, b.from, b.to, JSON.stringify({ ...snapshot, bancoPendentes: b.bancoPendentes, baseVendas: a.salesBasis }), input.notes?.trim() || null, actor.userId]);
     await writeAudit(db, actor.audit, { action: 'finance.block_closed', entity: 'finance_block_closure', entityId: rows[0]!.id, after: { from: b.from, to: b.to, ...snapshot }, metadata: { previous: b.closure?.id ?? null, notes: input.notes ?? null } });
     return { id: rows[0]!.id, ...snapshot };
   });

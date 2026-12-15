@@ -85,4 +85,20 @@ describe('vendas do caixa (relatório diário do PDV) na análise da operação'
     const aud = await getPool().query(`SELECT 1 FROM audit_log WHERE action = 'finance.pdv_revenue_imported'`);
     expect(aud.rowCount).toBe(2);
   });
+
+  it('opção: vendido pelo relatório do caixa conta como dinheiro que entrou (sem contar a venda duas vezes)', async () => {
+    const r0 = blk(await get(), '2026-07-02') as Blk & { aReceber: string; entradasPorCategoria: { label: string; total: string }[] };
+    expect((await call('PUT', '/api/finance/operation/sales-basis', { salesBasis: 'relatorio' })).statusCode).toBe(200);
+    const a = await get() as unknown as { salesBasis: string; blocks: (Blk & { aReceber: string; entradasPorCategoria: { label: string; total: string }[] })[] };
+    expect(a.salesBasis).toBe('relatorio');
+    const r1 = a.blocks.find((b) => b.from === '2026-07-02')!;
+    // entra o vendido (520,50 do relatório) e sai o Pix de vendas já lançado (300,00), que é a mesma venda
+    expect(c(r1.entradas)).toBe(c(r0.entradas) - c(r0.vendas.recebidoDeVendas) + c(r0.faturamento));
+    expect(r1.entradasPorCategoria.find((x) => x.label === 'Vendas (relatório do caixa)')?.total).toBe(r1.faturamento);
+    expect(c(r1.aReceber)).toBeLessThanOrEqual(c(r0.aReceber)); // vendas a receber não somam de novo
+    const gerente = await asRole(app, 'GERENTE');
+    expect((await app.inject({ method: 'PUT', url: '/api/finance/operation/sales-basis', payload: { salesBasis: 'recebido' }, headers: { cookie: gerente.cookie } })).statusCode).toBe(403);
+    expect((await call('PUT', '/api/finance/operation/sales-basis', { salesBasis: 'recebido' })).statusCode).toBe(200);
+    expect(c(blk(await get(), '2026-07-02').entradas)).toBe(c(r0.entradas));
+  });
 });

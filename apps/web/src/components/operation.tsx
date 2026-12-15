@@ -25,7 +25,7 @@ interface Block {
   closure: { id: string; closedBy: string; closedAt: string; notes: string | null; diffs: { field: string; closed: string; now: string }[] } | null;
 }
 type Data = { configured: false; today: string } | {
-  configured: true; today: string; start: string; granularity: Gran;
+  configured: true; today: string; start: string; granularity: Gran; salesBasis: 'recebido' | 'relatorio';
   totals: { faturamento: string; vendasQtd: number; resultadoPeloFaturamento: string; vendasNaoVistasNoCaixa: string; entradas: string; saidas: string; resultado: string; aReceber: string; aPagar: string; posicao: string; aportes: string; retiradas: string; novasDividas: string };
   blocks: Block[]; beforeStart: { tx: number; titles: number };
 };
@@ -70,15 +70,19 @@ export function OperationTab() {
 
       {importing && <RevenueImport onClose={() => setImporting(false)} />}
 
+      <SalesBasis basis={d.salesBasis} canEdit={isOwner} />
+
       <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3">
         <div className="mb-2 text-xs font-semibold uppercase text-sky-900">Vendas (faturamento do caixa — o que foi vendido)</div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Card label="Vendido desde o início" value={d.totals.faturamento} tone="green" hint={`${d.totals.vendasQtd.toLocaleString('pt-BR')} venda(s)${d.totals.vendasQtd ? ` · ticket médio ${formatMoney((Number(d.totals.faturamento) / d.totals.vendasQtd).toFixed(2))}` : ''}`} />
           <Card label="Resultado pelo faturamento" value={d.totals.resultadoPeloFaturamento} tone={neg(d.totals.resultadoPeloFaturamento) ? 'red' : 'green'} hint="vendido + outras entradas − saídas pagas" />
           <Card label="Resultado pelo faturamento − dívidas" value={(Number(d.totals.resultadoPeloFaturamento) - Number(d.totals.aPagar)).toFixed(2)} tone={Number(d.totals.resultadoPeloFaturamento) - Number(d.totals.aPagar) < 0 ? 'red' : 'green'} hint="descontando as contas a pagar em aberto" />
-          <Card label="Vendido e ainda não visto no caixa/banco" value={d.totals.vendasNaoVistasNoCaixa} tone={Number(d.totals.vendasNaoVistasNoCaixa) > 0 ? 'amber' : undefined} hint="dinheiro não lançado, cartão/Pix a cair, taxas" />
+          <Card label="Vendido e ainda não visto no caixa/banco" value={d.totals.vendasNaoVistasNoCaixa} tone={Number(d.totals.vendasNaoVistasNoCaixa) > 0 ? 'amber' : undefined} hint={d.salesBasis === 'relatorio' ? 'a conferir quando o extrato do banco for lançado' : 'dinheiro não lançado, cartão/Pix a cair, taxas'} />
         </div>
-        <div className="mt-2 text-xs text-slate-600">As vendas não somam em "Entrou" abaixo: lá está o dinheiro que efetivamente entrou no caixa e no banco. Somar os dois contaria a mesma venda duas vezes.</div>
+        <div className="mt-2 text-xs text-slate-600">{d.salesBasis === 'relatorio'
+          ? 'O vendido está contando como dinheiro que entrou (em "Entrou" abaixo). Recebimentos de vendas lançados no financeiro e vendas a receber não somam de novo.'
+          : 'As vendas não somam em "Entrou" abaixo: lá está o dinheiro que efetivamente entrou no caixa e no banco. Somar os dois contaria a mesma venda duas vezes.'}</div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
@@ -280,5 +284,27 @@ function RevenueImport({ onClose }: { onClose: () => void }) {
         {run.data && <Alert kind="success">{run.data.duplicate ? 'Arquivo já importado antes.' : `Importado: ${run.data.novos} dia(s) novo(s)${run.data.alterados ? `, ${run.data.alterados} atualizado(s)` : ''}. As vendas já aparecem nos blocos.`}</Alert>}
       </div>
     </Modal>
+  );
+}
+
+function SalesBasis({ basis, canEdit }: { basis: 'recebido' | 'relatorio'; canEdit: boolean }) {
+  const qc = useQueryClient();
+  const m = useMutation({ mutationFn: (b: 'recebido' | 'relatorio') => api.put('/finance/operation/sales-basis', { salesBasis: b }), onSuccess: () => invalidateFinance(qc) });
+  const opt = (k: 'recebido' | 'relatorio', title: string, text: string) => (
+    <label className={clsx('flex flex-1 cursor-pointer gap-2 rounded-lg border p-2 text-sm', basis === k ? 'border-brand-600 bg-brand-50' : 'border-slate-200', !canEdit && 'cursor-default opacity-80')}>
+      <input type="radio" name="salesBasis" checked={basis === k} disabled={!canEdit || m.isPending} onChange={() => m.mutate(k)} className="mt-1" />
+      <span><b>{title}</b><span className="block text-xs text-slate-500">{text}</span></span>
+    </label>
+  );
+  return (
+    <div className="card p-3">
+      <div className="mb-2 text-xs font-semibold uppercase text-slate-500">Vendas entram em "Entrou" pelo…</div>
+      <div className="flex flex-col gap-2 md:flex-row">
+        {opt('relatorio', 'Relatório do caixa (valor vendido)', 'Use enquanto não tiver o extrato do banco: o que o caixa vendeu conta como dinheiro que entrou no dia da venda.')}
+        {opt('recebido', 'Dinheiro recebido (caixa e banco)', 'Use quando o extrato do banco estiver lançado: conta o que efetivamente caiu, na data em que caiu.')}
+      </div>
+      {!canEdit && <div className="mt-1 text-xs text-slate-500">Somente o Proprietário altera esta opção.</div>}
+      {m.error && <div className="mt-2"><Alert>{errorMessage(m.error)}</Alert></div>}
+    </div>
   );
 }

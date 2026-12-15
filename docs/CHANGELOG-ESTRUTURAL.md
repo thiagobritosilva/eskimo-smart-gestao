@@ -1073,3 +1073,7 @@ com impacto e estratégia de preservação de dados.
 - **Fechamento:** a fotografia do bloco passa a guardar o vendido; relatório corrigido depois aparece como diferença.
 - **Motivo:** a posse foi em 05/11/2026 e o extrato do banco disponível começa em 24/11/2026; o relatório do caixa cobre o período.
 - **Impacto:** somente tabelas novas; nenhum lançamento financeiro é criado pela importação.
+- **Base das entradas de vendas (opção do Proprietário, `finance.operation.salesBasis`, auditada):** "Relatório do caixa" faz
+  o valor vendido contar como dinheiro que entrou no dia da venda (para períodos sem extrato do banco); nesse modo os
+  recebimentos de vendas lançados no financeiro e as vendas a receber não somam de novo. "Dinheiro recebido" (padrão) conta
+  o que efetivamente caiu no caixa/banco. Não cria lançamento — muda só a leitura da análise; o fechamento grava a base usada.

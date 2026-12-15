@@ -108,6 +108,10 @@ export async function bankStatementRoutes(app: FastifyInstance) {
     const b = parse(z.object({ startDate: z.string().date() }), req.body);
     return op.setStart(actorOf(req), b.startDate);
   });
+  app.put('/finance/operation/sales-basis', { preHandler: manage }, async (req) => {
+    const b = parse(z.object({ salesBasis: z.enum(['recebido', 'relatorio']) }), req.body);
+    return op.setSalesBasis(actorOf(req), b.salesBasis);
+  });
   // Faturamento diário do caixa (relatório do PDV) — base de vendas da análise
   const revBody = z.object({ fileName: z.string().trim().max(200).nullable().optional(), base64: z.string().min(10).max(5 * 1024 * 1024) });
   app.post('/finance/operation/revenue/preview', { preHandler: manage, bodyLimit: 8 * 1024 * 1024 }, async (req) => {
