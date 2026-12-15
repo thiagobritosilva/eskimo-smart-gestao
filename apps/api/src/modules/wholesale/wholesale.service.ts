@@ -1,3 +1,4 @@
+import { LOCATIONS_WITH_STOCK_SQL } from '../stock/freezer-first.js';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { requireOwnerActor } from '../../lib/actor.js';
 import { writeAudit } from '../../lib/audit.js';
@@ -452,9 +453,7 @@ export async function wholesaleOptions() {
   const [products, locations, accounts, methods] = await Promise.all([
     db.query(`SELECT p.id, p.internal_code, p.barcode, p.brand, p.name, p.unit_code, p.sale_price::text, (p.ncm IS NOT NULL AND p.cfop IS NOT NULL AND p.tax_code IS NOT NULL) AS fiscal_ok
               FROM products p WHERE p.is_active ORDER BY p.name`),
-    db.query(`SELECT l.id, l.code, l.name, l.kind, coalesce(json_object_agg(b.product_id, b.q) FILTER (WHERE b.product_id IS NOT NULL), '{}') AS stock
-              FROM locations l LEFT JOIN (SELECT location_id, product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances GROUP BY 1, 2) b ON b.location_id = l.id
-              GROUP BY l.id ORDER BY (l.kind = 'central') DESC, l.sort_order, l.code`),
+    db.query(LOCATIONS_WITH_STOCK_SQL),
     db.query(`SELECT id, name, kind FROM financial_accounts WHERE is_active ORDER BY name`),
     db.query(`SELECT code, name FROM payment_methods WHERE is_active ORDER BY name`),
   ]);

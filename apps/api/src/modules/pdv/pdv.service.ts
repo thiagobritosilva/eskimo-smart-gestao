@@ -1,3 +1,4 @@
+import { expandCentral } from '../stock/freezer-first.js';
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
 import { getPool, withTransaction } from '../../db/pool.js';
@@ -284,6 +285,8 @@ export async function allocateSale(db: Db, actor: Actor, saleId: string): Promis
   // Distribui pela ordem de prioridade das localizações da regra
   const lines: { productId: string; quantity: string; fromLocationId: string }[] = [];
   for (const [productId, n] of needByProduct) {
+    // "estoque central" = total dos freezers: sai dos freezers e, por último, do saldo antigo do central
+    n.locations = await expandCentral(db, n.locations);
     let remaining = Math.round(n.qty * 1000);
     const { rows: avail } = await db.query<{ location_id: string; q: string }>(
       `SELECT location_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances

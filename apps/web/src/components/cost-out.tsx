@@ -103,7 +103,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
       <p className="-mt-2 text-xs text-slate-500">{MOTIVES[motive].hint}</p>
       <Field label="Sai do estoque de">
         <select className="input" value={loc?.id ?? ''} onChange={(e) => setLocationId(e.target.value)}>
-          {o.locations.map((l) => <option key={l.id} value={l.id}>{l.code} — {l.name}</option>)}
+          {o.locations.map((l) => <option key={l.id} value={l.id}>{l.kind === 'central' ? 'Todos os freezers (estoque central)' : `${l.code} — ${l.name}`}</option>)}
         </select>
       </Field>
       <div className="space-y-2">

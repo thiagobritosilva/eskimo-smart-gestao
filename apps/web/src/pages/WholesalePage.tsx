@@ -413,7 +413,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Sai do estoque de">
           <select className="input" value={loc?.id ?? ''} onChange={(e) => setLocationId(e.target.value)}>
-            {o.locations.map((l) => <option key={l.id} value={l.id}>{l.code} — {l.name}</option>)}
+            {o.locations.map((l) => <option key={l.id} value={l.id}>{l.kind === 'central' ? 'Todos os freezers (estoque central)' : `${l.code} — ${l.name}`}</option>)}
           </select>
         </Field>
         <div className="grid grid-cols-2 gap-2">

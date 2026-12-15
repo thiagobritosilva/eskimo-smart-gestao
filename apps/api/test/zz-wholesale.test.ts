@@ -51,7 +51,10 @@ let clientPJ: string;
 let companyBefore: unknown;
 const call = (cookie: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: unknown) =>
   app.inject({ method, url: `/api${url}`, payload: payload as Record<string, unknown>, headers: { cookie } });
-const stockAt = async (loc: string) => Number((await getPool().query(`SELECT coalesce(sum(quantity), 0)::text AS q FROM stock_balances WHERE product_id = $1 AND location_id = $2`, [prod, loc])).rows[0]?.q ?? 0);
+// "estoque central" = total dos freezers (+ saldo antigo do central): a saída pelo central sai dos freezers
+const stockAt = async (loc: string) => Number((await getPool().query(
+  `SELECT coalesce(sum(b.quantity), 0)::text AS q FROM stock_balances b JOIN locations l ON l.id = b.location_id
+   WHERE b.product_id = $1 AND (b.location_id = $2 OR ($2 = $3 AND l.kind = 'freezer'))`, [prod, loc, central])).rows[0]?.q ?? 0);
 const addDays = (n: number) => new Date(Date.now() + n * 86400000 - 3 * 3600000).toISOString().slice(0, 10);
 const resetFiscal = async () => {
   await getPool().query(`UPDATE app_settings SET value = '{"provider":"focusnfe","environment":"homologacao","enabled":false,"series":null,"regime":null}' WHERE key = 'fiscal.config'`);
@@ -97,7 +100,7 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     expect((await call(gerente.cookie, 'GET', '/wholesale/sales')).statusCode).toBe(200);
     const o = (await call(gerente.cookie, 'GET', '/wholesale/options')).json();
     expect(o.products.find((p: { id: string }) => p.id === prod)).toMatchObject({ fiscal_ok: true, sale_price: '5.00' });
-    expect(Number(o.locations.find((l: { id: string }) => l.id === central).stock[prod])).toBe(200);
+    expect(Number(o.locations.find((l: { id: string }) => l.id === central).stock[prod])).toBe(await stockAt(central)); // central = total dos freezers
     expect(o.accounts.some((a: { id: string }) => a.id === accountId)).toBe(true);
   });
 

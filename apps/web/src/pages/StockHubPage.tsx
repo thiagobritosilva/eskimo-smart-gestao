@@ -139,19 +139,7 @@ function CentralPendingBanner({ onOpen }: { onOpen: () => void }) {
 
 function CentralZeroForm({ onDone }: { onDone: (msg: string) => void }) {
   const qc = useQueryClient();
-  const { can } = useAuth();
   const q = useCentralPending(true);
-  const locations = useLocations();
-  // caixas que vendem só do central passam a vender dos freezers (na ordem do cadastro) e, por último, do central
-  const fixTerminals = useMutation({
-    mutationFn: async () => {
-      const freezers = (locations.data ?? []).filter((l) => l.kind === 'freezer' && l.status !== 'inativo').map((l) => l.id);
-      const central = (locations.data ?? []).find((l) => l.kind === 'central')?.id;
-      const ids = [...freezers, ...(central ? [central] : [])];
-      for (const t of q.data?.terminalsOnlyCentral ?? []) await api.patch(`/pos/terminals/${t.id}`, { locationIds: ids });
-    },
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['central-pending'] }); void qc.invalidateQueries({ queryKey: ['pos'] }); },
-  });
   const [sel, setSel] = useState<Set<string> | null>(null);
   const [reason, setReason] = useState('Contagem dos freezers: produto não estava em nenhum freezer');
   const [confirming, setConfirming] = useState(false);
@@ -172,15 +160,6 @@ function CentralZeroForm({ onDone }: { onDone: (msg: string) => void }) {
   return (
     <div className="space-y-3 text-sm">
       <p className="text-slate-600">Estes produtos ainda têm saldo no <b>{q.data!.centralName}</b>. Marque os que <b>não</b> existem mais lá — o saldo deles no central vai a zero. Os desmarcados ficam como estão.</p>
-      {q.data!.terminalsOnlyCentral.length > 0 && (
-        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900">
-          <p><b>Atenção:</b> {q.data!.terminalsOnlyCentral.map((t) => `${t.name} (${t.code})`).join(', ')} {q.data!.terminalsOnlyCentral.length > 1 ? 'dão' : 'dá'} baixa das vendas <b>só no estoque central</b>. Com o central zerado, a baixa dessas vendas ficaria pendente.</p>
-          {can('pos.manage') ? (
-            <button className="btn-secondary mt-2 py-1 text-xs" disabled={fixTerminals.isPending || !locations.data} onClick={() => fixTerminals.mutate()}>Fazer o caixa dar baixa nos freezers (e no central por último)</button>
-          ) : <p className="mt-1 text-xs">Peça ao proprietário ou gerente para abrir esta tela e ajustar o caixa antes de zerar.</p>}
-          {fixTerminals.error && <p className="mt-1 text-xs">{errorMessage(fixTerminals.error)}</p>}
-        </div>
-      )}
       <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-200">
         <table className="min-w-full divide-y divide-slate-100">
           <thead className="sticky top-0 bg-slate-50"><tr>

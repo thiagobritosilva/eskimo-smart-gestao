@@ -5,7 +5,7 @@ import { AlertTriangle, CheckCircle2, FileCode2, PackagePlus, Upload } from 'luc
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { formatDate, formatMoney, toDecimal } from '../lib/format';
-import { ProductPicker, useActiveProducts } from './stock';
+import { locationLabel, ProductPicker, useActiveProducts, useLocations } from './stock';
 import { Alert, Field, Spinner } from './ui';
 
 interface Prod { id: string; name: string; internal_code: string; barcode: string | null; unit_code: string; sale_price: string | null }
@@ -38,6 +38,10 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
   const [payable, setPayable] = useState(true);
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<Result | null>(null);
+  // a mercadoria da nota entra no freezer onde foi guardada (o estoque central é a soma dos freezers)
+  const locations = useLocations();
+  const freezers = (locations.data ?? []).filter((l) => l.kind === 'freezer' && l.status !== 'inativo');
+  const [toLocationId, setToLocationId] = useState('');
 
   const load = useMutation({
     mutationFn: async (f: File) => {
@@ -64,10 +68,11 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
         };
       }),
       payable: payable ? { generate: true } : { generate: false, reason },
+      toLocationId,
     }),
     onSuccess: (r) => {
       setResult(r);
-      for (const k of ['products', 'stock', 'purchases', 'fin', 'alerts', 'purchase-receipts']) void qc.invalidateQueries({ queryKey: [k] });
+      for (const k of ['products', 'stock', 'purchases', 'fin', 'alerts', 'purchase-receipts', 'locations', 'balances', 'freezer-totals', 'central-pending']) void qc.invalidateQueries({ queryKey: [k] });
     },
   });
   const set = (line: number, patch: Partial<Decision>) => setDec((d) => ({ ...d, [line]: { ...d[line]!, ...patch } }));
@@ -190,6 +195,16 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
       <p className="text-xs text-slate-500">Frete, impostos (ST/IPI) e descontos da nota são rateados no custo dos produtos. Produtos já cadastrados não têm nome, preço nem código alterados — só recebem a entrada de estoque e o custo médio é recalculado.</p>
 
       <div className="rounded-xl border border-slate-200 p-3">
+        <Field label="Em qual freezer a mercadoria foi guardada? *">
+          <select className="input" value={toLocationId} onChange={(e) => setToLocationId(e.target.value)} aria-label="Freezer de destino">
+            <option value="">Selecione o freezer…</option>
+            {freezers.map((l) => <option key={l.id} value={l.id}>{locationLabel(l)}</option>)}
+          </select>
+        </Field>
+        <p className="mt-1 text-xs text-slate-500">Guardou em mais de um freezer? Lance no principal e use <b>Transferir</b> na página do freezer.</p>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 p-3">
         <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={payable} onChange={(e) => setPayable(e.target.checked)} /> Gerar conta a pagar ao fornecedor</label>
         {payable ? (
           <div className="mt-2 text-sm text-slate-600">
@@ -205,7 +220,7 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
       {commit.error && <Alert>{errorMessage(commit.error)}</Alert>}
       <div className="flex justify-end gap-2">
         <button className="btn-secondary" onClick={() => { setPreview(null); setXml(null); }}>Escolher outro arquivo</button>
-        <button className="btn-primary" disabled={blocked || commit.isPending || missingLink || (!payable && reason.trim().length < 3)} onClick={() => commit.mutate()}>
+        <button className="btn-primary" disabled={blocked || commit.isPending || missingLink || !toLocationId || (!payable && reason.trim().length < 3)} onClick={() => commit.mutate()}>
           {commit.isPending ? 'Lançando…' : 'Confirmar entrada'}
         </button>
       </div>

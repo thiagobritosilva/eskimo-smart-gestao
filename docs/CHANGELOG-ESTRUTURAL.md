@@ -979,3 +979,14 @@ com impacto e estratégia de preservação de dados.
   freezers está (custo oculto para quem não vê custo). O cartão e a página do central mostram esse total; o que está só no central
   aparece à parte, com link para revisar e zerar.
 - **Impacto:** nenhuma tabela alterada; nada é apagado.
+
+## (sem migração) — Saídas e entradas pelos freezers (2026-12-15)
+- **Saídas (caixa, iFood, venda a cliente, baixa a preço de custo):** onde o local é o "estoque central", a baixa sai dos freezers
+  na ordem do cadastro e, por último, do saldo antigo do central (`expandCentral`/`distributeOut` em `stock/freezer-first.ts`).
+  Locais já escolhidos (um freezer específico, carrinho) não mudam. Falta de saldo continua bloqueando, com mensagem clara.
+- **Telas de venda a cliente e baixa a custo:** a opção do central aparece como "Todos os freezers (estoque central)" e o saldo
+  mostrado é o total dos freezers.
+- **Entradas (recebimento de pedido e importação de NF-e):** a tela exige escolher em qual freezer a mercadoria foi guardada.
+  A API mantém o destino padrão para integrações antigas.
+- **Testes antigos ajustados:** onde mediam "o estoque central", passam a medir o total (central + freezers), que é a nova regra.
+- **Impacto:** nenhuma tabela alterada; histórico intacto.

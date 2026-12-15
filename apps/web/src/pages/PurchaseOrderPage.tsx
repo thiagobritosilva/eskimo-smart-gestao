@@ -32,7 +32,8 @@ function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void
       line: l, include: true, quantity: fromDecimal(l.remaining_qty), unitPrice: fromDecimal(l.unit_cost ?? '0'), expiryDate: '', lotCode: '',
     })),
   );
-  const central = locations.data?.find((l) => l.kind === 'central');
+  // picolé e sorvete ficam sempre num freezer: a mercadoria entra no freezer onde foi guardada (o central é a soma deles)
+  const freezers = (locations.data ?? []).filter((l) => l.kind === 'freezer' && l.status !== 'inativo');
   const [f, setF] = useState({
     invoiceNumber: '', invoiceSeries: '', invoiceKey: '', invoiceDate: todayYMD(), freight: '', otherCosts: '', discount: '', invoiceAmount: '',
     toLocationId: '', receivedAt: '', notes: '',
@@ -52,7 +53,7 @@ function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void
       invoiceNumber: f.invoiceNumber, invoiceSeries: f.invoiceSeries || null, invoiceKey: f.invoiceKey.replace(/\D/g, '') || null,
       invoiceDate: f.invoiceDate || null, freight: toDecimal(f.freight) || null, otherCosts: toDecimal(f.otherCosts) || null,
       discount: toDecimal(f.discount) || null, invoiceAmount: (invoice / 100).toFixed(2),
-      toLocationId: f.toLocationId || central?.id || null, receivedAt: localToIso(f.receivedAt), notes: f.notes || null,
+      toLocationId: f.toLocationId || null, receivedAt: localToIso(f.receivedAt), notes: f.notes || null,
       lines: included.map((r) => ({
         orderLineId: r.line.id, quantity: toDecimal(r.quantity), unitPrice: toDecimal(r.unitPrice),
         expiryDate: r.line.tracks_expiry ? r.expiryDate || null : null, lotCode: r.line.tracks_expiry ? r.lotCode || null : null,
@@ -129,9 +130,11 @@ function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void
       <section className="grid gap-3 sm:grid-cols-2">
         <div>
           <h3 className="mb-2 text-sm font-semibold text-ink-900">4. Destino da mercadoria</h3>
-          <select className="input" value={f.toLocationId || central?.id || ''} onChange={set('toLocationId')}>
-            {locations.data?.filter((l) => l.status !== 'inativo').map((l) => <option key={l.id} value={l.id}>{locationLabel(l)}</option>)}
+          <select className="input" required value={f.toLocationId} onChange={set('toLocationId')} aria-label="Freezer de destino">
+            <option value="">Em qual freezer a mercadoria foi guardada?</option>
+            {freezers.map((l) => <option key={l.id} value={l.id}>{locationLabel(l)}</option>)}
           </select>
+          <p className="mt-1 text-xs text-slate-500">Guardou em mais de um freezer? Lance aqui no principal e use <b>Transferir</b> na página do freezer.</p>
         </div>
         <div>
           <h3 className="mb-2 text-sm font-semibold text-ink-900">5. Conta a pagar</h3>

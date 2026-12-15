@@ -1,3 +1,4 @@
+import { LOCATIONS_WITH_STOCK_SQL, distributeOut, expandCentral } from '../stock/freezer-first.js';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { requireOwnerActor } from '../../lib/actor.js';
 import { writeAudit } from '../../lib/audit.js';
@@ -80,9 +81,14 @@ export async function createCostOut(actor: Actor, input: CostOutInput) {
     // sem pagamento (só retirada/brinde): apenas a saída do estoque ao custo
     if (input.kind !== 'venda_custo' && !input.payment) {
       const reason = [input.kind === 'brinde' ? PURPOSE_LABEL[input.purpose!] : 'Retirada/consumo dos sócios', who, notes].filter(Boolean).join(' — ');
+      // estoque central = total dos freezers: a baixa sai dos freezers (e, por último, do saldo antigo do central)
+      const from = await expandCentral(db as never, [loc.id]);
+      const outLines = from.length === 1
+        ? lines.map((l) => ({ productId: l.p.id, quantity: l.qty, fromLocationId: loc.id }))
+        : (await Promise.all(lines.map((l) => distributeOut(db as never, { id: l.p.id, name: l.p.name }, l.qty, from)))).flat();
       const mv = await createMovement(db as never, owner, {
         type: input.kind, reason, referenceDoc: 'Baixa a preço de custo', idempotencyKey: `custo:${input.idempotencyKey}`,
-        lines: lines.map((l) => ({ productId: l.p.id, quantity: l.qty, fromLocationId: loc.id })),
+        lines: outLines,
       }, { skipPermission: true });
       const total = (await db.query<{ t: string }>('SELECT coalesce(round(sum(quantity * unit_cost), 2), 0)::text AS t FROM stock_movement_lines WHERE movement_id = $1', [mv.id])).rows[0]!.t;
       const id = (await db.query<{ id: string }>(
@@ -277,9 +283,7 @@ export async function costOutOptions() {
   const db = getPool();
   const [products, locations, accounts, methods, terminals, owners] = await Promise.all([
     db.query(`SELECT id, internal_code, barcode, brand, name, unit_code, round(avg_cost, 2)::text AS avg_cost, sale_price::text FROM products WHERE is_active ORDER BY name`),
-    db.query(`SELECT l.id, l.code, l.name, l.kind, coalesce(json_object_agg(b.product_id, b.q) FILTER (WHERE b.product_id IS NOT NULL), '{}') AS stock
-              FROM locations l LEFT JOIN (SELECT location_id, product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances GROUP BY 1, 2) b ON b.location_id = l.id
-              GROUP BY l.id ORDER BY (l.kind = 'central') DESC, l.sort_order, l.code`),
+    db.query(LOCATIONS_WITH_STOCK_SQL),
     db.query(`SELECT id, name FROM financial_accounts WHERE is_active ORDER BY name`),
     db.query(`SELECT code, name FROM payment_methods WHERE is_active ORDER BY name`),
     db.query(`SELECT t.id, t.code, t.name, s.number::text AS session_number, u.name AS opened_by_name

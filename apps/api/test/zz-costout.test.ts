@@ -31,7 +31,10 @@ let companyBefore: unknown;
 const SOCIO = 'Usuário PROPRIETARIO'; // nome do sócio (Proprietário) criado pelos testes
 const call = (cookie: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: unknown) =>
   app.inject({ method, url: `/api${url}`, payload: payload as Record<string, unknown>, headers: { cookie } });
-const stockAt = async (loc: string, p = prod) => Number((await getPool().query(`SELECT coalesce(sum(quantity), 0)::text AS q FROM stock_balances WHERE product_id = $1 AND location_id = $2`, [p, loc])).rows[0].q);
+// "estoque central" = total dos freezers (+ saldo antigo do central): a saída pelo central sai dos freezers
+const stockAt = async (loc: string, p = prod) => Number((await getPool().query(
+  `SELECT coalesce(sum(b.quantity), 0)::text AS q FROM stock_balances b JOIN locations l ON l.id = b.location_id
+   WHERE b.product_id = $1 AND (b.location_id = $2 OR ($2 = $3 AND l.kind = 'freezer'))`, [p, loc, central])).rows[0].q);
 const resetFiscal = async () => {
   await getPool().query(`UPDATE app_settings SET value = '{"provider":"focusnfe","environment":"homologacao","enabled":false,"series":null,"regime":null}' WHERE key = 'fiscal.config'`);
   await getPool().query(`DELETE FROM fiscal_secrets`);
