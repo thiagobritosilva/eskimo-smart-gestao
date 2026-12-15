@@ -1097,3 +1097,12 @@ com impacto e estratégia de preservação de dados.
 - **Ajuste (mesma data):** a marcação passou a ser "Pix dele para a empresa é venda?" — cobre também o sócio que paga, por
   Pix, o que consome na loja (é venda como a de qualquer cliente). No extrato: "Vendas — Pix de <sócio> (sócio)". Um aporte de
   verdade desse sócio pode ser ajustado na própria linha ("Resolver" › categoria Aporte de sócios).
+
+## 0069_conferencia_saldo_real — conferir com o saldo real (2026-12-15)
+- **O quê:** `finance_reality_checks` (imutável). Em "Entradas e saídas", o Proprietário informa numa data o que existe de
+  verdade: saldo real de cada conta, outros valores fora do sistema (ex.: gaveta, conta não cadastrada), a receber e dívidas
+  reais. Posição real = saldos + a receber − dívidas (a empresa começou com R$ 0).
+- **Comparação na mesma fotografia:** saldo de cada conta no sistema NA DATA (saldo inicial + movimentos até a data), posição da
+  operação calculada pelo sistema na data (a análise passou a aceitar uma data-limite), a receber e a pagar do sistema;
+  diferença "a explicar" por conta e no total. Aportes/retiradas do período e a base das vendas ficam registrados.
+- **Garantias:** não cria nem altera lançamento; data entre o início da operação e hoje; só o Proprietário registra; auditado.

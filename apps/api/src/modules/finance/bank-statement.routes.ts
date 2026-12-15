@@ -7,6 +7,7 @@ import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './bank-statement.service.js';
 import * as op from './operation.service.js';
 import * as rev from './pdv-revenue.service.js';
+import * as reality from './reality.service.js';
 
 const money = z.union([z.string(), z.number()]).transform((v) => String(v).trim())
   .refine((v) => /^\d{1,12}(\.\d{1,2})?$/.test(v), 'Valor monetário inválido.');
@@ -111,6 +112,23 @@ export async function bankStatementRoutes(app: FastifyInstance) {
   app.put('/finance/operation/sales-basis', { preHandler: manage }, async (req) => {
     const b = parse(z.object({ salesBasis: z.enum(['recebido', 'relatorio']) }), req.body);
     return op.setSalesBasis(actorOf(req), b.salesBasis);
+  });
+  // Conferência com o saldo real (Proprietário)
+  app.get('/finance/operation/reality', { preHandler: view }, async () => reality.listRealityChecks());
+  app.get('/finance/operation/reality/form', { preHandler: view }, async (req) => {
+    const q = parse(z.object({ date: z.string().date() }), req.query);
+    return reality.realityForm(q.date);
+  });
+  const money = z.string().trim().regex(/^-?\d{1,12}(\.\d{1,2})?$/, 'Valor inválido.');
+  app.post('/finance/operation/reality', { preHandler: manage }, async (req) => {
+    const b = parse(z.object({
+      date: z.string().date(),
+      accounts: z.array(z.object({ accountId: uuidSchema, real: money })).max(50),
+      extras: z.array(z.object({ label: z.string().trim().min(2).max(80), amount: money })).max(10).default([]),
+      receivable: money.default('0'), debts: money.default('0'),
+      notes: z.string().trim().max(500).nullable().optional(),
+    }), req.body);
+    return reality.saveRealityCheck(actorOf(req), b);
   });
   // Faturamento diário do caixa (relatório do PDV) — base de vendas da análise
   const revBody = z.object({ fileName: z.string().trim().max(200).nullable().optional(), base64: z.string().min(10).max(5 * 1024 * 1024) });

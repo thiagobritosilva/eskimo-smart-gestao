@@ -116,13 +116,14 @@ const addTo = (m: Map<string, Sum>, label: string, cents: number) => {
 };
 const list = (m: Map<string, Sum>) => [...m.values()].sort((a, b) => b.cents - a.cents).map((s) => ({ label: s.label, total: fromCents(s.cents), count: s.count }));
 
-export async function analysis(g: Granularity) {
+export async function analysis(g: Granularity, until?: string) {
   const db = getPool();
   const cfg = await getConfig(db);
   const start = cfg.startDate ?? null;
   const basis: SalesBasis = cfg.salesBasis ?? 'recebido';
   const byReport = basis === 'relatorio';
-  const today = todaySP();
+  // `until`: calcula como se hoje fosse essa data (usado na conferência com o saldo real)
+  const today = until && until < todaySP() ? until : todaySP();
   if (!start) return { configured: false as const, today };
 
   const txs = (await db.query<TxRow>(

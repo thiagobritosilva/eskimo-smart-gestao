@@ -8,6 +8,7 @@ import { formatDate, formatDateTime, formatMoney } from '../lib/format';
 import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, Spinner } from './ui';
 import { toBase64 } from './bank-statement';
+import { RealityCheckCard } from './reality-check';
 
 /**
  * Entradas e saídas da OPERAÇÃO desde a data em que a empresa foi assumida (caixa 0, dívidas 0), em blocos.
@@ -69,6 +70,8 @@ export function OperationTab() {
       )}
 
       {importing && <RevenueImport onClose={() => setImporting(false)} />}
+
+      <RealityCheckCard canEdit={isOwner} />
 
       <SalesBasis basis={d.salesBasis} canEdit={isOwner} />
 
