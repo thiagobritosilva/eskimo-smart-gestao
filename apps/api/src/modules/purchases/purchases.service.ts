@@ -1,3 +1,4 @@
+import { reorderReport } from '../stock/reorder.js';
 import { randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { getPool, withTransaction } from '../../db/pool.js';
@@ -627,36 +628,15 @@ export async function productPurchaseHistory(productId: string) {
 }
 
 /**
- * Sugestão de compra: produtos ativos abaixo do mínimo. Quantidade sugerida = máximo (ou 2× mínimo) − saldo − já pedido,
- * arredondada para caixas fechadas quando houver "quantidade por caixa". Mostra o consumo dos últimos 30 dias como referência.
- * Não inventa demanda: sem estoque mínimo cadastrado, o produto não aparece.
+ * Sugestão de compra: os produtos "em falta" ou "comprar" do relatório de reposição (stock/reorder.ts) — picolé e sorvete usam
+ * o mínimo da regra de alerta (padrão 300/10) ou o do cadastro, o que for maior. Quantidade sugerida = máximo (ou 2× mínimo)
+ * − saldo − já pedido, arredondada para caixas fechadas. Não inventa demanda: sem mínimo (regra ou cadastro) o produto não aparece.
  */
 export async function purchaseSuggestions() {
-  const { rows } = await getPool().query(
-    `WITH stock AS (SELECT product_id, sum(quantity) AS q FROM stock_balances GROUP BY 1),
-          pending AS (SELECT l.product_id, sum(l.quantity - l.received_qty) AS q FROM purchase_order_lines l
-                      JOIN purchase_orders o ON o.id = l.order_id WHERE o.status IN ('rascunho', 'enviado', 'recebido_parcial') GROUP BY 1),
-          out30 AS (SELECT x.product_id, sum(x.quantity) AS q FROM stock_movement_lines x JOIN stock_movements m ON m.id = x.movement_id
-                    WHERE m.movement_type IN ('saida_venda', 'perda', 'avaria', 'vencido', 'retirada_socio', 'brinde') AND m.occurred_at >= now() - interval '30 days' GROUP BY 1),
-          last AS (SELECT DISTINCT ON (rl.product_id) rl.product_id, r.supplier_id, s.name AS supplier_name, rl.unit_price, r.received_at
-                   FROM purchase_receipt_lines rl JOIN purchase_receipts r ON r.id = rl.receipt_id JOIN suppliers s ON s.id = r.supplier_id
-                   WHERE r.reversed_at IS NULL ORDER BY rl.product_id, r.received_at DESC)
-     SELECT p.id AS product_id, p.internal_code, p.name AS product_name, p.unit_code, p.qty_per_box::text,
-            coalesce(st.q, 0)::text AS stock_qty, p.min_stock::text, p.max_stock::text, coalesce(pe.q, 0)::text AS pending_qty,
-            coalesce(o.q, 0)::text AS out_30d,
-            greatest(coalesce(p.max_stock, p.min_stock * 2) - coalesce(st.q, 0) - coalesce(pe.q, 0), 0)::text AS need_qty,
-            CASE WHEN p.qty_per_box > 0
-                 THEN (ceil(greatest(coalesce(p.max_stock, p.min_stock * 2) - coalesce(st.q, 0) - coalesce(pe.q, 0), 0) / p.qty_per_box) * p.qty_per_box)::text
-                 ELSE ceil(greatest(coalesce(p.max_stock, p.min_stock * 2) - coalesce(st.q, 0) - coalesce(pe.q, 0), 0))::text END AS suggested_qty,
-            last.supplier_id AS last_supplier_id, last.supplier_name AS last_supplier_name, last.unit_price::text AS last_unit_price,
-            coalesce(last.unit_price, p.cost_price)::text AS reference_cost
-     FROM products p
-     LEFT JOIN stock st ON st.product_id = p.id
-     LEFT JOIN pending pe ON pe.product_id = p.id
-     LEFT JOIN out30 o ON o.product_id = p.id
-     LEFT JOIN last ON last.product_id = p.id
-     WHERE p.is_active AND p.min_stock IS NOT NULL AND coalesce(st.q, 0) < p.min_stock
-     ORDER BY last.supplier_name NULLS LAST, p.name`,
-  );
-  return rows.filter((r) => Number(r.suggested_qty) > 0);
+  // mesma regra do relatório de reposição do estoque (picolé/sorvete com limite da loja; demais pelo mínimo do cadastro)
+  const r = await reorderReport();
+  return r.rows
+    .filter((x) => (x.status === 'falta' || x.status === 'comprar') && Number(x.suggested_qty) > 0)
+    .map((x) => ({ ...x, min_stock: x.min_used }))
+    .sort((a, b) => (a.last_supplier_name ?? '\uffff').localeCompare(b.last_supplier_name ?? '\uffff', 'pt-BR') || a.product_name.localeCompare(b.product_name, 'pt-BR'));
 }

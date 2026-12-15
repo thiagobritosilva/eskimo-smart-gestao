@@ -11,6 +11,7 @@ import { centralPending, setQuantity, zeroCentral, zeroCentralIn } from './corre
 import * as inventory from './inventory.service.js';
 import * as pdvInventory from './pdv-inventory.import.js';
 import * as q from './stock.queries.js';
+import * as reorder from './reorder.js';
 import { createMovement, MOVEMENT_TYPES, reverseMovement, TYPE_RULES } from './stock.service.js';
 
 const idParams = z.object({ id: uuidSchema });
@@ -28,6 +29,26 @@ const lineSchema = z.object({
 });
 
 export async function stockRoutes(app: FastifyInstance) {
+  // Relatório de reposição: inventário de todos os produtos + alerta de compra (picolé < 300, sorvete < 10 — ajustáveis)
+  app.get('/stock/reorder', { preHandler: requirePermission('stock.view') }, async (req) => {
+    const r = await reorder.reorderReport();
+    if (!hasPermission(req, 'products.view_cost')) r.rows = r.rows.map((x) => ({ ...x, last_unit_price: null, reference_cost: null }));
+    return r;
+  });
+  app.get('/stock/reorder/xlsx', { preHandler: requirePermission('stock.view') }, async (_req, reply) => {
+    const buf = await reorder.reorderXlsx();
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', `attachment; filename="reposicao-estoque-${day}.xlsx"`);
+    return reply.send(buf);
+  });
+  app.put('/stock/reorder/settings', { preHandler: requirePermission('stock.view') }, async (req) => {
+    const b = parse(z.object({
+      picole: z.number().int().min(0).max(100000), sorvete: z.number().int().min(0).max(100000), nearPercent: z.number().int().min(0).max(200),
+    }), req.body);
+    return reorder.saveSettings(actorOf(req), b);
+  });
+
   const cost = (req: Parameters<typeof hasPermission>[0]) => hasPermission(req, 'products.view_cost');
 
   app.get('/stock/movement-types', { preHandler: requirePermission('stock.view') }, async () =>

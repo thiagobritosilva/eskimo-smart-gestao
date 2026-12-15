@@ -1046,3 +1046,16 @@ com impacto e estratégia de preservação de dados.
   fechar de novo exige o motivo. Avisa quando há lançamentos do extrato do banco do período ainda pendentes.
 - **Configuração:** `app_settings` chave `finance.operation` (data de início), alterável só pelo Proprietário (auditado).
 - **Impacto:** somente tabela nova; nenhum lançamento é alterado pelo fechamento.
+
+## Relatório de reposição do estoque (sem migração) — 2026-12-15
+- **O quê:** botão "Relatório de reposição" e aba "Reposição / inventário" no Estoque: todos os produtos ativos com o saldo
+  total (soma de todos os freezers e depósitos), mínimo, já pedido (pedidos de compra abertos), saídas dos últimos 30 dias,
+  sugestão de compra e último fornecedor. Exporta Excel e imprime.
+- **Regra de alerta:** picolé abaixo de 300 un. e sorvete abaixo de 10 un. (padrão; ajustável). Tipo reconhecido pela categoria
+  ou pelo nome (PICOLÉ / SORVETE, POTE, MASSA, BALDE, GELATO). Se o cadastro do produto tiver mínimo próprio maior, vale o maior.
+  Situações: em falta (saldo ≤ 0), comprar (abaixo do mínimo), perto do mínimo (até 20% acima), OK, sem mínimo.
+- **Sugestão:** até o estoque máximo (ou 2× o mínimo) − saldo − já pedido, arredondada para caixa fechada. A "Sugestão de compra"
+  de Compras passou a usar a mesma regra (antes só o mínimo do cadastro).
+- **Configuração:** `app_settings` chave `stock.reorder` {picole, sorvete, nearPercent}; alteração exige `stock.adjust` ou
+  `products.manage` e fica na auditoria. Custos ocultos para quem não tem `products.view_cost`.
+- **Impacto:** nenhuma tabela nova ou alterada; relatório somente leitura.

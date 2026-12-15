@@ -289,7 +289,7 @@ function Suggestions() {
   return (
     <>
       <Alert kind="info">
-        Produtos ativos <strong>abaixo do estoque mínimo</strong>. A sugestão completa até o estoque máximo (ou 2× o mínimo, quando o máximo não está definido), descontando o que já foi pedido e arredondando para caixas fechadas. Produtos sem estoque mínimo cadastrado não aparecem.
+        Produtos <strong>em falta ou abaixo do mínimo</strong> — mesma regra do relatório de reposição do Estoque (picolé e sorvete usam o mínimo da regra de alerta ou o do cadastro, o que for maior). A sugestão completa até o estoque máximo (ou 2× o mínimo, quando o máximo não está definido), descontando o que já foi pedido e arredondando para caixas fechadas. Produtos que não são picolé nem sorvete e não têm mínimo cadastrado não aparecem.
       </Alert>
       {isLoading ? <Spinner /> : !data?.length ? <div className="card mt-3 px-6 py-10 text-center text-sm text-slate-500">Nenhum produto precisa de reposição agora (ou nenhum tem estoque mínimo definido).</div> : (
         <>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, ChevronDown, ChevronRight, FileCheck2, FileCode2, FileText, FileUp, Minus, MoreHorizontal, Pencil, Plus, Scale, Tag, Tags } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, ClipboardList, ChevronRight, FileCheck2, FileCode2, FileText, FileUp, Minus, MoreHorizontal, Pencil, Plus, Scale, Tag, Tags } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
@@ -14,6 +14,7 @@ import { CostOutForm, CostOutList } from '../components/cost-out';
 import { CategoriesManager, FiscalBulk, ImportProducts, ProductForm } from './ProductsPage';
 import { ExpiringTable, MovementsTable } from './StockPage';
 import { InventoryListPage } from './InventoryPages';
+import { StockReorderTab } from '../components/stock-reorder';
 
 const IN_TYPES = ['entrada_compra', 'devolucao_cliente', 'entrada_inicial'];
 const OUT_TYPES = ['perda', 'avaria', 'vencido', 'devolucao_fornecedor', 'saida_venda'];
@@ -26,7 +27,7 @@ type Dialog =
   | { kind: 'transfer' } | { kind: 'correct'; product: Product } | { kind: 'categories' } | { kind: 'fiscal' } | { kind: 'importProducts' }
   | { kind: 'importInventory' } | { kind: 'costOut' } | { kind: 'centralZero' } | null;
 
-type Tab = 'produtos' | 'historico' | 'contagens' | 'validades' | 'custo';
+type Tab = 'produtos' | 'reposicao' | 'historico' | 'contagens' | 'validades' | 'custo';
 
 /** Locais com saldo do produto (abre ao clicar na linha) */
 function useBalances(productId: string | null) {
@@ -327,7 +328,7 @@ export function StockHubPage() {
     ['Importar inventário (PDF/planilha)', FileText, () => setDialog({ kind: 'importInventory' }), can('products.manage') && can('stock.adjust')],
     ['Baixa a preço de custo (sócios)', Tag, () => setDialog({ kind: 'costOut' }), isOwner],
   ];
-  const tabs: [Tab, string][] = [['produtos', 'Produtos e saldos'], ['historico', 'Histórico'], ['contagens', 'Contagens'], ['validades', 'Validades'], ...(isOwner ? [['custo', 'Baixas a custo'] as [Tab, string]] : [])];
+  const tabs: [Tab, string][] = [['produtos', 'Produtos e saldos'], ['reposicao', 'Reposição / inventário'], ['historico', 'Histórico'], ['contagens', 'Contagens'], ['validades', 'Validades'], ...(isOwner ? [['custo', 'Baixas a custo'] as [Tab, string]] : [])];
   return (
     <>
       <PageHeader
@@ -335,6 +336,7 @@ export function StockHubPage() {
         subtitle="Tudo num lugar: saldo, entrada, saída, correção de quantidade e cadastro. Nada é apagado: cada lançamento fica no histórico com motivo e responsável."
         actions={
           <>
+            <button className="btn-secondary text-orange-700" onClick={() => setTab('reposicao')}><ClipboardList className="h-4 w-4" /> Relatório de reposição</button>
             {can('stock.move') && <button className="btn-secondary text-emerald-700" onClick={() => setDialog({ kind: 'in' })}><Plus className="h-4 w-4" /> Entrada</button>}
             {(can('stock.loss') || can('stock.move')) && <button className="btn-secondary text-red-700" onClick={() => setDialog({ kind: 'out' })}><Minus className="h-4 w-4" /> Saída</button>}
             {can('purchases.manage') && <Link to="/compras?importar=nfe" className="btn-secondary"><FileCode2 className="h-4 w-4" /> Chegou NF-e (XML)</Link>}
@@ -361,6 +363,7 @@ export function StockHubPage() {
         ))}
       </div>
       {tab === 'produtos' && <ProductsTab setDialog={(d) => { setMsg(''); setDialog(d); }} initialSearch={busca} />}
+      {tab === 'reposicao' && <StockReorderTab />}
       {tab === 'historico' && <MovementsTable />}
       {tab === 'contagens' && <InventoryListPage embedded />}
       {tab === 'validades' && <ExpiringTable />}

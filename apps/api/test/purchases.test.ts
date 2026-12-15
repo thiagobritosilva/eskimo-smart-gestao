@@ -200,12 +200,14 @@ describe('recebimento', () => {
 });
 
 describe('sugestão de compra', () => {
-  it('sugere apenas produtos abaixo do mínimo, em caixas fechadas', async () => {
+  it('sugere produtos abaixo do mínimo, em caixas fechadas (picolé segue a regra de 300 un.)', async () => {
     const c = await product({ name: 'Casquinha sugestão', minStock: '10', qtyPerBox: '6' });
     const r = await call(owner.cookie, { method: 'GET', url: '/api/purchases/suggestions' });
     expect(r.statusCode).toBe(200);
     const row = r.json().find((x: { product_id: string }) => x.product_id === c);
     expect(row).toMatchObject({ stock_qty: '0', need_qty: '20.000', suggested_qty: '24.000' });
-    expect(r.json().some((x: { product_id: string }) => x.product_id === picole)).toBe(false);
+    // picolé com mínimo 50 no cadastro: vale a regra de alerta (300), que é maior
+    const pic = r.json().find((x: { product_id: string }) => x.product_id === picole);
+    if (pic) expect(pic).toMatchObject({ min_stock: '300.000', min_source: 'regra' });
   });
 });

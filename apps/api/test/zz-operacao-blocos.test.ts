@@ -26,7 +26,8 @@ describe('Entradas e saídas da operação em blocos', () => {
   it('operação: receitas e dívidas separadas dos sócios; fechamento mostra o que mudou depois', async () => {
     expect((await call('PUT', '/api/finance/operation/start', { startDate: '2026-06-01' })).statusCode).toBe(200);
     const get = async () => (await call('GET', '/api/finance/operation?granularity=semana')).json();
-    const blk = (a: { blocks: { from: string }[] }, from: string) => a.blocks.find((b) => b.from === from) as Record<string, string> & { closure: { diffs: unknown[] } | null };
+    type Blk = { [k in 'entradas' | 'saidas' | 'aportes' | 'aPagar' | 'aReceber' | 'novasDividas' | 'posicao']: string } & { closure: { diffs: unknown[] } | null };
+    const blk = (a: { blocks: { from: string }[] }, from: string) => a.blocks.find((b) => b.from === from) as unknown as Blk;
     const base = await get();
     expect(base.configured).toBe(true);
     const b1 = blk(base, '2026-06-01'); const b2 = blk(base, '2026-06-08');
