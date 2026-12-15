@@ -56,7 +56,7 @@ export async function bankStatementRoutes(app: FastifyInstance) {
   });
   app.post('/finance/bank-statements/lines/:id/launch', { preHandler: manage }, async (req) => {
     const { id } = parse(idParams, req.params);
-    const b = parse(z.object({ categoryId: uuidSchema, description: z.string().trim().max(200).nullable().optional() }), req.body);
+    const b = parse(z.object({ categoryId: uuidSchema, description: z.string().trim().max(200).nullable().optional(), partnerId: uuidSchema.nullable().optional() }), req.body);
     return svc.launchLine(actorOf(req), id, b);
   });
   app.post('/finance/bank-statements/launch-many', { preHandler: manage }, async (req) => {

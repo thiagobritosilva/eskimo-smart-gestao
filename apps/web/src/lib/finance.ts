@@ -129,6 +129,7 @@ export const DRE_GROUPS: Record<string, string> = {
   compras_mercadorias: 'Compras de mercadorias (fora do DRE)',
   investimentos: 'Investimentos (fora do DRE)',
   distribuicao_lucros: 'Distribuição de lucros (fora do DRE)',
+  aporte_socios: 'Aporte de sócios (fora do DRE)',
 };
 
 export const TX_KIND: Record<string, string> = {

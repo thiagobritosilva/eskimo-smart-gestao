@@ -39,7 +39,7 @@ const TITLE_STATUS: Record<string, string> = { aberto: 'Em aberto', parcial: 'Pa
 const DRE_GROUP: Record<string, string> = {
   receita_vendas: 'Receita de vendas', outras_receitas: 'Outras receitas', receita_financeira: 'Receitas financeiras', deducoes: 'Deduções',
   despesa_pessoal: 'Pessoal', despesa_ocupacao: 'Ocupação', despesa_comercial: 'Comerciais', despesa_administrativa: 'Administrativas',
-  despesa_manutencao: 'Manutenção', despesa_financeira: 'Despesas financeiras', impostos: 'Impostos', compras_mercadorias: 'Compras de mercadorias',
+  despesa_manutencao: 'Manutenção', despesa_financeira: 'Despesas financeiras', impostos: 'Impostos', compras_mercadorias: 'Compras de mercadorias', aporte_socios: 'Aportes dos sócios',
   investimentos: 'Investimentos', distribuicao_lucros: 'Distribuição de lucros',
 };
 const TZ = `'America/Sao_Paulo'`;

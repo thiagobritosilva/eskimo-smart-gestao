@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePool, getPool } from '../src/db/pool.js';
+import { classify } from '../src/modules/finance/bank-statement.service.js';
 import { asRole, setupApp } from './helpers.js';
 
 /** Extrato fictício no formato do Bradesco (planilha XML) — nenhum dado real. */
@@ -161,6 +162,50 @@ describe('Extrato bancário importado', () => {
 
     // linhas do extrato são imutáveis
     await expect(getPool().query('UPDATE bank_statement_lines SET amount = 1 WHERE account_id = $1', [acc])).rejects.toThrow();
+  });
+
+  it('sócio: Pix do sócio vira aporte (fora do DRE) e entra na aba Sócios; empresa reconhecida pelo nome', async () => {
+    const tag = randomUUID().slice(0, 5).toUpperCase();
+    const pname = `Socio Ficticio ${tag} da Silva`;
+    const p = await call('POST', '/api/finance/partners', { name: pname });
+    expect(p.statusCode, p.body).toBe(201);
+    const acc = (await call('POST', '/api/finance/accounts', { kind: 'banco', name: `Banco Socio ${tag}`, openingBalance: '0.00', openingDate: '2026-01-01' })).json().id;
+    // o banco corta o nome em ~20 letras
+    const cut = `SOCIO FICTICIO ${tag}`.slice(0, 20);
+    const x = bradesco(`77${Math.floor(Math.random() * 99)}/${Math.floor(Math.random() * 900000)}-2`, [
+      ['10/03/2026', `PIX RECEBIDO\nREM: ${cut} 10/03`, '6000001', '2.000,00', '', '2.000,00'],
+      ['11/03/2026', `PIX ENVIADO\nDES: ${cut} 11/03`, '6000002', '', '-500,00', '1.500,00'],
+    ]);
+    expect((await call('POST', '/api/finance/bank-statements/import', { accountId: acc, base64: b64(x) })).statusCode).toBe(200);
+    const data = (await call('GET', `/api/finance/bank-statements/lines?accountId=${acc}&from=2026-03-01&to=2026-03-31`)).json();
+    const [inn, out] = [data.lines[0], data.lines[1]];
+    expect(inn).toMatchObject({ group: 'socio', label: pname, partnerId: p.json().id });
+    expect(out).toMatchObject({ group: 'socio', label: pname });
+    const cats = (await getPool().query("SELECT id, name, dre_group FROM financial_categories WHERE name IN ('Aporte de sócios', 'Retirada de sócios')")).rows;
+    const aporteCat = cats.find((c) => c.name === 'Aporte de sócios');
+    expect(aporteCat.dre_group).toBe('aporte_socios');
+    expect(inn.suggestedCategoryId).toBe(aporteCat.id);
+    expect(out.suggestedCategoryId).toBe(cats.find((c) => c.name === 'Retirada de sócios').id);
+
+    const l = await call('POST', `/api/finance/bank-statements/lines/${inn.id}/launch`, { categoryId: aporteCat.id, partnerId: p.json().id });
+    expect(l.statusCode, l.body).toBe(200);
+    const e = (await getPool().query("SELECT kind, amount::text, occurred_on::text FROM partner_entries WHERE partner_id = $1 AND status = 'ativo'", [p.json().id])).rows;
+    expect(e).toEqual([{ kind: 'aporte', amount: '2000.00', occurred_on: '2026-03-10' }]);
+    // aporte não é receita: fica fora do resultado do DRE
+    const dre = (await call('GET', '/api/finance/dre?from=2026-03-01&to=2026-03-31')).json();
+    expect(JSON.stringify(dre)).toContain('aporte_socios');
+
+    // empresa: primeiro nome distintivo da razão social (ex.: outra conta/razão da mesma empresa)
+    const c = classify({ kind: 'PIX RECEBIDO', counterparty: 'ACMEGLACE SORVETES', direction: 'entrada' }, [], ['ACMEGLACE GLACIER COMERCIO LTDA']);
+    expect(c.group).toBe('transferencia_propria');
+    const P = [{ id: 'p1', name: 'Fulano Brito Silva' }, { id: 'p2', name: 'Beltrano Luiz Azevedo' }];
+    const soc = (cp: string) => classify({ kind: 'PIX RECEBIDO', counterparty: cp, direction: 'entrada' }, [], [], P).partnerId;
+    expect(soc('FULANO BRITO DA SILVA')).toBe('p1');
+    expect(soc('BELTRANO LUIZ AZEVED')).toBe('p2');
+    expect(soc('FULANO SOUZA')).toBeNull();
+    expect(soc('FULANO')).toBeNull();
+    const notCo = classify({ kind: 'PIX RECEBIDO', counterparty: 'COMERCIO DE BALAS', direction: 'entrada' }, [], ['COMERCIO GLACIER LTDA']);
+    expect(notCo.group).toBe('pix_cliente');
   });
 
   it('lê OFX', async () => {

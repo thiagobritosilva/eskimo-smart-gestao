@@ -1,5 +1,6 @@
 import { getPool, withTransaction, type Queryable } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
+import { requireOwnerActor } from '../../lib/actor.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
 import type { Actor } from '../stock/stock.service.js';
@@ -22,10 +23,11 @@ import { createTitleInDb, settleInDb, transfer } from './finance.service.js';
  */
 
 export const GROUPS: Record<string, { label: string; direction: 'entrada' | 'saida' | 'ambos' }> = {
-  maquininha: { label: 'Maquininhas', direction: 'entrada' },
+  maquininha: { label: 'Maquininhas e Pix das vendas', direction: 'entrada' },
   ifood: { label: 'iFood', direction: 'entrada' },
   pix_cliente: { label: 'Pix de clientes', direction: 'entrada' },
   transferencia_propria: { label: 'Transferências entre contas da empresa', direction: 'ambos' },
+  socio: { label: 'Sócios (aportes e retiradas)', direction: 'ambos' },
   rendimento: { label: 'Rendimentos de aplicação', direction: 'entrada' },
   outras_entradas: { label: 'Outras entradas', direction: 'entrada' },
   aluguel: { label: 'Aluguel', direction: 'saida' },
@@ -49,7 +51,8 @@ export const norm = (s: string | null | undefined) =>
   (s ?? '').normalize('NFD').replace(/\p{Diacritic}/gu, '').toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
 
 export interface Rule { id: string; match: string; group_code: string; label: string | null; category_id: string | null; category_name?: string | null }
-export interface Classified { group: string; groupLabel: string; label: string; categoryId: string | null; ruleId: string | null }
+export interface Classified { group: string; groupLabel: string; label: string; categoryId: string | null; ruleId: string | null; partnerId: string | null }
+export interface Partner { id: string; name: string }
 
 /** Nomes da empresa (para reconhecer transferências entre contas próprias). */
 async function companyNames(db: Queryable): Promise<string[]> {
@@ -63,22 +66,59 @@ async function companyNames(db: Queryable): Promise<string[]> {
   return [...names];
 }
 
+/** Palavras genéricas que não identificam a empresa sozinhas. */
+const GENERIC = new Set(['COMERCIO', 'COMERCIAL', 'INDUSTRIA', 'SORVETES', 'SORVETERIA', 'ALIMENTOS', 'SERVICOS', 'EMPRESA', 'GRUPO', 'DISTRIBUIDORA', 'LTDA', 'EIRELI']);
+function companyMatch(cp: string, company: string[]): boolean {
+  return company.some((c) => {
+    if ((cp.length >= 8 && c.startsWith(cp)) || cp.startsWith(c.slice(0, 16))) return true;
+    const first = c.split(' ')[0] ?? '';
+    return first.length >= 6 && !GENERIC.has(first) && (cp === first || cp.startsWith(`${first} `));
+  });
+}
+
+/** Sócios cadastrados (aba Sócios). O banco corta o nome em ~20 letras e pode trazer/omitir "da", "de"…:
+ *  compara por palavras (mesmo primeiro nome e todas as palavras do nome mais curto presentes no outro;
+ *  a última palavra do extrato pode estar cortada). Nome de uma palavra só: precisa ser idêntico. */
+const CONNECT = new Set(['DA', 'DE', 'DO', 'DAS', 'DOS', 'E']);
+const words = (s: string) => s.split(' ').filter((w) => w && !CONNECT.has(w));
+function partnerMatch(cp: string, partners: Partner[]): Partner | undefined {
+  const c = words(cp);
+  return partners.find((p) => {
+    const n = words(norm(p.name));
+    if (!n.length || !c.length || n[0] !== c[0]) return false;
+    if (n.length === 1) return c.length === 1;
+    const lastCut = c[c.length - 1]!;
+    const hasInCp = (w: string) => c.slice(0, -1).includes(w) || lastCut === w || (w.startsWith(lastCut) && lastCut.length >= 3);
+    if (n.every(hasInCp)) return true; // nome cadastrado (curto) contido no do extrato
+    const cpFull = c.slice(0, -1);
+    return c.length >= 2 && cpFull.every((w) => n.includes(w)) && n.some((w) => w.startsWith(lastCut)); // extrato (cortado) contido no cadastrado
+  });
+}
+
+async function partnersList(db: Queryable): Promise<Partner[]> {
+  return (await db.query<Partner>('SELECT id, name FROM partners WHERE is_active ORDER BY length(name) DESC')).rows;
+}
+
 export function classify(
   l: { kind: string; counterparty: string | null; direction: 'entrada' | 'saida' },
   rules: Rule[],
   company: string[],
+  partners: Partner[] = [],
 ): Classified {
   const cp = norm(l.counterparty);
   const kind = norm(l.kind);
+  const partner = cp ? partnerMatch(cp, partners) : undefined;
   const out = (group: string, label: string, rule?: Rule): Classified => ({
     group, groupLabel: GROUPS[group]?.label ?? group, label, categoryId: rule?.category_id ?? null, ruleId: rule?.id ?? null,
+    partnerId: group === 'socio' ? partner?.id ?? null : null,
   });
   // regra do usuário: a mais específica (maior trecho) vence
   const rule = cp ? rules.filter((r) => cp.startsWith(r.match)).sort((a, b) => b.match.length - a.match.length)[0] : undefined;
   if (rule) return out(rule.group_code, rule.label || titleCase(l.counterparty) || GROUPS[rule.group_code]?.label || rule.group_code, rule);
   if (kind.startsWith('RENTAB')) return out('rendimento', 'Rendimento da aplicação automática');
   if (kind.startsWith('TARIFA')) return out('tarifa', titleCase(l.kind));
-  if (cp && company.some((c) => (cp.length >= 8 && c.startsWith(cp)) || cp.startsWith(c.slice(0, 16)))) return out('transferencia_propria', 'Conta da própria empresa');
+  if (cp && companyMatch(cp, company)) return out('transferencia_propria', 'Conta da própria empresa');
+  if (partner) return out('socio', partner.name);
   if (cp && /\bIFOOD\b/.test(cp)) return out('ifood', 'iFood');
   if (l.direction === 'entrada' && cp) {
     const acq = ACQUIRERS.find(([re]) => re.test(cp));
@@ -228,13 +268,18 @@ async function linesOf(db: Queryable, accountId: string, from: string, to: strin
 
 export async function listLines(accountId: string, from: string, to: string) {
   const db = getPool();
-  const [rules, company, rows] = [await listRulesDb(db), await companyNames(db), await linesOf(db, accountId, from, to)];
+  const [rules, company, partners, rows] = [await listRulesDb(db), await companyNames(db), await partnersList(db), await linesOf(db, accountId, from, to)];
+  const socCats = (await db.query<{ kind: string; id: string }>(
+    `SELECT DISTINCT ON (kind) kind, id FROM financial_categories WHERE is_active AND ((kind = 'receita' AND dre_group = 'aporte_socios') OR (kind = 'despesa' AND dre_group = 'distribuicao_lucros'))
+     ORDER BY kind, (lower(name) IN ('aporte de sócios', 'retirada de sócios')) DESC, created_at`)).rows;
+  const socCat = (d: string) => socCats.find((x) => x.kind === (d === 'entrada' ? 'receita' : 'despesa'))?.id ?? null;
   const lines = rows.map((r) => {
-    const c = classify(r, rules, company);
+    const c = classify(r, rules, company, partners);
+    if (c.group === 'socio' && !c.categoryId) c.categoryId = socCat(r.direction);
     return {
       id: r.id, postedOn: r.posted_on, eventOn: r.event_on, kind: r.kind, counterparty: r.counterparty, detail: r.detail, doc: r.doc,
       direction: r.direction, amount: r.amount, balanceAfter: r.balance_after,
-      group: c.group, groupLabel: c.groupLabel, label: c.label, suggestedCategoryId: c.categoryId, ruleId: c.ruleId,
+      group: c.group, groupLabel: c.groupLabel, label: c.label, suggestedCategoryId: c.categoryId, ruleId: c.ruleId, partnerId: c.partnerId,
       status: r.link_how ? 'no_financeiro' : 'pendente', linkHow: r.link_how, transactionId: r.transaction_id,
       transactionNumber: r.tx_number, transactionDescription: r.tx_description,
     };
@@ -351,12 +396,12 @@ async function ensurePending(db: Queryable, lineId: string) {
 }
 
 /** Lança a linha como receita/despesa já paga (cria a conta e a baixa na data do extrato). */
-export async function launchLine(actor: Actor, lineId: string, input: { categoryId: string; description?: string | null }) {
+export async function launchLine(actor: Actor, lineId: string, input: { categoryId: string; description?: string | null; partnerId?: string | null }) {
   requirePerm(actor, 'finance.manage');
   return withTransaction(async (db) => {
     const line = await ensurePending(db, lineId);
-    const [rules, company] = [await listRulesDb(db), await companyNames(db)];
-    const c = classify(line, rules, company);
+    const [rules, company, partners] = [await listRulesDb(db), await companyNames(db), await partnersList(db)];
+    const c = classify(line, rules, company, partners);
     if (c.group === 'transferencia_propria') throw Errors.businessRule('Transferência entre contas da empresa não é receita nem despesa: use "Transferência entre contas".');
     const key = `extrato:${line.id}`;
     const desc = (input.description?.trim() || c.label || line.kind).slice(0, 200);
@@ -370,6 +415,18 @@ export async function launchLine(actor: Actor, lineId: string, input: { category
     const tx = (await db.query<{ id: string }>('SELECT id FROM financial_transactions WHERE idempotency_key = $1', [`${key}:quitacao`])).rows[0];
     if (!tx) throw Errors.conflict('Não foi possível localizar o lançamento criado.');
     await link(db, actor, line, tx.id, 'lancado');
+    if (input.partnerId) {
+      // Pix do sócio para a empresa: registra também o investimento na aba Sócios (somente o Proprietário)
+      requireOwnerActor(actor, 'Somente o Proprietário registra aportes de sócios.');
+      if (line.direction !== 'entrada') throw Errors.badRequest('Aporte de sócio é uma ENTRADA no banco.');
+      const p = (await db.query<{ is_active: boolean }>('SELECT is_active FROM partners WHERE id = $1', [input.partnerId])).rows[0];
+      if (!p?.is_active) throw Errors.badRequest('Sócio inexistente ou inativo.');
+      const e = await db.query<{ id: string }>(
+        `INSERT INTO partner_entries (kind, partner_id, occurred_on, amount, description, idempotency_key, created_by)
+         VALUES ('aporte', $1, $2, $3, $4, $5, $6) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
+        [input.partnerId, line.event_on, line.amount, `Aporte via banco (extrato ${line.posted_on.split('-').reverse().join('/')}${line.doc ? `, doc ${line.doc}` : ''})`, `${key}:aporte`, actor.userId]);
+      if (e.rows[0]) await writeAudit(db, actor.audit, { action: 'partners.aporte', entity: 'partner_entry', entityId: e.rows[0].id, metadata: { bankLineId: line.id, amount: line.amount } });
+    }
     return { lineId, transactionId: tx.id };
   });
 }

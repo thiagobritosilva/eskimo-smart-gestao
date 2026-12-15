@@ -22,7 +22,7 @@ const idParams = z.object({ id: uuidSchema });
 const dreGroups = [
   'receita_vendas', 'outras_receitas', 'receita_financeira', 'deducoes', 'despesa_pessoal', 'despesa_ocupacao',
   'despesa_comercial', 'despesa_administrativa', 'despesa_manutencao', 'despesa_financeira', 'impostos',
-  'compras_mercadorias', 'investimentos', 'distribuicao_lucros',
+  'compras_mercadorias', 'investimentos', 'distribuicao_lucros', 'aporte_socios',
 ] as const;
 
 const accountSchema = z.object({

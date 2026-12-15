@@ -309,6 +309,7 @@ const GROUP_LABEL: Record<string, string> = {
   compras_mercadorias: 'Compras de mercadorias (vão para o estoque)',
   investimentos: 'Investimentos',
   distribuicao_lucros: 'Distribuição de lucros / retiradas',
+  aporte_socios: 'Aportes dos sócios (entrada de capital)',
 };
 
 interface Line { key: string; label: string; value: string; kind: 'total' | 'group' | 'line'; sign?: 1 | -1 }
@@ -432,7 +433,7 @@ export async function dre(db: Queryable, from: string, to: string) {
   push('impostos', '(−) Impostos', impostos, 'group', -1); details('impostos', -1);
   push('resultado', '= Resultado líquido do período', resultado, 'total');
 
-  const outside = ['compras_mercadorias', 'investimentos', 'distribuicao_lucros']
+  const outside = ['compras_mercadorias', 'investimentos', 'distribuicao_lucros', 'aporte_socios']
     .filter((k) => g(k))
     .map((k) => ({ key: k, label: GROUP_LABEL[k]!, value: fromCents(g(k)) }));
   // retirada de mercadoria pelos sócios: não é despesa da empresa (equivale a distribuição/retirada), fica fora do resultado
@@ -498,10 +499,10 @@ export async function financeSnapshot(db: Queryable, from: string, to: string) {
             (SELECT sum(b.balance)::text FROM financial_account_balances b JOIN financial_accounts a ON a.id = b.account_id WHERE a.kind IN ('banco', 'carteira_digital') AND a.is_active) AS bank,
             (SELECT count(*)::int FROM financial_accounts a WHERE a.kind IN ('banco', 'carteira_digital') AND a.is_active AND a.opening_balance IS NULL) AS bank_unknown_opening,
             (SELECT coalesce(sum(t.total_amount), 0)::text FROM financial_titles t JOIN financial_categories c ON c.id = t.category_id
-              WHERE t.direction = 'pagar' AND t.status <> 'cancelado' AND c.dre_group NOT IN ('compras_mercadorias', 'investimentos', 'distribuicao_lucros')
+              WHERE t.direction = 'pagar' AND t.status <> 'cancelado' AND c.dre_group NOT IN ('compras_mercadorias', 'investimentos', 'distribuicao_lucros', 'aporte_socios')
                 AND t.competence_date = $3::date) AS exp_today,
             (SELECT coalesce(sum(t.total_amount), 0)::text FROM financial_titles t JOIN financial_categories c ON c.id = t.category_id
-              WHERE t.direction = 'pagar' AND t.status <> 'cancelado' AND c.dre_group NOT IN ('compras_mercadorias', 'investimentos', 'distribuicao_lucros')
+              WHERE t.direction = 'pagar' AND t.status <> 'cancelado' AND c.dre_group NOT IN ('compras_mercadorias', 'investimentos', 'distribuicao_lucros', 'aporte_socios')
                 AND t.competence_date BETWEEN $1::date AND $2::date) AS exp_period,
             (SELECT count(*)::int FROM financial_titles WHERE direction = 'pagar' AND status <> 'cancelado') AS exp_titles,
             (SELECT coalesce(sum(i.amount - i.settled), 0)::text FROM financial_installments i JOIN financial_titles t ON t.id = i.title_id WHERE t.direction = 'pagar' AND t.status <> 'cancelado') AS pay_open,
@@ -521,7 +522,7 @@ export async function expensesTrend(db: Queryable, months = 12) {
     `SELECT to_char(t.competence_date, 'YYYY-MM') AS month, c.dre_group, sum(t.total_amount)::text AS v
      FROM financial_titles t JOIN financial_categories c ON c.id = t.category_id
      WHERE t.direction = 'pagar' AND t.status <> 'cancelado' AND t.competence_date >= $1::date
-       AND c.dre_group NOT IN ('compras_mercadorias', 'investimentos', 'distribuicao_lucros')
+       AND c.dre_group NOT IN ('compras_mercadorias', 'investimentos', 'distribuicao_lucros', 'aporte_socios')
      GROUP BY 1, 2 ORDER BY 1`,
     [start],
   );

@@ -1020,3 +1020,15 @@ com impacto e estratégia de preservação de dados.
   devolve a linha para "pendente"); desfazer conferência exige motivo e é auditado; tudo auditado.
 - **Privacidade:** o arquivo do banco não é guardado (só as linhas); nenhum extrato real no repositório (testes com dados fictícios).
 - **Impacto:** somente tabelas novas; nada existente alterado.
+
+## 0065_socios_no_extrato — Extrato do banco: sócios e empresa (2026-12-15)
+- **O quê:** novo grupo do DRE `aporte_socios` (receita que NÃO é resultado: entrada de capital do sócio); categorias
+  "Aporte de sócios" (fora do DRE), "Retirada de sócios" (distribuição de lucros, fora do DRE) e "Pró-labore" (despesa de pessoal),
+  criadas só se não existirem; grupo "Sócios (aportes e retiradas)" no filtro do extrato.
+- **Reconhecimento automático:** Pix de/para quem está cadastrado na aba Sócios vira grupo "Sócios" (nome comparado por palavras:
+  o banco corta o nome e às vezes inclui "da/de"); a razão social da empresa (Configurações) reconhece transferências entre contas
+  próprias também pelo primeiro nome distintivo (ex.: outra razão/nome fantasia da mesma empresa).
+- **Aporte pelo extrato:** ao lançar o Pix do sócio como "Aporte de sócios", o Proprietário pode registrar também o investimento na
+  aba Sócios (mesma operação, auditada, sem duplicar).
+- **Impacto:** CHECKs de `financial_categories` e `bank_counterparty_rules` ampliados (nenhum valor existente deixa de ser aceito);
+  DRE e tendência de despesas passam a manter "aporte de sócios" fora do resultado. Nenhum dado alterado.

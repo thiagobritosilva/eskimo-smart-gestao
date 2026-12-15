@@ -675,7 +675,7 @@ function CategoryRow({ c }: { c: FinCategory }) {
   const [edit, setEdit] = useState(false);
   const [f, setF] = useState({ name: c.name, dreGroup: c.dre_group, isActive: c.is_active });
   const m = useMutation({ mutationFn: () => api.patch(`/finance/categories/${c.id}`, { kind: c.kind, ...f }), onSuccess: () => { invalidateFinance(qc); setEdit(false); } });
-  const groups = Object.entries(DRE_GROUPS).filter(([k]) => (c.kind === 'receita') === ['receita_vendas', 'outras_receitas', 'receita_financeira'].includes(k));
+  const groups = Object.entries(DRE_GROUPS).filter(([k]) => (c.kind === 'receita') === ['receita_vendas', 'outras_receitas', 'receita_financeira', 'aporte_socios'].includes(k));
   return edit ? (
     <tr><td className="td" colSpan={4}>
       <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
@@ -698,7 +698,7 @@ function NewCategory() {
   const qc = useQueryClient();
   const [f, setF] = useState({ kind: 'despesa', name: '', dreGroup: 'despesa_administrativa' });
   const m = useMutation({ mutationFn: () => api.post('/finance/categories', { ...f, isActive: true }), onSuccess: () => { invalidateFinance(qc); setF({ ...f, name: '' }); } });
-  const groups = Object.entries(DRE_GROUPS).filter(([k]) => (f.kind === 'receita') === ['receita_vendas', 'outras_receitas', 'receita_financeira'].includes(k));
+  const groups = Object.entries(DRE_GROUPS).filter(([k]) => (f.kind === 'receita') === ['receita_vendas', 'outras_receitas', 'receita_financeira', 'aporte_socios'].includes(k));
   return (
     <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
       <select className="input w-auto" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value, dreGroup: e.target.value === 'receita' ? 'outras_receitas' : 'despesa_administrativa' })}><option value="despesa">Despesa</option><option value="receita">Receita</option></select>

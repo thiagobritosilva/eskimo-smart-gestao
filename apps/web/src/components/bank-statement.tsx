@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, ChevronLeft, ChevronRight, FileUp, ListFilter, Scale, Tags, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useAuth, useIsOwner } from '../lib/auth';
 import { formatDate, formatMoney, todayYMD } from '../lib/format';
 import { invalidateFinance, useFinAccounts, useFinCategories } from '../lib/finance';
 import { Alert, Field, Modal, Spinner } from './ui';
@@ -18,7 +18,7 @@ import { Alert, Field, Modal, Spinner } from './ui';
 interface Line {
   id: string; postedOn: string; eventOn: string; kind: string; counterparty: string | null; detail: string; doc: string | null;
   direction: 'entrada' | 'saida'; amount: string; balanceAfter: string | null;
-  group: string; groupLabel: string; label: string; suggestedCategoryId: string | null; ruleId: string | null;
+  group: string; groupLabel: string; label: string; suggestedCategoryId: string | null; ruleId: string | null; partnerId: string | null;
   status: 'pendente' | 'no_financeiro'; linkHow: 'conferido' | 'lancado' | 'baixa' | 'transferencia' | null;
   transactionId: string | null; transactionNumber: string | null; transactionDescription: string | null;
 }
@@ -283,7 +283,7 @@ function BulkBar({ ids, lines, onDone }: { ids: string[]; lines: Line[]; onDone:
   const chosen = lines.filter((l) => ids.includes(l.id));
   const dirs = new Set(chosen.map((l) => l.direction));
   const kind = dirs.size === 1 ? ([...dirs][0] === 'entrada' ? 'receita' : 'despesa') : null;
-  const own = chosen.some((l) => l.group === 'transferencia_propria');
+  const own = chosen.some((l) => l.group === 'transferencia_propria' || (l.group === 'socio' && l.direction === 'entrada'));
   const [cat, setCat] = useState('');
   const m = useMutation({
     mutationFn: () => api.post<{ launched: number; failed: { lineId: string; error: string }[] }>('/finance/bank-statements/launch-many', { lineIds: ids, categoryId: cat }),
@@ -293,7 +293,7 @@ function BulkBar({ ids, lines, onDone }: { ids: string[]; lines: Line[]; onDone:
     <div className="card flex flex-wrap items-center gap-2 border-brand-200 bg-brand-50 p-3 text-sm">
       <b>{ids.length} selecionado(s)</b>
       {!kind && <span className="text-amber-800">Selecione só entradas ou só saídas para lançar juntas.</span>}
-      {own && <span className="text-amber-800">Há transferência entre contas da empresa na seleção: resolva-a em "Resolver".</span>}
+      {own && <span className="text-amber-800">Há transferência entre contas da empresa ou aporte de sócio na seleção: resolva cada um em "Resolver".</span>}
       {kind && !own && (
         <>
           <select className="input w-auto" aria-label="Categoria do lote" value={cat} onChange={(e) => setCat(e.target.value)}>
@@ -367,7 +367,9 @@ function ResolveModal({ line, accountId, banks, groups, onClose }: { line: Line;
   const sales = ['maquininha', 'pix_cliente', 'ifood'].includes(line.group);
   const [mode, setMode] = useState<'lancar' | 'baixa' | 'transf' | 'existe'>(own ? 'transf' : sales ? 'baixa' : 'lancar');
   const [cat, setCat] = useState(line.suggestedCategoryId ?? '');
-  const [desc, setDesc] = useState(line.label);
+  const [desc, setDesc] = useState(line.group === 'socio' ? `${entrada ? 'Aporte' : 'Retirada'} — ${line.label}` : line.label);
+  const isOwner = useIsOwner();
+  const [aporte, setAporte] = useState(!!line.partnerId && entrada);
   const [inst, setInst] = useState('');
   const [adj, setAdj] = useState('');
   const [other, setOther] = useState('');
@@ -381,7 +383,7 @@ function ResolveModal({ line, accountId, banks, groups, onClose }: { line: Line;
   const m = useMutation({
     mutationFn: () => {
       const base = `/finance/bank-statements/lines/${line.id}`;
-      if (mode === 'lancar') return api.post(`${base}/launch`, { categoryId: cat, description: desc });
+      if (mode === 'lancar') return api.post(`${base}/launch`, { categoryId: cat, description: desc, partnerId: aporte && isOwner && line.partnerId ? line.partnerId : null });
       if (mode === 'baixa') return api.post(`${base}/settle`, { installmentId: inst, ...(entrada ? { fee: adj || null } : { interest: adj || null }) });
       if (mode === 'transf') return api.post(`${base}/transfer`, { otherAccountId: other });
       return api.post(`${base}/match`, { transactionId: tx });
@@ -421,6 +423,12 @@ function ResolveModal({ line, accountId, banks, groups, onClose }: { line: Line;
             </div>
             {mode === 'lancar' && (
               <div className="space-y-2">
+                {line.group === 'socio' && (entrada
+                  ? <Alert kind="info">Pix do sócio para a empresa é <b>aporte</b> (entrada de capital): não é venda nem receita e fica fora do resultado (DRE). Categoria sugerida: "Aporte de sócios".</Alert>
+                  : <Alert kind="info">Pagamento ao sócio: <b>Retirada de sócios</b> (distribuição de lucros, fora do resultado) ou <b>Pró-labore</b> (despesa de pessoal, com INSS e IRRF). Se for reembolso de despesa paga pelo sócio, use a categoria da despesa.</Alert>)}
+                {line.group === 'socio' && entrada && line.partnerId && isOwner && (
+                  <label className="flex items-center gap-2"><input type="checkbox" checked={aporte} onChange={(e) => setAporte(e.target.checked)} /> Registrar também como investimento de <b>{line.label}</b> na aba Sócios</label>
+                )}
                 {sales && <Alert kind="warning">Se as vendas do PDV deste dia já foram lançadas em Contas a receber (Consolidar no PDV), use <b>Baixar conta a receber</b> — lançar como receita contaria a venda duas vezes.</Alert>}
                 <Field label="Categoria"><select className="input" aria-label="Categoria" value={cat} onChange={(e) => setCat(e.target.value)}>
                   <option value="">Escolha…</option>
