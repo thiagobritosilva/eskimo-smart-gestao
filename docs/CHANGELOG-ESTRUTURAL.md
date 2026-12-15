@@ -999,3 +999,24 @@ com impacto e estratégia de preservação de dados.
 - **Lembrete:** faixa no topo do Financeiro e do Dashboard com as vencidas (vermelho) e as que vencem em até 2 dias (amarelo).
 - **API:** `GET /finance/installments` passa a trazer `paid_at` e `paid_account` (último pagamento não estornado).
 - **Impacto:** nenhuma tabela alterada; pagamentos continuam imutáveis e corrigidos só por estorno.
+
+## 0064_extrato_bancario — Financeiro: importação do extrato do banco (2026-12-15)
+- **O quê:** `bank_statement_imports` (cada arquivo importado: conta, banco, agência/conta lida do arquivo, período, saldo final do banco),
+  `bank_statement_lines` (cada lançamento do banco: data do lançamento, data da operação, tipo, remetente/destinatário, documento,
+  entrada/saída, valor, saldo após), `bank_line_links` (vínculo da linha com o movimento do financeiro: conferido, lançado, baixa ou
+  transferência) e `bank_counterparty_rules` (regras por nome: grupo do filtro, nome exibido e categoria sugerida).
+- **Formatos:** Bradesco "Excel (.XMLS)" (planilha XML; lê também "Últimos Lançamentos"; ignora SALDO ANTERIOR, Total e a tabela de
+  saldos do Invest Fácil) e OFX de qualquer banco.
+- **Sem duplicidade:** chave única por conta (data + documento + sentido + valor; no OFX, o FITID). Reenviar o mesmo período ou um
+  extrato sobreposto só acrescenta o que é novo. O mesmo extrato (agência/conta) não pode ir para outra conta do sistema.
+- **Sem contar duas vezes:** ao importar, a linha que tem um único movimento correspondente no financeiro (mesma conta, sentido e valor,
+  data até 3 dias antes/1 depois) é apenas conferida. As demais ficam "fora do financeiro" até o usuário escolher: lançar como
+  receita/despesa (cria a conta já paga na data do extrato), dar baixa numa conta a pagar/receber existente (com taxa da maquininha
+  ou juros), transferência entre contas da empresa (não entra no resultado) ou apontar o movimento que já existe.
+- **Filtro/relatório:** de onde veio (maquininhas por adquirente — Cielo, Stone, Rede, Getnet…; Pix de clientes; transferências
+  próprias; rendimentos) e para onde foi (aluguel, salários, fornecedores, contas de consumo, impostos, boletos, tarifas, Pix enviado);
+  entradas por dia da semana (pela data da operação); saldo do banco × saldo no sistema.
+- **Garantias:** imports e linhas imutáveis (trigger); vínculo vale enquanto o movimento não for estornado (estornar o lançamento
+  devolve a linha para "pendente"); desfazer conferência exige motivo e é auditado; tudo auditado.
+- **Privacidade:** o arquivo do banco não é guardado (só as linhas); nenhum extrato real no repositório (testes com dados fictícios).
+- **Impacto:** somente tabelas novas; nada existente alterado.
