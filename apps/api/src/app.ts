@@ -28,6 +28,7 @@ import { partnersRoutes } from './modules/finance/partners.routes.js';
 import { searchRoutes } from './modules/search/search.routes.js';
 import { ifoodRoutes } from './modules/ifood/ifood.routes.js';
 import { conciliationRoutes } from './modules/finance/conciliation.routes.js';
+import { bankStatementRoutes } from './modules/finance/bank-statement.routes.js';
 import { externalRoutes } from './modules/external/external.routes.js';
 import { timeclockRoutes } from './modules/timeclock/timeclock.routes.js';
 import { signupRoutes } from './modules/users/signup.routes.js';
@@ -138,6 +139,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       await api.register(searchRoutes);
       await api.register(ifoodRoutes);
       await api.register(conciliationRoutes);
+      await api.register(bankStatementRoutes);
       await api.register(externalRoutes);
       await api.register(timeclockRoutes);
       await api.register(signupRoutes);

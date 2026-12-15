@@ -17,15 +17,16 @@ import { RecurringTab } from '../components/recurring';
 import { BillsReminder, MonthlyBillsTab } from '../components/monthly-bills';
 import { PartnersTab } from '../components/partners';
 import { ConciliationTab } from '../components/conciliation';
+import { BankStatementTab } from '../components/bank-statement';
 import { CashReportView } from '../components/cash-report';
 import { LateSaleForm } from '../components/late-sale';
 import { CashFundSetting, HandoversPanel } from '../components/handovers';
 import { OpenSaleNotesPanel } from '../components/sale-notes';
 
-type Tab = 'geral' | 'contas' | 'pagar' | 'receber' | 'fixas' | 'caixa' | 'conciliacao' | 'extrato' | 'fluxo' | 'dre' | 'socios' | 'config';
+type Tab = 'geral' | 'contas' | 'pagar' | 'receber' | 'fixas' | 'caixa' | 'conciliacao' | 'banco' | 'extrato' | 'fluxo' | 'dre' | 'socios' | 'config';
 const TABS: [Tab, string][] = [
   ['geral', 'Visão geral'], ['contas', 'Contas do mês'], ['pagar', 'Contas a pagar'], ['receber', 'Contas a receber'], ['fixas', 'Despesas fixas'], ['caixa', 'Caixa'], ['conciliacao', 'Conciliação'],
-  ['extrato', 'Extrato'], ['fluxo', 'Fluxo de caixa'], ['dre', 'DRE gerencial'], ['socios', 'Sócios'], ['config', 'Configurações'],
+  ['banco', 'Extrato do banco'], ['extrato', 'Extrato'], ['fluxo', 'Fluxo de caixa'], ['dre', 'DRE gerencial'], ['socios', 'Sócios'], ['config', 'Configurações'],
 ];
 
 const signedMoney = (v: string | number) => formatMoney(v);
@@ -810,6 +811,7 @@ export function FinancePage() {
       {tab === 'fixas' && <RecurringTab />}
       {tab === 'caixa' && <CashTab />}
       {tab === 'conciliacao' && <ConciliationTab />}
+      {tab === 'banco' && <BankStatementTab />}
       {tab === 'extrato' && <Statement />}
       {tab === 'fluxo' && <CashFlow />}
       {tab === 'dre' && <Dre />}
