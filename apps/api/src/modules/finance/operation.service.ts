@@ -10,9 +10,10 @@ import { currentDays } from './pdv-revenue.service.js';
  * Entradas e saídas da OPERAÇÃO desde a data em que a empresa foi assumida (caixa 0, dívidas 0).
  *
  *  - Regime de caixa para entradas/saídas (o dinheiro que efetivamente entrou/saiu), em blocos (semana, quinzena, mês).
- *  - Fora da operação: transferências entre contas da empresa, sangria/suprimento (dinheiro mudando de lugar),
- *    movimentos estornados (o original e o estorno se anulam) e tudo dos SÓCIOS (aporte e retirada/distribuição),
- *    que aparece numa linha separada — a dívida entre os sócios é assunto deles, não do fluxo da empresa.
+ *  - Fora do fluxo: transferências entre contas da empresa, sangria/suprimento (dinheiro mudando de lugar) e
+ *    movimentos estornados (o original e o estorno se anulam).
+ *  - SÓCIOS: aporte entra e retirada sai do fluxo (regra alterada pelo Proprietário em 15/12/2026); os valores também
+ *    aparecem destacados. Continuam fora do DRE (aporte é capital, não receita) e das dívidas da operação.
  *  - Dívidas geradas pela operação: contas a pagar/receber com competência desde o início, em aberto no fim de
  *    cada bloco (considerando só pagamentos feitos até aquela data).
  *  - Posição da operação = caixa gerado (acumulado) + a receber − a pagar.
@@ -177,8 +178,10 @@ export async function analysis(g: Granularity) {
     let entradas = 0; let saidas = 0; let aportes = 0; let retiradas = 0; let entradasVendas = 0;
     for (const t of inB) {
       const c = toCents(t.amount);
-      if (t.grp === 'aporte_socios') { aportes += c; continue; }
-      if (t.grp === 'distribuicao_lucros') { retiradas += c; continue; }
+      // regra do negócio (desde 15/12/2026): aporte de sócio ENTRA no fluxo da empresa e retirada SAI (dinheiro que
+      // efetivamente entrou/saiu do caixa). Continuam fora do resultado (DRE): aporte é capital, não receita.
+      if (t.grp === 'aporte_socios') aportes += c;
+      if (t.grp === 'distribuicao_lucros') retiradas += c;
       if (t.direction === 'entrada') {
         if (t.grp === 'receita_vendas') { entradasVendas += c; if (byReport) continue; }
         entradas += c;

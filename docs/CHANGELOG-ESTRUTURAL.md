@@ -1077,3 +1077,11 @@ com impacto e estratégia de preservação de dados.
   o valor vendido contar como dinheiro que entrou no dia da venda (para períodos sem extrato do banco); nesse modo os
   recebimentos de vendas lançados no financeiro e as vendas a receber não somam de novo. "Dinheiro recebido" (padrão) conta
   o que efetivamente caiu no caixa/banco. Não cria lançamento — muda só a leitura da análise; o fechamento grava a base usada.
+
+## Regra alterada: aportes dos sócios entram no fluxo da empresa (sem migração) — 2026-12-15
+- **Decisão do Proprietário:** na análise "Entradas e saídas", aporte de sócio passa a contar como ENTRADA e retirada/distribuição
+  como SAÍDA (dinheiro que efetivamente entrou/saiu da empresa), e os valores continuam destacados em cada bloco.
+- **Não muda:** o DRE (aporte é capital, não receita; retirada não é despesa) e as dívidas da operação (contas entre sócios
+  continuam fora). Nenhum lançamento é alterado.
+- **Efeito em blocos já fechados:** os que tinham aporte/retirada aparecem como "Fechado — mudou depois"; fechar de novo exige
+  o motivo (ex.: "mudança da regra dos aportes").

@@ -11,7 +11,7 @@ import { toBase64 } from './bank-statement';
 
 /**
  * Entradas e saídas da OPERAÇÃO desde a data em que a empresa foi assumida (caixa 0, dívidas 0), em blocos.
- * Sócios (aporte/retirada) ficam fora — aparecem só como informação separada.
+ * Aportes dos sócios entram e retiradas saem do fluxo (também aparecem destacados).
  */
 
 type Lst = { label: string; total: string; count: number }[];
@@ -94,7 +94,7 @@ export function OperationTab() {
         <Card label="Posição da operação" value={d.totals.posicao} tone={neg(d.totals.posicao) ? 'red' : 'green'} hint="caixa gerado + a receber − dívidas" />
       </div>
       <div className="text-xs text-slate-500">
-        Fora da operação (não entram nas contas acima): sócios — aportes {formatMoney(d.totals.aportes)} · retiradas {formatMoney(d.totals.retiradas)}; transferências entre contas da empresa, sangrias/suprimentos e lançamentos estornados.
+        Sócios (já incluídos em Entrou/Saiu): aportes {formatMoney(d.totals.aportes)} · retiradas {formatMoney(d.totals.retiradas)}. Fora do fluxo: transferências entre contas da empresa, sangrias/suprimentos e lançamentos estornados.
       </div>
 
       <div className="space-y-2">
@@ -162,7 +162,7 @@ function BlockRow({ b, g, canClose }: { b: Block; g: Gran; canClose: boolean }) 
             <Mini label="A receber no fim do bloco" v={b.aReceber} />
           </div>
           {(Number(b.aportes) > 0 || Number(b.retiradas) > 0) && (
-            <div className="text-xs text-slate-500">Sócios neste bloco (fora da operação): aportes {formatMoney(b.aportes)} · retiradas {formatMoney(b.retiradas)}.</div>
+            <div className="text-xs text-slate-500">Sócios neste bloco (incluídos em Entrou/Saiu): aportes {formatMoney(b.aportes)} · retiradas {formatMoney(b.retiradas)}.</div>
           )}
           {b.closure && <div className="text-xs text-slate-500">Fechado por {b.closure.closedBy} em {formatDateTime(b.closure.closedAt)}{b.closure.notes ? ` — ${b.closure.notes}` : ''}.</div>}
           {canClose && !b.ongoing && (!b.closure || changed) && <CloseForm b={b} g={g} again={!!b.closure} />}
@@ -220,7 +220,7 @@ function StartForm({ current, canEdit, onDone }: { current: string | null; canEd
   return (
     <div className="card max-w-xl space-y-3 p-4">
       <div className="font-semibold">Quando a empresa foi assumida?</div>
-      <div className="text-sm text-slate-600">A análise começa nesta data com caixa R$ 0,00 e dívidas R$ 0,00, e mostra tudo o que a operação gerou depois: receitas, despesas e dívidas — fechando em blocos (semana, quinzena ou mês). Aportes e retiradas dos sócios ficam fora.</div>
+      <div className="text-sm text-slate-600">A análise começa nesta data com caixa R$ 0,00 e dívidas R$ 0,00, e mostra tudo o que a operação gerou depois: receitas, despesas e dívidas — fechando em blocos (semana, quinzena ou mês). Aportes dos sócios entram e retiradas saem do fluxo.</div>
       {canEdit ? (
         <>
           <Field label="Data de início"><input type="date" className="input" aria-label="Data de início" value={date} onChange={(e) => setDate(e.target.value)} /></Field>

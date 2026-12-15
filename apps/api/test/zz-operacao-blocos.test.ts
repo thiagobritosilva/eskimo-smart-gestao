@@ -42,7 +42,7 @@ describe('Entradas e saídas da operação em blocos', () => {
     };
     // venda recebida por Pix em 02/06
     await title({ direction: 'receber', description: 'Vendas 02/06 (teste)', categoryId: await cat('Vendas'), paymentMethodCode: 'pix', competenceDate: '2026-06-02', totalAmount: '500.00', settleNow: { accountId: acc, occurredAt: '2026-06-02T15:00:00-03:00' } });
-    // aporte de sócio (não é operação)
+    // aporte de sócio: entra no fluxo da empresa (fora do DRE)
     await title({ direction: 'receber', description: 'Aporte (teste)', categoryId: await cat('Aporte de sócios'), competenceDate: '2026-06-04', totalAmount: '1000.00', settleNow: { accountId: acc, occurredAt: '2026-06-04T10:00:00-03:00' } });
     // aluguel de junho: dívida gerada em 03/06, paga em 09/06
     const rent = await title({ direction: 'pagar', description: 'Aluguel junho (teste)', categoryId: await cat('Aluguel'), competenceDate: '2026-06-03', totalAmount: '300.00', plan: { count: 1, firstDueDate: '2026-06-10' } });
@@ -56,8 +56,8 @@ describe('Entradas e saídas da operação em blocos', () => {
 
     const now = await get();
     const n1 = blk(now, '2026-06-01'); const n2 = blk(now, '2026-06-08');
-    expect(c(n1.entradas) - c(b1.entradas)).toBe(50000);          // só a venda
-    expect(c(n1.aportes) - c(b1.aportes)).toBe(100000);           // sócio separado
+    expect(c(n1.entradas) - c(b1.entradas)).toBe(150000);         // venda + aporte do sócio (aporte entra no fluxo)
+    expect(c(n1.aportes) - c(b1.aportes)).toBe(100000);           // e aparece destacado
     expect(c(n1.saidas) - c(b1.saidas)).toBe(0);                  // transferência não é saída
     expect(c(n1.aPagar) - c(b1.aPagar)).toBe(30000);              // dívida gerada e em aberto no fim do bloco
     expect(c(n1.novasDividas) - c(b1.novasDividas)).toBe(30000);
@@ -65,7 +65,7 @@ describe('Entradas e saídas da operação em blocos', () => {
     expect(c(n2.aPagar) - c(b2.aPagar)).toBe(0);
     // o estorno do recebimento reabre a conta a receber de 70,00 (a venda não some; só o dinheiro)
     expect(c(n1.aReceber) - c(b1.aReceber)).toBe(7000);
-    expect(c(n1.posicao) - c(b1.posicao)).toBe(50000 - 30000 + 7000);
+    expect(c(n1.posicao) - c(b1.posicao)).toBe(150000 - 30000 + 7000);
 
     // fechar o bloco 01–07/06; lançamento atrasado no período aparece como diferença
     const close = await call('POST', '/api/finance/operation/close', { granularity: 'semana', from: '2026-06-01', to: '2026-06-07' });
