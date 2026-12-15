@@ -72,6 +72,41 @@ export async function listLocationsSummary(db: Queryable) {
      ORDER BY loc.sort_order`,
     [expiryWarningDays],
   );
+  // o "estoque central" é exibido como o TOTAL DOS FREEZERS (decisão do proprietário); o saldo próprio do central
+  // (o que ainda não foi atualizado pela contagem dos freezers) continua nos campos normais
+  const t = (await db.query(
+    `WITH bal AS (
+       SELECT b.product_id, sum(b.quantity) AS qty FROM stock_balances b JOIN locations l ON l.id = b.location_id
+       WHERE l.kind = 'freezer' AND b.quantity > 0 GROUP BY 1
+     )
+     SELECT count(*)::int AS products_count, coalesce(sum(bal.qty), 0)::text AS total_qty,
+            round(coalesce(sum(bal.qty * p.avg_cost), 0), 2)::text AS cost_value,
+            round(coalesce(sum(bal.qty * p.sale_price), 0), 2)::text AS sale_value,
+            (SELECT count(*)::int FROM locations WHERE kind = 'freezer') AS freezers_count
+     FROM bal JOIN products p ON p.id = bal.product_id`,
+  )).rows[0];
+  return rows.map((r) => (r.kind === 'central' ? { ...r, freezers_total: t } : r));
+}
+
+/** Saldo de cada produto somando todos os freezers (o "estoque central" visto como total dos freezers). */
+export async function listFreezerTotals(db: Queryable) {
+  const { rows } = await db.query(
+    `SELECT b.product_id, p.internal_code, p.name AS product_name, p.unit_code,
+            sum(b.quantity)::text AS quantity,
+            round(sum(b.quantity) * p.avg_cost, 2)::text AS cost_value,
+            round(sum(b.quantity) * p.sale_price, 2)::text AS sale_value,
+            min(lt.expiry_date)::text AS next_expiry,
+            (SELECT string_agg(x.code || ': ' || trim(trailing '.' from trim(trailing '0' from x.q::text)), ' · ' ORDER BY x.so)
+               FROM (SELECT l2.code, l2.sort_order AS so, sum(b2.quantity) AS q FROM stock_balances b2 JOIN locations l2 ON l2.id = b2.location_id
+                     WHERE b2.product_id = b.product_id AND l2.kind = 'freezer' AND b2.quantity > 0 GROUP BY l2.code, l2.sort_order) x) AS freezers
+     FROM stock_balances b
+     JOIN locations l ON l.id = b.location_id AND l.kind = 'freezer'
+     JOIN products p ON p.id = b.product_id
+     LEFT JOIN lots lt ON lt.id = b.lot_id
+     WHERE b.quantity > 0
+     GROUP BY b.product_id, p.id
+     ORDER BY p.name`,
+  );
   return rows;
 }
 

@@ -19,8 +19,10 @@ const STATUS_LABEL: Record<string, string> = { operando: 'Operando', manutencao:
 
 function LocationCard({ l, canCost }: { l: LocationSummary; canCost: boolean }) {
   const eskimo = l.ownership === 'eskimo';
-  const value = canCost ? l.cost_value : l.sale_value;
-  const empty = l.products_count === 0;
+  // o estoque central é exibido como o TOTAL DOS FREEZERS; o saldo que ainda está só no central aparece à parte
+  const shown = l.kind === 'central' && l.freezers_total ? l.freezers_total : l;
+  const value = canCost ? shown.cost_value : shown.sale_value;
+  const empty = shown.products_count === 0;
   return (
     <Link
       to={`/freezers/${l.id}`}
@@ -38,15 +40,18 @@ function LocationCard({ l, canCost }: { l: LocationSummary; canCost: boolean }) 
         </div>
         {l.status && <span className={clsx('mt-1 h-2.5 w-2.5 rounded-full', STATUS_STYLE[l.status])} title={STATUS_LABEL[l.status]} />}
       </div>
-      <div className="mt-1 truncate text-xs text-slate-500">{l.physical_location ?? (l.kind === 'central' ? 'Estoque central' : 'Local não informado')}</div>
+      <div className="mt-1 truncate text-xs text-slate-500">{l.kind === 'central' ? `Total dos ${l.freezers_total?.freezers_count ?? ''} freezers` : l.physical_location ?? 'Local não informado'}</div>
       <div className="mt-3 flex-1">
         {empty ? (
           <div className="text-sm text-slate-400">Vazio</div>
         ) : (
           <>
             {canCost && <div className="text-base font-bold tabular-nums text-ink-900">{formatMoney(value ?? '0')}</div>}
-            <div className="text-xs text-slate-500">{l.products_count} produto(s) · {formatQty(l.total_qty)} un.</div>
+            <div className="text-xs text-slate-500">{shown.products_count} produto(s) · {formatQty(shown.total_qty)} un.</div>
           </>
+        )}
+        {l.kind === 'central' && l.products_count > 0 && (
+          <div className="mt-1 text-xs font-medium text-amber-700">+ {formatQty(l.total_qty)} un. ainda só no central ({l.products_count} produto{l.products_count > 1 ? 's' : ''})</div>
         )}
       </div>
       {(l.low_stock_count > 0 || l.expiring_count > 0 || l.status === 'manutencao') && (
@@ -96,6 +101,8 @@ export function FreezersPage() {
   const eskimo = freezers.filter((l) => l.ownership === 'eskimo');
   const own = freezers.filter((l) => l.ownership === 'proprio');
   const sum = (ls: LocationSummary[]) => ls.reduce((s, l) => s + Number((canCost ? l.cost_value : l.sale_value) ?? 0), 0);
+  // seção do central: valor = total dos freezers (o saldo só do central entra no total geral "Central + freezers")
+  const sumShown = (ls: LocationSummary[]) => ls.reduce((s, l) => { const x = l.kind === 'central' && l.freezers_total ? l.freezers_total : l; return s + Number((canCost ? x.cost_value : x.sale_value) ?? 0); }, 0);
   const valueLabel = canCost ? 'Valor pelo custo' : 'Valor potencial de venda';
 
   const Section = ({ title, items, accent }: { title: string; items: LocationSummary[]; accent: string }) => (
@@ -104,7 +111,7 @@ export function FreezersPage() {
         <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-600">
           <span className={clsx('h-2.5 w-2.5 rounded-full', accent)} />{title} <span className="font-normal normal-case text-slate-400">({items.length})</span>
         </h2>
-        {canCost && <span className="text-sm text-slate-500">{valueLabel}: <strong className="text-ink-900">{formatMoney(sum(items))}</strong></span>}
+        {canCost && <span className="text-sm text-slate-500">{valueLabel}: <strong className="text-ink-900">{formatMoney(sumShown(items))}</strong></span>}
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
         {items.map((l) => <LocationCard key={l.id} l={l} canCost={canCost} />)}
@@ -136,7 +143,7 @@ export function FreezersPage() {
         <div className="card border-violet-200 p-4"><div className="text-xs uppercase text-violet-700">Freezers próprios · loja</div><div className="mt-1 text-2xl font-bold">{formatMoney(sum(own))}</div></div>
       </div>
       <div className="space-y-8">
-        {filter === 'todos' && <Section title="Estoque central" items={central} accent="bg-ink-800" />}
+        {filter === 'todos' && <Section title="Estoque central (total dos freezers)" items={central} accent="bg-ink-800" />}
         {filter !== 'proprio' && <Section title="Freezers Eskimo (propriedade da franquia)" items={eskimo} accent="bg-brand-600" />}
         {filter !== 'eskimo' && <Section title="Freezers próprios (propriedade da loja)" items={own} accent="bg-violet-500" />}
       </div>

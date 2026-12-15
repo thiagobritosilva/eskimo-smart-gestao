@@ -131,6 +131,8 @@ export interface LocationSummary {
   items_without_price: number;
   low_stock_count: number;
   expiring_count: number;
+  /** Só no estoque central: o total somado de todos os freezers (o central é exibido como esse total). */
+  freezers_total?: { products_count: number; total_qty: string; cost_value?: string; sale_value: string; freezers_count: number };
 }
 
 export interface Balance {

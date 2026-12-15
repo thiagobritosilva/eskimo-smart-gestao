@@ -85,4 +85,44 @@ describe('estoque central baseado no freezer', () => {
     const again = await call(est.cookie, 'POST', '/api/stock/central-zero', { productIds: [b], reason: 'não está em nenhum freezer', idempotencyKey: key });
     expect(again.json().zeroed).toBe(0);
   });
+
+  it('entrada no freezer (página do freezer) com zeroCentral zera o central dos produtos lançados', async () => {
+    const pid = await product('Picolé entrada freezer', '30');
+    const other = await product('Picolé fora da entrada', '9');
+    const r = await call(est.cookie, 'POST', '/api/stock/movements', {
+      idempotencyKey: randomUUID(), type: 'entrada_compra', zeroCentral: true,
+      lines: [{ productId: pid, quantity: '10', toLocationId: fz1, unitCost: '2.00' }],
+    });
+    expect(r.statusCode, r.body).toBe(201);
+    expect(r.json().centralZeroed).toBe(1);
+    expect(await bal(pid, fz1)).toBe(10);
+    expect(await bal(pid, central)).toBe(0);
+    expect(await bal(other, central)).toBe(9);
+    // sem a opção, nada muda no central
+    await call(est.cookie, 'POST', '/api/stock/movements', { idempotencyKey: randomUUID(), type: 'entrada_compra', lines: [{ productId: other, quantity: '2', toLocationId: fz1, unitCost: '2.00' }] });
+    expect(await bal(other, central)).toBe(9);
+    // quem não tem permissão de ajuste não zera o central
+    const f = await call(func.cookie, 'POST', '/api/stock/movements', { idempotencyKey: randomUUID(), type: 'entrada_compra', zeroCentral: true, lines: [{ productId: other, quantity: '1', toLocationId: fz1, unitCost: '2.00' }] });
+    expect(f.statusCode).toBe(403);
+    expect(await bal(other, central)).toBe(9);
+  });
+
+  it('o estoque central aparece como o total dos freezers (cartão e lista por produto)', async () => {
+    const pid = await product('Picolé total freezers', '1');
+    await call(est.cookie, 'POST', '/api/stock/set-quantity', { productId: pid, locationId: fz1, countedQty: '4', reason: 'contagem do freezer', idempotencyKey: randomUUID(), zeroCentral: true });
+    await call(est.cookie, 'POST', '/api/stock/set-quantity', { productId: pid, locationId: fz2, countedQty: '6', reason: 'contagem do freezer', idempotencyKey: randomUUID(), zeroCentral: true });
+    const tot = await call(est.cookie, 'GET', '/api/stock/freezer-totals');
+    expect(tot.statusCode).toBe(200);
+    const row = tot.json().find((r: { product_id: string }) => r.product_id === pid);
+    expect(row.quantity).toBe('10.000');
+    expect(row.freezers).toBe('PROP-08: 4 · PROP-09: 6');
+    expect(row.cost_value).toBeUndefined(); // estoquista não vê custo
+    const locs = await call(owner.cookie, 'GET', '/api/locations');
+    const c = locs.json().find((l: { kind: string }) => l.kind === 'central');
+    expect(c.freezers_total.freezers_count).toBeGreaterThan(0);
+    expect(Number(c.freezers_total.total_qty)).toBeGreaterThanOrEqual(10);
+    expect(c.freezers_total.cost_value).toBeDefined();
+    const le = await call(est.cookie, 'GET', '/api/locations');
+    expect(le.json().find((l: { kind: string }) => l.kind === 'central').freezers_total.cost_value).toBeUndefined();
+  });
 });

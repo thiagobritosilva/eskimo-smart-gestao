@@ -34,11 +34,11 @@ function useBalances(productId: string | null) {
 }
 
 /** "Contei X aqui": o sistema calcula a diferença e lança só ela, com motivo. */
-function CorrectQuantity({ product, onDone }: { product: Product; onDone: (msg: string) => void }) {
+export function CorrectQuantity({ product, onDone, fixedLocationId }: { product: Product; onDone: (msg: string) => void; fixedLocationId?: string }) {
   const qc = useQueryClient();
   const balances = useBalances(product.id);
   const locations = useLocations();
-  const [locationId, setLocationId] = useState('');
+  const [locationId, setLocationId] = useState(fixedLocationId ?? '');
   const [counted, setCounted] = useState('');
   const [reason, setReason] = useState('');
   const [expiry, setExpiry] = useState('');
@@ -65,7 +65,7 @@ function CorrectQuantity({ product, onDone }: { product: Product; onDone: (msg: 
       zeroCentral: willZero,
     }),
     onSuccess: (r) => {
-      invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['products'] }); void qc.invalidateQueries({ queryKey: ['balances'] }); void qc.invalidateQueries({ queryKey: ['central-pending'] });
+      invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['products'] }); void qc.invalidateQueries({ queryKey: ['balances'] }); void qc.invalidateQueries({ queryKey: ['central-pending'] }); void qc.invalidateQueries({ queryKey: ['locations'] });
       const parts = [Number(r.difference) !== 0 ? `quantidade corrigida (${Number(r.difference) > 0 ? '+' : ''}${formatQty(r.difference, product.unit_code)})` : 'quantidade conferida (sem diferença)'];
       if (Number(r.centralZeroed) > 0) parts.push(`estoque central zerado (−${formatQty(r.centralZeroed, product.unit_code)})`);
       onDone(r.changed ? `${product.name}: ${parts.join('; ')}.` : `${product.name}: a quantidade contada já era a do sistema; nada foi lançado.`);
@@ -77,7 +77,7 @@ function CorrectQuantity({ product, onDone }: { product: Product; onDone: (msg: 
     <form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
       <div className="rounded-lg bg-slate-50 p-3"><b>{product.name}</b> <span className="text-slate-500">· {product.internal_code}</span><div className="text-slate-500">Total no sistema: {formatQty(product.stock_qty, product.unit_code)}</div></div>
       <Field label="Onde você contou?">
-        <select className="input" required value={locationId} onChange={(e) => setLocationId(e.target.value)}>
+        <select className="input" required disabled={!!fixedLocationId} value={locationId} onChange={(e) => setLocationId(e.target.value)}>
           <option value="">Selecione…</option>
           {balances.data?.map((b) => <option key={b.location_id} value={b.location_id}>{b.location_name} — sistema: {formatQty(b.quantity, product.unit_code)}</option>)}
           {others.length > 0 && <optgroup label="Locais sem saldo deste produto">{others.map((l) => <option key={l.id} value={l.id}>{locationLabel(l)} — sistema: 0</option>)}</optgroup>}

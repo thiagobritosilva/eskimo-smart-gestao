@@ -968,3 +968,14 @@ com impacto e estratégia de preservação de dados.
 - **Caixa:** o aviso mostra os caixas que dão baixa só no central; o proprietário/gerente pode, ali, fazer o caixa dar baixa nos
   freezers (ordem do cadastro) e no central por último (`PATCH /pos/terminals/:id`, já existente, auditado).
 - **Garantias:** nada é apagado; quantidade reservada no central não é tocada; cada zeragem pode ser estornada no Histórico.
+
+## (sem migração) — Estoque central = total dos freezers (2026-12-15)
+- **Regra do negócio (proprietário):** picolé e sorvete estão sempre em algum freezer; o "estoque central" não é um local físico,
+  é a soma dos freezers. O saldo próprio do central só guarda o que ainda não foi atualizado pela contagem (dado do sistema antigo).
+- **Página do freezer:** botão "Atualizar quantidade" (e "Atualizar" em cada produto) usa a correção com zeragem do central;
+  "Adicionar" (entrada) e transferência para freezer ganham a opção, marcada por padrão, de zerar o central dos produtos lançados
+  (`POST /stock/movements` com `zeroCentral`, exige `stock.adjust`, mesma transação, idempotente).
+- **Exibição:** `GET /locations` traz `freezers_total` no central; `GET /stock/freezer-totals` dá o total por produto e em quais
+  freezers está (custo oculto para quem não vê custo). O cartão e a página do central mostram esse total; o que está só no central
+  aparece à parte, com link para revisar e zerar.
+- **Impacto:** nenhuma tabela alterada; nada é apagado.

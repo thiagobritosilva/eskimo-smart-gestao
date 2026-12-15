@@ -22,7 +22,7 @@ export function useMovementTypes() {
 }
 
 export function invalidateStock(qc: ReturnType<typeof useQueryClient>) {
-  for (const k of ['locations', 'carts', 'alerts', 'balances', 'product-stock', 'movements', 'dashboard', 'expiring', 'products', 'inventory']) {
+  for (const k of ['locations', 'carts', 'alerts', 'balances', 'product-stock', 'movements', 'dashboard', 'expiring', 'products', 'inventory', 'freezer-totals', 'central-pending']) {
     void qc.invalidateQueries({ queryKey: [k] });
   }
 }
@@ -125,14 +125,20 @@ export function MovementForm({
   const [occurredAt, setOccurredAt] = useState('');
   // Uma chave por abertura do formulário: reenvio/duplo clique não duplica o lançamento.
   const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [zeroCentral, setZeroCentral] = useState(true);
   const productById = useMemo(() => new Map((products.data ?? []).map((p) => [p.id, p])), [products.data]);
   const locs = (locations.data ?? []).filter((l) => l.status !== 'inativo' || dir === 'out');
 
+  // entrada/transferência para freezer ou carrinho: o estoque do produto passa a ser o do freezer → oferece zerar o central
+  const kindOf = (id: string) => locations.data?.find((l) => l.id === id)?.kind;
+  const toFreezer = (dir === 'in' || dir === 'transfer') && lines.some((l) => l.to && kindOf(l.to) && kindOf(l.to) !== 'central');
+  const offerZero = toFreezer && can('stock.adjust');
   const m = useMutation({
     mutationFn: () =>
       api.post<{ number: string; duplicate: boolean }>('/stock/movements', {
         type: current!.code,
         idempotencyKey,
+        zeroCentral: offerZero && zeroCentral,
         reason: reason || null,
         referenceDoc: referenceDoc || null,
         occurredAt: occurredAt ? new Date(occurredAt).toISOString() : null,
@@ -150,7 +156,7 @@ export function MovementForm({
           };
         }),
       }),
-    onSuccess: () => { invalidateStock(qc); onDone(); },
+    onSuccess: () => { invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['central-pending'] }); onDone(); },
   });
 
   const update = (key: string, patch: Partial<Line>) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -251,9 +257,16 @@ export function MovementForm({
           <input className="input" type="datetime-local" value={occurredAt} onChange={(e) => setOccurredAt(e.target.value)} />
         </Field>
       </div>
+      {offerZero && (
+        <label className={clsx('flex items-start gap-2 rounded-lg border p-3 text-sm', zeroCentral ? 'border-amber-300 bg-amber-50' : 'border-slate-200')}>
+          <input type="checkbox" className="mt-0.5" checked={zeroCentral} onChange={(e) => setZeroCentral(e.target.checked)} aria-label="Zerar o estoque central destes produtos" />
+          <span><b>Zerar o estoque central destes produtos</b>
+            <span className="block text-xs text-slate-600">O estoque deles passa a ser o do freezer. Desmarque se ainda há mercadoria deles guardada no estoque central.</span></span>
+        </label>
+      )}
       <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
         <button type="button" className="btn-secondary" onClick={onDone}>Cancelar</button>
-        <button className="btn-primary" disabled={m.isPending}>{m.isPending ? 'Registrando…' : 'Registrar movimentação'}</button>
+        <button className="btn-primary" disabled={m.isPending}>{m.isPending ? 'Registrando…' : offerZero && zeroCentral ? 'Registrar e zerar o central' : 'Registrar movimentação'}</button>
       </div>
     </form>
   );

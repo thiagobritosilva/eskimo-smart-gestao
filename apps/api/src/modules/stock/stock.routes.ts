@@ -1,3 +1,4 @@
+import { Errors } from '../../lib/errors.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { getPool, withTransaction } from '../../db/pool.js';
@@ -6,7 +7,7 @@ import { auditCtx, hasPermission, requirePermission } from '../../lib/http.js';
 import { decimalSchema, optionalDecimal, parse, uuidSchema } from '../../lib/validation.js';
 import * as carts from './carts.service.js';
 import * as freezers from './freezers.service.js';
-import { centralPending, setQuantity, zeroCentral } from './correction.service.js';
+import { centralPending, setQuantity, zeroCentral, zeroCentralIn } from './correction.service.js';
 import * as inventory from './inventory.service.js';
 import * as pdvInventory from './pdv-inventory.import.js';
 import * as q from './stock.queries.js';
@@ -168,6 +169,9 @@ export async function stockRoutes(app: FastifyInstance) {
   });
 
   // ----- Saldos -----
+  app.get('/stock/freezer-totals', { preHandler: requirePermission('stock.view') }, async (req) =>
+    q.maskCosts(await q.listFreezerTotals(getPool()), cost(req)),
+  );
   app.get('/stock/balances', { preHandler: requirePermission('stock.view') }, async (req) => {
     const f = parse(
       z.object({
@@ -234,10 +238,29 @@ export async function stockRoutes(app: FastifyInstance) {
         referenceDoc: z.string().trim().max(80).nullable().optional(),
         idempotencyKey: z.string().min(8).max(100),
         lines: z.array(lineSchema).min(1).max(500),
+        /** Entrada/transferência para freezer ou carrinho: zera o estoque central dos produtos lançados. */
+        zeroCentral: z.boolean().optional(),
       }),
       req.body,
     );
-    const result = await withTransaction((db) => createMovement(db, actorOf(req), { ...body, sourceType: 'manual' }));
+    const { zeroCentral: zc, ...mvInput } = body;
+    const actor = actorOf(req);
+    if (zc && !actor.permissions.includes('stock.adjust')) throw Errors.forbidden('Somente Estoquista, Gerente ou Proprietário zeram o estoque central.');
+    const result = await withTransaction(async (db) => {
+      const mv = await createMovement(db, actor, { ...mvInput, sourceType: 'manual' });
+      let centralZeroed = 0;
+      if (zc) {
+        const toIds = [...new Set(mvInput.lines.map((l) => l.toLocationId).filter((x): x is string => !!x))];
+        const { rows: locs } = await db.query<{ id: string; name: string; kind: string }>('SELECT id, name, kind FROM locations WHERE id = ANY($1::uuid[])', [toIds]);
+        const nonCentral = new Map(locs.filter((l) => l.kind !== 'central').map((l) => [l.id, l.name]));
+        const pids = mvInput.lines.filter((l) => l.toLocationId && nonCentral.has(l.toLocationId)).map((l) => l.productId);
+        if (pids.length) {
+          const z0 = await zeroCentralIn(db, actor, pids, `estoque passa a ser o de ${[...nonCentral.values()].join(', ')} (movimentação nº ${mv.number})`, `${mvInput.idempotencyKey}:central`);
+          centralZeroed = z0.lines.length;
+        }
+      }
+      return { ...mv, centralZeroed };
+    });
     reply.code(result.duplicate ? 200 : 201);
     return result;
   });

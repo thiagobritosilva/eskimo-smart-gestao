@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowLeftRight, ClipboardCheck, History, Minus, Pencil, Plus } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ClipboardCheck, History, Minus, Pencil, Plus, Scale } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDate, formatMoney, formatMoneyOrDash, formatQty, fromDecimal, toDecimal } from '../lib/format';
 import type { Balance, InventoryCountSummary } from '../lib/types';
-import { MovementForm, useLocations } from '../components/stock';
+import { MovementForm, useActiveProducts, useLocations } from '../components/stock';
+import { CorrectQuantity } from './StockHubPage';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { MovementsTable } from './StockPage';
 
@@ -58,7 +59,59 @@ function LocationMin({ b, onClose }: { b: Balance; onClose: () => void }) {
   );
 }
 
-type Dialog = 'in' | 'out' | 'transfer' | 'edit' | { min: Balance } | null;
+type Dialog = 'in' | 'out' | 'transfer' | 'edit' | { min: Balance } | { update: string | null } | null;
+
+interface FreezerTotal { product_id: string; internal_code: string; product_name: string; unit_code: string; quantity: string; cost_value?: string | null; sale_value: string | null; next_expiry: string | null; freezers: string | null }
+
+/** Estoque central = total dos freezers: cada produto somado em todos os freezers, com onde está. */
+function FreezerTotalsTable({ canCost }: { canCost: boolean }) {
+  const q = useQuery({ queryKey: ['freezer-totals'], queryFn: () => api.get<FreezerTotal[]>('/stock/freezer-totals') });
+  if (q.isLoading) return <Spinner />;
+  if (!q.data?.length) return <div className="card px-6 py-12 text-center text-sm text-slate-500">Nenhum produto nos freezers.</div>;
+  return (
+    <div className="card overflow-x-auto">
+      <table className="min-w-full divide-y divide-slate-200">
+        <thead className="bg-slate-50"><tr>
+          <th className="th">Produto</th><th className="th text-right">Total nos freezers</th><th className="th">Onde está</th><th className="th">Próx. validade</th>
+          {canCost && <th className="th text-right">Valor (custo)</th>}<th className="th text-right">Valor (venda)</th>
+        </tr></thead>
+        <tbody className="divide-y divide-slate-100">
+          {q.data.map((b) => (
+            <tr key={b.product_id}>
+              <td className="td"><div className="font-medium">{b.product_name}</div><div className="font-mono text-xs text-slate-500">{b.internal_code}</div></td>
+              <td className="td text-right font-semibold tabular-nums">{formatQty(b.quantity, b.unit_code)}</td>
+              <td className="td text-xs text-slate-600">{b.freezers}</td>
+              <td className="td whitespace-nowrap">{b.next_expiry ? formatDate(b.next_expiry) : '—'}</td>
+              {canCost && <td className="td text-right tabular-nums">{formatMoneyOrDash(b.cost_value ?? null)}</td>}
+              <td className="td text-right tabular-nums">{formatMoneyOrDash(b.sale_value)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Atualizar a quantidade de um produto NESTE freezer ("contei X aqui"); oferece zerar o estoque central do produto. */
+function UpdateHere({ locationId, productId, onDone }: { locationId: string; productId: string | null; onDone: (msg: string) => void }) {
+  const products = useActiveProducts();
+  const [pid, setPid] = useState(productId ?? '');
+  if (products.isLoading) return <Spinner />;
+  const product = products.data?.find((p) => p.id === pid);
+  return (
+    <div className="space-y-4">
+      {!productId && (
+        <Field label="Produto">
+          <select className="input" value={pid} onChange={(e) => setPid(e.target.value)} autoFocus>
+            <option value="">Selecione…</option>
+            {products.data?.map((p) => <option key={p.id} value={p.id}>{p.name} · {p.internal_code}</option>)}
+          </select>
+        </Field>
+      )}
+      {product ? <CorrectQuantity key={product.id} product={product} fixedLocationId={locationId} onDone={onDone} /> : productId ? <Alert>Produto inativo ou não encontrado.</Alert> : null}
+    </div>
+  );
+}
 
 export function LocationDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -69,6 +122,7 @@ export function LocationDetailPage() {
   const locations = useLocations();
   const [tab, setTab] = useState<'estoque' | 'historico'>('estoque');
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [msg, setMsg] = useState('');
   const balances = useQuery({ queryKey: ['balances', id], queryFn: () => api.get<Balance[]>(`/stock/balances${qs({ locationId: id })}`) });
   const counts = useQuery({ queryKey: ['inventory', 'open', id], queryFn: () => api.get<InventoryCountSummary[]>(`/inventory-counts${qs({ locationId: id, status: 'aberta' })}`) });
   const openCount = useMutation({
@@ -83,6 +137,9 @@ export function LocationDetailPage() {
   const open = counts.data?.[0];
   const isFreezer = loc.kind === 'freezer';
   const isCart = loc.kind === 'carrinho';
+  const isCentral = loc.kind === 'central';
+  // o central é exibido como o total dos freezers
+  const shown = isCentral && loc.freezers_total ? loc.freezers_total : loc;
 
   return (
     <>
@@ -90,16 +147,17 @@ export function LocationDetailPage() {
       <PageHeader
         title={loc.name}
         subtitle={[
-          isCart ? `Carrinho de picolé${loc.open_rental ? ` · alugado para ${loc.open_rental.renter_name}` : ' · disponível'}` : isFreezer ? (loc.ownership === 'eskimo' ? 'Propriedade da Eskimo (franquia)' : 'Propriedade da loja') : 'Estoque central',
+          isCart ? `Carrinho de picolé${loc.open_rental ? ` · alugado para ${loc.open_rental.renter_name}` : ' · disponível'}` : isFreezer ? (loc.ownership === 'eskimo' ? 'Propriedade da Eskimo (franquia)' : 'Propriedade da loja') : `Total de todos os freezers (${loc.freezers_total?.freezers_count ?? 0})`,
           loc.physical_location,
           loc.capacity_liters ? `${formatQty(loc.capacity_liters)} L` : null,
         ].filter(Boolean).join(' · ')}
         actions={
           <>
-            {can('stock.move') && <button className="btn-primary" onClick={() => setDialog('in')}><Plus className="h-4 w-4" /> Adicionar</button>}
-            {(can('stock.move') || can('stock.loss')) && <button className="btn-secondary" onClick={() => setDialog('out')}><Minus className="h-4 w-4" /> Retirar</button>}
+            {!isCentral && can('stock.adjust') && <button className="btn-primary" onClick={() => setDialog({ update: null })}><Scale className="h-4 w-4" /> Atualizar quantidade</button>}
+            {!isCentral && can('stock.move') && <button className={can('stock.adjust') ? 'btn-secondary' : 'btn-primary'} onClick={() => setDialog('in')}><Plus className="h-4 w-4" /> Adicionar</button>}
+            {!isCentral && (can('stock.move') || can('stock.loss')) && <button className="btn-secondary" onClick={() => setDialog('out')}><Minus className="h-4 w-4" /> Retirar</button>}
             {can('stock.move') && <button className="btn-secondary" onClick={() => setDialog('transfer')}><ArrowLeftRight className="h-4 w-4" /> Transferir</button>}
-            {open ? (
+            {isCentral ? null : open ? (
               <Link className="btn-secondary" to={`/inventario/${open.id}`}><ClipboardCheck className="h-4 w-4" /> Contagem nº {open.number} aberta</Link>
             ) : can('stock.count') && (
               <button className="btn-secondary" disabled={openCount.isPending} onClick={() => openCount.mutate()}><ClipboardCheck className="h-4 w-4" /> Contagem física</button>
@@ -108,14 +166,15 @@ export function LocationDetailPage() {
           </>
         }
       />
+      {msg && <div className="mb-4"><Alert kind="success">{msg}</Alert></div>}
       {openCount.error && <div className="mb-4"><Alert>{errorMessage(openCount.error)}</Alert></div>}
       {loc.status && loc.status !== 'operando' && <div className="mb-4"><Alert kind="warning">Equipamento {loc.status === 'manutencao' ? 'em manutenção' : 'inativo'}.{loc.notes ? ` ${loc.notes}` : ''}</Alert></div>}
 
       <div className="mb-6 grid gap-3 sm:grid-cols-4">
-        <div className="card p-4"><div className="text-xs uppercase text-slate-500">Produtos</div><div className="mt-1 text-2xl font-bold">{loc.products_count}</div></div>
-        <div className="card p-4"><div className="text-xs uppercase text-slate-500">Quantidade</div><div className="mt-1 text-2xl font-bold">{formatQty(loc.total_qty)}</div></div>
-        {canCost && <div className="card p-4"><div className="text-xs uppercase text-slate-500">Valor pelo custo</div><div className="mt-1 text-2xl font-bold">{formatMoney(loc.cost_value ?? '0')}</div>{!!loc.items_without_cost && <div className="text-xs text-amber-700">{loc.items_without_cost} sem custo</div>}</div>}
-        {canCost && <div className="card p-4"><div className="text-xs uppercase text-slate-500">Potencial de venda</div><div className="mt-1 text-2xl font-bold">{formatMoney(loc.sale_value)}</div>{loc.items_without_price > 0 && <div className="text-xs text-amber-700">{loc.items_without_price} sem preço</div>}</div>}
+        <div className="card p-4"><div className="text-xs uppercase text-slate-500">Produtos</div><div className="mt-1 text-2xl font-bold">{shown.products_count}</div></div>
+        <div className="card p-4"><div className="text-xs uppercase text-slate-500">Quantidade</div><div className="mt-1 text-2xl font-bold">{formatQty(shown.total_qty)}</div></div>
+        {canCost && <div className="card p-4"><div className="text-xs uppercase text-slate-500">Valor pelo custo</div><div className="mt-1 text-2xl font-bold">{formatMoney(shown.cost_value ?? '0')}</div>{!isCentral && !!loc.items_without_cost && <div className="text-xs text-amber-700">{loc.items_without_cost} sem custo</div>}</div>}
+        {canCost && <div className="card p-4"><div className="text-xs uppercase text-slate-500">Potencial de venda</div><div className="mt-1 text-2xl font-bold">{formatMoney(shown.sale_value)}</div>{!isCentral && loc.items_without_price > 0 && <div className="text-xs text-amber-700">{loc.items_without_price} sem preço</div>}</div>}
       </div>
 
       <div className="mb-4 flex gap-1 border-b border-slate-200">
@@ -126,7 +185,18 @@ export function LocationDetailPage() {
         ))}
       </div>
 
-      {tab === 'estoque' ? (
+      {tab === 'estoque' && isCentral ? (
+        <div className="space-y-6">
+          <FreezerTotalsTable canCost={canCost} />
+          {!!balances.data?.length && (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+              <p><b>Ainda registrado só no estoque central</b> (não atualizado pela contagem dos freezers — não entra no total acima):</p>
+              <ul className="mt-2 space-y-0.5">{balances.data.map((b) => <li key={b.product_id}>{b.product_name} <span className="font-mono text-xs">{b.internal_code}</span>: <b>{formatQty(b.quantity, b.unit_code)}</b></li>)}</ul>
+              {can('stock.adjust') && <Link to="/estoque" className="btn-secondary mt-3 inline-flex py-1 text-xs">Revisar e zerar em Estoque e produtos</Link>}
+            </div>
+          )}
+        </div>
+      ) : tab === 'estoque' ? (
         balances.isLoading ? <Spinner /> : !balances.data?.length ? (
           <div className="card px-6 py-12 text-center text-sm text-slate-500">Nenhum produto neste local.</div>
         ) : (
@@ -134,7 +204,7 @@ export function LocationDetailPage() {
             <table className="min-w-full divide-y divide-slate-200">
               <thead className="bg-slate-50"><tr>
                 <th className="th">Produto</th><th className="th text-right">Quantidade</th><th className="th text-right">Mínimo no local</th>
-                <th className="th">Próx. validade</th>{canCost && <th className="th text-right">Valor (custo)</th>}{canCost && <th className="th text-right">Valor (venda)</th>}
+                <th className="th">Próx. validade</th>{canCost && <th className="th text-right">Valor (custo)</th>}{canCost && <th className="th text-right">Valor (venda)</th>}{can('stock.adjust') && <th className="th" />}
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {balances.data.map((b) => (
@@ -149,6 +219,7 @@ export function LocationDetailPage() {
                     <td className="td whitespace-nowrap">{b.next_expiry ? formatDate(b.next_expiry) : '—'}</td>
                     {canCost && <td className="td text-right tabular-nums">{formatMoneyOrDash(b.cost_value)}</td>}
                     {canCost && <td className="td text-right tabular-nums">{formatMoneyOrDash(b.sale_value)}</td>}
+                    {can('stock.adjust') && <td className="td text-right"><button className="btn-ghost px-2 py-1 text-xs text-violet-700" onClick={() => setDialog({ update: b.product_id })}><Scale className="h-4 w-4" /> Atualizar</button></td>}
                   </tr>
                 ))}
               </tbody>
@@ -159,6 +230,9 @@ export function LocationDetailPage() {
         <MovementsTable locationId={id} />
       )}
 
+      <Modal open={typeof dialog === 'object' && dialog !== null && 'update' in dialog} title={`Atualizar quantidade em ${loc.name}`} onClose={close} size="lg">
+        {typeof dialog === 'object' && dialog !== null && 'update' in dialog && <UpdateHere locationId={loc.id} productId={dialog.update} onDone={(m) => { close(); setMsg(m); }} />}
+      </Modal>
       <Modal open={dialog === 'in'} title={`Adicionar em ${loc.name}`} onClose={close} size="lg">
         {dialog === 'in' && <MovementForm defaultTo={id} allowedTypes={['entrada_compra', 'entrada_inicial', 'devolucao_cliente']} onDone={close} />}
       </Modal>
@@ -171,8 +245,8 @@ export function LocationDetailPage() {
       <Modal open={dialog === 'edit'} title={`Editar ${loc.name}`} onClose={close}>
         {dialog === 'edit' && <EditFreezer id={loc.id} initial={loc} onClose={close} />}
       </Modal>
-      <Modal open={typeof dialog === 'object' && dialog !== null} title="Mínimo por localização" onClose={close}>
-        {typeof dialog === 'object' && dialog !== null && <LocationMin b={dialog.min} onClose={close} />}
+      <Modal open={typeof dialog === 'object' && dialog !== null && 'min' in dialog} title="Mínimo por localização" onClose={close}>
+        {typeof dialog === 'object' && dialog !== null && 'min' in dialog && <LocationMin b={dialog.min} onClose={close} />}
       </Modal>
     </>
   );
