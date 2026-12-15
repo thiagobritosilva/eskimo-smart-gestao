@@ -6,6 +6,7 @@ import { requirePermission } from '../../lib/http.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './bank-statement.service.js';
 import * as op from './operation.service.js';
+import * as rev from './pdv-revenue.service.js';
 
 const money = z.union([z.string(), z.number()]).transform((v) => String(v).trim())
   .refine((v) => /^\d{1,12}(\.\d{1,2})?$/.test(v), 'Valor monetário inválido.');
@@ -107,6 +108,17 @@ export async function bankStatementRoutes(app: FastifyInstance) {
     const b = parse(z.object({ startDate: z.string().date() }), req.body);
     return op.setStart(actorOf(req), b.startDate);
   });
+  // Faturamento diário do caixa (relatório do PDV) — base de vendas da análise
+  const revBody = z.object({ fileName: z.string().trim().max(200).nullable().optional(), base64: z.string().min(10).max(5 * 1024 * 1024) });
+  app.post('/finance/operation/revenue/preview', { preHandler: manage, bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+    const b = parse(revBody, req.body);
+    return rev.previewRevenue(decodeFile(b.base64));
+  });
+  app.post('/finance/operation/revenue/import', { preHandler: manage, bodyLimit: 8 * 1024 * 1024 }, async (req) => {
+    const b = parse(revBody, req.body);
+    return rev.importRevenue(actorOf(req), { fileName: b.fileName ?? null, content: decodeFile(b.base64) });
+  });
+  app.get('/finance/operation/revenue/imports', { preHandler: view }, async () => rev.listRevenueImports());
   app.post('/finance/operation/close', { preHandler: manage }, async (req) => {
     const b = parse(z.object({ granularity: gran, from: z.string().date(), to: z.string().date(), notes: z.string().trim().max(300).nullable().optional() }), req.body);
     return op.closeBlock(actorOf(req), b);

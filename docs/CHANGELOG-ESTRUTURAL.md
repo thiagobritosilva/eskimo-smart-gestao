@@ -1059,3 +1059,17 @@ com impacto e estratégia de preservação de dados.
 - **Configuração:** `app_settings` chave `stock.reorder` {picole, sorvete, nearPercent}; alteração exige `stock.adjust` ou
   `products.manage` e fica na auditoria. Custos ocultos para quem não tem `products.view_cost`.
 - **Impacto:** nenhuma tabela nova ou alterada; relatório somente leitura.
+
+## 0067_faturamento_pdv — vendas do caixa na análise de entradas e saídas (2026-12-15)
+- **O quê:** `pdv_revenue_imports` e `pdv_revenue_days` (imutáveis): importação do relatório de faturamento diário do PDV
+  (XML, ex.: "fat028" — quantidade de vendas e valor total por dia e por caixa). O arquivo é recusado se a soma dos dias não
+  bater com o total do caixa e o total geral do próprio relatório, se tiver data no futuro ou dia repetido.
+- **Reimportação:** mesmo arquivo é ignorado (hash); dia com valor diferente cria nova importação e vale a mais recente — a
+  anterior continua no histórico e a troca fica na auditoria (antes/depois por dia).
+- **Análise "Entradas e saídas":** cada bloco passa a mostrar VENDIDO (faturamento por competência: relatório do caixa e, nos
+  dias sem relatório, as NFC-e do PDV), quantidade de vendas, ticket médio, recebido de vendas no caixa/banco, resultado pelo
+  faturamento (vendido + outras entradas − saídas pagas) e "vendido e ainda não visto no caixa/banco" (acumulado). Dias antes
+  da data de início ficam guardados, mas fora da análise. O vendido NÃO soma em "Entrou" (seria contar a venda duas vezes).
+- **Fechamento:** a fotografia do bloco passa a guardar o vendido; relatório corrigido depois aparece como diferença.
+- **Motivo:** a posse foi em 05/11/2026 e o extrato do banco disponível começa em 24/11/2026; o relatório do caixa cobre o período.
+- **Impacto:** somente tabelas novas; nenhum lançamento financeiro é criado pela importação.

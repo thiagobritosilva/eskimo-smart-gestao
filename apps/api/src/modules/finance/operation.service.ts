@@ -4,6 +4,7 @@ import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { addDays, fromCents, toCents, todaySP } from '../../lib/money.js';
 import type { Actor } from '../stock/stock.service.js';
+import { currentDays } from './pdv-revenue.service.js';
 
 /**
  * Entradas e saídas da OPERAÇÃO desde a data em que a empresa foi assumida (caixa 0, dívidas 0).
@@ -15,6 +16,10 @@ import type { Actor } from '../stock/stock.service.js';
  *  - Dívidas geradas pela operação: contas a pagar/receber com competência desde o início, em aberto no fim de
  *    cada bloco (considerando só pagamentos feitos até aquela data).
  *  - Posição da operação = caixa gerado (acumulado) + a receber − a pagar.
+ *  - VENDAS (faturamento, competência): relatório diário do caixa importado (pdv_revenue_days) e, nos dias sem
+ *    relatório, as NFC-e do PDV. Não soma nas entradas de caixa (seria contar a mesma venda duas vezes): aparece
+ *    ao lado, com "vendas ainda não vistas no caixa/banco" (= vendido − recebido de vendas, acumulado: dinheiro não
+ *    lançado, cartão/Pix a cair e taxas) e o resultado pelo faturamento (vendas + outras entradas − saídas).
  *  - Fechar o bloco grava uma fotografia imutável; se algo do período mudar depois, a diferença aparece.
  */
 
@@ -127,23 +132,36 @@ export async function analysis(g: Granularity) {
      FROM finance_block_closures c JOIN users u ON u.id = c.closed_by
      ORDER BY c.period_from, c.period_to, c.closed_at DESC`)).rows;
 
+  // vendas por dia: relatório do caixa (vale o mais recente); sem relatório no dia, as NFC-e do PDV
+  const fat = new Map<string, { cents: number; count: number; src: 'relatorio' | 'nfce' }>();
+  for (const r of await currentDays(db, start, today)) {
+    const cur = fat.get(r.sale_date) ?? { cents: 0, count: 0, src: 'relatorio' as const };
+    cur.cents += toCents(r.amount); cur.count += r.sales_count; fat.set(r.sale_date, cur);
+  }
+  for (const r of (await db.query<{ d: string; n: number; v: string }>(
+    `SELECT ${localDate('s.sold_at')}::text AS d, count(*)::int AS n, sum(s.net_amount)::text AS v FROM sales s
+     WHERE s.status = 'concluida' AND ${localDate('s.sold_at')} BETWEEN $1::date AND $2::date GROUP BY 1`, [start, today])).rows) {
+    if (!fat.has(r.d)) fat.set(r.d, { cents: toCents(r.v), count: r.n, src: 'nfce' });
+  }
+
   // fora do período: o que existe antes da data de início (deveria ser zero — empresa assumida sem dívidas)
   const before = (await db.query<{ tx: number; titles: number }>(
     `SELECT (SELECT count(*)::int FROM financial_transactions t WHERE ${localDate('t.occurred_at')} < $1::date AND t.kind NOT IN ('transferencia', 'sangria', 'suprimento')) AS tx,
             (SELECT count(*)::int FROM financial_titles ti WHERE ti.status <> 'cancelado' AND ti.competence_date < $1::date) AS titles`, [start])).rows[0]!;
 
-  let cash = 0;
+  let cash = 0; let fatAcum = 0; let vendasRecebidasAcum = 0; let resFatAcum = 0;
   const out: BlockOut[] = [];
   for (const b of blocks(start, today, g)) {
     const inB = txs.filter((t) => t.d >= b.from && t.d <= b.to);
     const inCat = new Map<string, Sum>(); const inMethod = new Map<string, Sum>(); const outCat = new Map<string, Sum>();
-    let entradas = 0; let saidas = 0; let aportes = 0; let retiradas = 0;
+    let entradas = 0; let saidas = 0; let aportes = 0; let retiradas = 0; let entradasVendas = 0;
     for (const t of inB) {
       const c = toCents(t.amount);
       if (t.grp === 'aporte_socios') { aportes += c; continue; }
       if (t.grp === 'distribuicao_lucros') { retiradas += c; continue; }
       if (t.direction === 'entrada') {
         entradas += c;
+        if (t.grp === 'receita_vendas') entradasVendas += c;
         addTo(inCat, t.category ?? (t.kind === 'ajuste_caixa' ? 'Ajuste de caixa' : 'Sem categoria'), c);
         addTo(inMethod, t.method ? (METHOD_LABEL[t.method] ?? t.method) : 'Não informada', c);
       } else {
@@ -157,7 +175,18 @@ export async function analysis(g: Granularity) {
     const nt = newTitles.filter((t) => t.d >= b.from && t.d <= b.to);
     const novasPagar = nt.filter((t) => t.direction === 'pagar').reduce((s, t) => s + toCents(t.total), 0);
     const novasReceber = nt.filter((t) => t.direction === 'receber').reduce((s, t) => s + toCents(t.total), 0);
+    let faturamento = 0; let vendasQtd = 0; let diasRelatorio = 0; let diasNfce = 0; let diasSemVenda = 0;
+    for (let d = b.from; d <= end; d = addDays(d, 1)) {
+      const f = fat.get(d);
+      if (!f) { diasSemVenda++; continue; }
+      faturamento += f.cents; vendasQtd += f.count;
+      if (f.src === 'relatorio') diasRelatorio++; else diasNfce++;
+    }
+    fatAcum += faturamento; vendasRecebidasAcum += entradasVendas;
+    const resFat = faturamento + (entradas - entradasVendas) - saidas;
+    resFatAcum += resFat;
     const snapshot: Snapshot = {
+      faturamento: fromCents(faturamento),
       entradas: fromCents(entradas), saidas: fromCents(saidas), resultado: fromCents(entradas - saidas), caixaAcumulado: fromCents(cash),
       aReceber: fromCents(pos.receber), aPagar: fromCents(pos.pagar), posicao: fromCents(cash + pos.receber - pos.pagar),
       novasDividas: fromCents(novasPagar), aportes: fromCents(aportes), retiradas: fromCents(retiradas),
@@ -168,16 +197,24 @@ export async function analysis(g: Granularity) {
     out.push({
       from: b.from, to: b.to, ongoing: b.to >= today, ...snapshot,
       novasAReceber: fromCents(novasReceber),
+      vendas: {
+        qtd: vendasQtd, ticketMedio: vendasQtd ? fromCents(Math.round(faturamento / vendasQtd)) : null,
+        diasRelatorio, diasNfce, diasSemVenda, recebidoDeVendas: fromCents(entradasVendas),
+        resultadoPeloFaturamento: fromCents(resFat), resultadoPeloFaturamentoAcumulado: fromCents(resFatAcum),
+        naoVistasNoCaixaAcumulado: fromCents(fatAcum - vendasRecebidasAcum),
+      },
       entradasPorCategoria: list(inCat), entradasPorForma: list(inMethod), saidasPorCategoria: list(outCat),
       bancoPendentes: bankPending.filter((x) => x.d >= b.from && x.d <= b.to).reduce((s, x) => s + x.n, 0),
       closure: closure ? { id: closure.id, closedBy: closure.closed_by, closedAt: closure.closed_at, notes: closure.notes, snapshot: closure.snapshot, diffs } : null,
     });
   }
   const last = out[out.length - 1];
-  const tot = (k: 'entradas' | 'saidas' | 'aportes' | 'retiradas' | 'novasDividas') => fromCents(out.reduce((s, b) => s + toCents(b[k]), 0));
+  const tot = (k: 'faturamento' | 'entradas' | 'saidas' | 'aportes' | 'retiradas' | 'novasDividas') => fromCents(out.reduce((s, b) => s + toCents(b[k]), 0));
   return {
     configured: true as const, today, start, granularity: g,
     totals: {
+      faturamento: tot('faturamento'), vendasQtd: out.reduce((s, b) => s + b.vendas.qtd, 0),
+      resultadoPeloFaturamento: fromCents(resFatAcum), vendasNaoVistasNoCaixa: fromCents(fatAcum - vendasRecebidasAcum),
       entradas: tot('entradas'), saidas: tot('saidas'), resultado: last?.caixaAcumulado ?? '0.00',
       aReceber: last?.aReceber ?? '0.00', aPagar: last?.aPagar ?? '0.00', posicao: last?.posicao ?? '0.00',
       aportes: tot('aportes'), retiradas: tot('retiradas'), novasDividas: tot('novasDividas'),
@@ -190,12 +227,14 @@ export async function analysis(g: Granularity) {
 type Lst = { label: string; total: string; count: number }[];
 interface BlockOut extends Snapshot {
   from: string; to: string; ongoing: boolean; novasAReceber: string;
+  vendas: { qtd: number; ticketMedio: string | null; diasRelatorio: number; diasNfce: number; diasSemVenda: number; recebidoDeVendas: string;
+    resultadoPeloFaturamento: string; resultadoPeloFaturamentoAcumulado: string; naoVistasNoCaixaAcumulado: string };
   entradasPorCategoria: Lst; entradasPorForma: Lst; saidasPorCategoria: Lst; bancoPendentes: number;
   closure: { id: string; closedBy: string; closedAt: string; notes: string | null; snapshot: Snapshot; diffs: { field: string; closed: string; now: string }[] } | null;
 }
 
 interface Snapshot {
-  entradas: string; saidas: string; resultado: string; caixaAcumulado: string; aReceber: string; aPagar: string;
+  faturamento: string; entradas: string; saidas: string; resultado: string; caixaAcumulado: string; aReceber: string; aPagar: string;
   posicao: string; novasDividas: string; aportes: string; retiradas: string;
 }
 
@@ -209,7 +248,7 @@ export async function closeBlock(actor: Actor, input: { granularity: Granularity
   if (b.closure && !b.closure.diffs.length) throw Errors.conflict('Este bloco já está fechado e nada mudou desde o fechamento.');
   if (b.closure && !(input.notes?.trim().length && input.notes.trim().length >= 3)) throw Errors.badRequest('Para fechar de novo, informe o motivo (o que mudou).');
   const snapshot: Snapshot = {
-    entradas: b.entradas, saidas: b.saidas, resultado: b.resultado, caixaAcumulado: b.caixaAcumulado, aReceber: b.aReceber,
+    faturamento: b.faturamento, entradas: b.entradas, saidas: b.saidas, resultado: b.resultado, caixaAcumulado: b.caixaAcumulado, aReceber: b.aReceber,
     aPagar: b.aPagar, posicao: b.posicao, novasDividas: b.novasDividas, aportes: b.aportes, retiradas: b.retiradas,
   };
   return withTransaction(async (db) => {

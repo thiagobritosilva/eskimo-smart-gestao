@@ -50,7 +50,7 @@ function shiftMonth(ym: string, delta: number) {
   const d = new Date(Date.UTC(y, m - 1 + delta, 1));
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
-async function toBase64(f: File) {
+export async function toBase64(f: File) {
   const buf = new Uint8Array(await f.arrayBuffer());
   let bin = '';
   for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
