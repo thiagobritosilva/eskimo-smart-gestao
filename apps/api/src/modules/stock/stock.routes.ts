@@ -6,7 +6,7 @@ import { auditCtx, hasPermission, requirePermission } from '../../lib/http.js';
 import { decimalSchema, optionalDecimal, parse, uuidSchema } from '../../lib/validation.js';
 import * as carts from './carts.service.js';
 import * as freezers from './freezers.service.js';
-import { setQuantity } from './correction.service.js';
+import { centralPending, setQuantity, zeroCentral } from './correction.service.js';
 import * as inventory from './inventory.service.js';
 import * as pdvInventory from './pdv-inventory.import.js';
 import * as q from './stock.queries.js';
@@ -250,8 +250,18 @@ export async function stockRoutes(app: FastifyInstance) {
       reason: z.string().trim().min(5, 'Explique o motivo da correção (mínimo 5 letras).').max(300),
       idempotencyKey: z.string().min(8).max(100),
       expiryDate: dateStr.nullable().optional(),
+      zeroCentral: z.boolean().optional(),
     }), req.body);
     return setQuantity(actorOf(req), b);
+  });
+  app.get('/stock/central-pending', { preHandler: requirePermission('stock.view') }, async () => centralPending());
+  app.post('/stock/central-zero', { preHandler: requirePermission('stock.adjust') }, async (req) => {
+    const b = parse(z.object({
+      productIds: z.array(uuidSchema).min(1).max(2000),
+      reason: z.string().trim().min(5, 'Explique o motivo (mínimo 5 letras).').max(300),
+      idempotencyKey: z.string().min(8).max(100),
+    }), req.body);
+    return zeroCentral(actorOf(req), b);
   });
   app.post('/stock/movements/:id/reverse', { preHandler: requirePermission('stock.adjust') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
@@ -301,8 +311,8 @@ export async function stockRoutes(app: FastifyInstance) {
 
   app.post('/inventory-counts/:id/finalize', { preHandler: requirePermission('stock.adjust') }, async (req) => {
     const { id } = parse(idParams, req.params);
-    const { zeroMissing } = parse(z.object({ zeroMissing: z.boolean().default(false) }), req.body);
-    return inventory.finalizeCount(actorOf(req), id, zeroMissing);
+    const { zeroMissing, zeroCentral } = parse(z.object({ zeroMissing: z.boolean().default(false), zeroCentral: z.boolean().default(false) }), req.body);
+    return inventory.finalizeCount(actorOf(req), id, zeroMissing, zeroCentral);
   });
 
   app.post('/inventory-counts/:id/cancel', { preHandler: requirePermission('stock.count') }, async (req) => {

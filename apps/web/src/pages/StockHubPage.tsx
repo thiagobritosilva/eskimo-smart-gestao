@@ -24,7 +24,7 @@ interface Balance { location_id: string; location_name: string; location_code: s
 type Dialog =
   | { kind: 'new' } | { kind: 'edit'; product: Product } | { kind: 'in'; product?: Product } | { kind: 'out'; product?: Product }
   | { kind: 'transfer' } | { kind: 'correct'; product: Product } | { kind: 'categories' } | { kind: 'fiscal' } | { kind: 'importProducts' }
-  | { kind: 'importInventory' } | { kind: 'costOut' } | null;
+  | { kind: 'importInventory' } | { kind: 'costOut' } | { kind: 'centralZero' } | null;
 
 type Tab = 'produtos' | 'historico' | 'contagens' | 'validades' | 'custo';
 
@@ -43,6 +43,7 @@ function CorrectQuantity({ product, onDone }: { product: Product; onDone: (msg: 
   const [reason, setReason] = useState('');
   const [expiry, setExpiry] = useState('');
   const [key] = useState(() => crypto.randomUUID());
+  const [zeroCentral, setZeroCentral] = useState(true);
   // já marca o local: onde há saldo; sem saldo em lugar nenhum, o primeiro local ativo (normalmente o estoque central)
   useEffect(() => {
     if (locationId || !balances.data || !locations.data) return;
@@ -52,13 +53,22 @@ function CorrectQuantity({ product, onDone }: { product: Product; onDone: (msg: 
   const system = Number(balances.data?.find((b) => b.location_id === locationId)?.quantity ?? 0);
   const c = counted.trim() === '' ? null : Number(toDecimal(counted));
   const diff = c == null || Number.isNaN(c) ? null : Math.round((c - system) * 1000) / 1000;
+  // contou num freezer/carrinho e o produto ainda tem saldo no central: o estoque passa a ser o do freezer → zera o central
+  const loc = locations.data?.find((l) => l.id === locationId);
+  const centralLoc = locations.data?.find((l) => l.kind === 'central');
+  const centralQty = Number(balances.data?.find((b) => b.location_id === centralLoc?.id)?.quantity ?? 0);
+  const offerZero = !!loc && loc.kind !== 'central' && centralQty > 0;
+  const willZero = offerZero && zeroCentral;
   const m = useMutation({
-    mutationFn: () => api.post<{ changed: boolean; difference: string }>('/stock/set-quantity', {
+    mutationFn: () => api.post<{ changed: boolean; difference: string; centralZeroed: string }>('/stock/set-quantity', {
       productId: product.id, locationId, countedQty: toDecimal(counted), reason: reason.trim(), idempotencyKey: key, expiryDate: expiry || null,
+      zeroCentral: willZero,
     }),
     onSuccess: (r) => {
-      invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['products'] }); void qc.invalidateQueries({ queryKey: ['balances'] });
-      onDone(r.changed ? `${product.name}: quantidade corrigida (${Number(r.difference) > 0 ? '+' : ''}${formatQty(r.difference, product.unit_code)}).` : `${product.name}: a quantidade contada já era a do sistema; nada foi lançado.`);
+      invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['products'] }); void qc.invalidateQueries({ queryKey: ['balances'] }); void qc.invalidateQueries({ queryKey: ['central-pending'] });
+      const parts = [Number(r.difference) !== 0 ? `quantidade corrigida (${Number(r.difference) > 0 ? '+' : ''}${formatQty(r.difference, product.unit_code)})` : 'quantidade conferida (sem diferença)'];
+      if (Number(r.centralZeroed) > 0) parts.push(`estoque central zerado (−${formatQty(r.centralZeroed, product.unit_code)})`);
+      onDone(r.changed ? `${product.name}: ${parts.join('; ')}.` : `${product.name}: a quantidade contada já era a do sistema; nada foi lançado.`);
     },
   });
   if (balances.isLoading || locations.isLoading) return <Spinner />;
@@ -86,13 +96,128 @@ function CorrectQuantity({ product, onDone }: { product: Product; onDone: (msg: 
         <input className="input" required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: contagem física — sistema antigo estava errado" />
       </Field>
       <div className="flex flex-wrap gap-1.5">{REASONS.map((r) => <button key={r} type="button" className={clsx('rounded-full border px-2.5 py-1 text-xs', reason === r ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-slate-200 text-slate-600 hover:bg-slate-50')} onClick={() => setReason(r)}>{r}</button>)}</div>
+      {offerZero && (
+        <label className={clsx('flex items-start gap-2 rounded-lg border p-3', zeroCentral ? 'border-amber-300 bg-amber-50' : 'border-slate-200')}>
+          <input type="checkbox" className="mt-0.5" checked={zeroCentral} onChange={(e) => setZeroCentral(e.target.checked)} aria-label="Zerar o estoque central deste produto" />
+          <span>
+            <b>Zerar o estoque central deste produto</b> (hoje: {formatQty(String(centralQty), product.unit_code)}).
+            <span className="block text-xs text-slate-600">O estoque deste produto passa a ser o que você contou no freezer. Desmarque se ainda há mercadoria guardada no estoque central.</span>
+          </span>
+        </label>
+      )}
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
       <p className="text-xs text-slate-500">Nada é apagado: o sistema lança um <b>ajuste</b> só com a diferença, guardando a quantidade anterior, a contada, o motivo e quem corrigiu. Para desfazer, estorne o ajuste no Histórico.</p>
       <div className="flex justify-end gap-2">
         <button type="button" className="btn-secondary" onClick={() => onDone('')}>Cancelar</button>
-        <button className="btn-primary" disabled={m.isPending || !locationId || diff == null || reason.trim().length < 5}>{diff === 0 ? 'Confirmar (sem diferença)' : 'Gravar correção'}</button>
+        <button className="btn-primary" disabled={m.isPending || !locationId || diff == null || reason.trim().length < 5}>{diff === 0 ? (willZero ? 'Confirmar e zerar o central' : 'Confirmar (sem diferença)') : willZero ? 'Gravar e zerar o central' : 'Gravar correção'}</button>
       </div>
     </form>
+  );
+}
+
+interface CentralPending {
+  centralName: string;
+  items: { id: string; name: string; internal_code: string; unit_code: string; central_qty: string; reserved_qty: string; other_qty: string; last_freezer_adjust: string | null }[];
+  terminalsOnlyCentral: { id: string; code: string; name: string }[];
+}
+function useCentralPending(enabled: boolean) {
+  return useQuery({ queryKey: ['central-pending'], enabled, queryFn: () => api.get<CentralPending>('/stock/central-pending') });
+}
+
+/** Aviso: produtos que ainda têm saldo no estoque central (não foram atualizados pela contagem dos freezers). */
+function CentralPendingBanner({ onOpen }: { onOpen: () => void }) {
+  const q = useCentralPending(true);
+  const n = q.data?.items.length ?? 0;
+  if (!n) return null;
+  return (
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      <span><b>{n} produto{n > 1 ? 's' : ''}</b> ainda {n > 1 ? 'têm' : 'tem'} saldo no {q.data!.centralName.toLowerCase()} (não {n > 1 ? 'foram atualizados' : 'foi atualizado'} pela contagem dos freezers). Quer zerar?</span>
+      <button className="btn-secondary py-1 text-xs" onClick={onOpen}>Revisar e zerar</button>
+    </div>
+  );
+}
+
+function CentralZeroForm({ onDone }: { onDone: (msg: string) => void }) {
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  const q = useCentralPending(true);
+  const locations = useLocations();
+  // caixas que vendem só do central passam a vender dos freezers (na ordem do cadastro) e, por último, do central
+  const fixTerminals = useMutation({
+    mutationFn: async () => {
+      const freezers = (locations.data ?? []).filter((l) => l.kind === 'freezer' && l.status !== 'inativo').map((l) => l.id);
+      const central = (locations.data ?? []).find((l) => l.kind === 'central')?.id;
+      const ids = [...freezers, ...(central ? [central] : [])];
+      for (const t of q.data?.terminalsOnlyCentral ?? []) await api.patch(`/pos/terminals/${t.id}`, { locationIds: ids });
+    },
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['central-pending'] }); void qc.invalidateQueries({ queryKey: ['pos'] }); },
+  });
+  const [sel, setSel] = useState<Set<string> | null>(null);
+  const [reason, setReason] = useState('Contagem dos freezers: produto não estava em nenhum freezer');
+  const [confirming, setConfirming] = useState(false);
+  const [key] = useState(() => crypto.randomUUID());
+  useEffect(() => { if (q.data && sel == null) setSel(new Set(q.data.items.map((i) => i.id))); }, [q.data, sel]);
+  const m = useMutation({
+    mutationFn: () => api.post<{ zeroed: number }>('/stock/central-zero', { productIds: [...(sel ?? [])], reason: reason.trim(), idempotencyKey: key }),
+    onSuccess: (r) => {
+      invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['products'] }); void qc.invalidateQueries({ queryKey: ['balances'] }); void qc.invalidateQueries({ queryKey: ['central-pending'] });
+      onDone(`Estoque central zerado em ${r.zeroed} produto${r.zeroed === 1 ? '' : 's'}.`);
+    },
+  });
+  if (q.isLoading || !sel) return <Spinner />;
+  const items = q.data?.items ?? [];
+  if (!items.length) return <p className="text-sm text-slate-500">Nenhum produto com saldo no estoque central.</p>;
+  const toggle = (id: string) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n); };
+  const all = sel.size === items.length;
+  return (
+    <div className="space-y-3 text-sm">
+      <p className="text-slate-600">Estes produtos ainda têm saldo no <b>{q.data!.centralName}</b>. Marque os que <b>não</b> existem mais lá — o saldo deles no central vai a zero. Os desmarcados ficam como estão.</p>
+      {q.data!.terminalsOnlyCentral.length > 0 && (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900">
+          <p><b>Atenção:</b> {q.data!.terminalsOnlyCentral.map((t) => `${t.name} (${t.code})`).join(', ')} {q.data!.terminalsOnlyCentral.length > 1 ? 'dão' : 'dá'} baixa das vendas <b>só no estoque central</b>. Com o central zerado, a baixa dessas vendas ficaria pendente.</p>
+          {can('pos.manage') ? (
+            <button className="btn-secondary mt-2 py-1 text-xs" disabled={fixTerminals.isPending || !locations.data} onClick={() => fixTerminals.mutate()}>Fazer o caixa dar baixa nos freezers (e no central por último)</button>
+          ) : <p className="mt-1 text-xs">Peça ao proprietário ou gerente para abrir esta tela e ajustar o caixa antes de zerar.</p>}
+          {fixTerminals.error && <p className="mt-1 text-xs">{errorMessage(fixTerminals.error)}</p>}
+        </div>
+      )}
+      <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-200">
+        <table className="min-w-full divide-y divide-slate-100">
+          <thead className="sticky top-0 bg-slate-50"><tr>
+            <th className="th w-8"><input type="checkbox" checked={all} onChange={() => setSel(all ? new Set() : new Set(items.map((i) => i.id)))} aria-label="Marcar todos" /></th>
+            <th className="th">Produto</th><th className="th text-right">No central</th><th className="th text-right">Nos freezers</th><th className="th">Última contagem em freezer</th>
+          </tr></thead>
+          <tbody className="divide-y divide-slate-100">
+            {items.map((i) => (
+              <tr key={i.id} className="cursor-pointer hover:bg-slate-50" onClick={() => toggle(i.id)}>
+                <td className="td"><input type="checkbox" checked={sel.has(i.id)} onChange={() => toggle(i.id)} onClick={(e) => e.stopPropagation()} aria-label={`Zerar ${i.name}`} /></td>
+                <td className="td"><div className="font-medium">{i.name}</div><div className="font-mono text-xs text-slate-500">{i.internal_code}</div></td>
+                <td className="td text-right tabular-nums">{formatQty(i.central_qty, i.unit_code)}{Number(i.reserved_qty) > 0 && <div className="text-xs text-slate-500">{formatQty(i.reserved_qty)} reservado (fica)</div>}</td>
+                <td className="td text-right tabular-nums">{formatQty(i.other_qty, i.unit_code)}</td>
+                <td className="td text-xs text-slate-500">{i.last_freezer_adjust ? new Date(i.last_freezer_adjust).toLocaleDateString('pt-BR') : 'nunca'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <Field label="Motivo *"><input className="input" required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      {confirming ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 p-3">
+          <p className="font-medium text-red-900">Zerar o estoque central de {sel.size} produto{sel.size === 1 ? '' : 's'}?</p>
+          <p className="text-xs text-red-800">Fica registrado como ajuste, com o motivo e seu nome. Dá para desfazer estornando o ajuste no Histórico.</p>
+          <div className="mt-2 flex justify-end gap-2">
+            <button className="btn-secondary" onClick={() => setConfirming(false)}>Não</button>
+            <button className="btn-primary" disabled={m.isPending} onClick={() => m.mutate()}>Sim, zerar</button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex justify-end gap-2">
+          <button className="btn-secondary" onClick={() => onDone('')}>Agora não</button>
+          <button className="btn-primary" disabled={!sel.size || reason.trim().length < 5} onClick={() => setConfirming(true)}>Zerar {sel.size} no central…</button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -165,6 +290,7 @@ function ProductsTab({ setDialog, initialSearch }: { setDialog: (d: Dialog) => v
   });
   return (
     <>
+      {can('stock.adjust') && <CentralPendingBanner onOpen={() => setDialog({ kind: 'centralZero' })} />}
       <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_200px_150px]">
         <input className="input" placeholder="Buscar por nome, código ou código de barras" value={search} onChange={(e) => setSearch(e.target.value)} />
         <select className="input" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
@@ -285,6 +411,9 @@ export function StockHubPage() {
       </Modal>
       <Modal open={dialog?.kind === 'correct'} title="Corrigir quantidade (contagem)" onClose={close} size="lg">
         {dialog?.kind === 'correct' && <CorrectQuantity product={dialog.product} onDone={(m) => { close(); if (m) setMsg(m); }} />}
+      </Modal>
+      <Modal open={dialog?.kind === 'centralZero'} title="Produtos ainda no estoque central" onClose={close} size="lg">
+        {dialog?.kind === 'centralZero' && <CentralZeroForm onDone={(m) => { close(); if (m) setMsg(m); }} />}
       </Modal>
       <Modal open={dialog?.kind === 'categories'} title="Categorias" onClose={close}>{dialog?.kind === 'categories' && <CategoriesManager />}</Modal>
       <Modal open={dialog?.kind === 'fiscal'} title="Dados fiscais em lote" onClose={close} size="xl">{dialog?.kind === 'fiscal' && <FiscalBulk onClose={close} />}</Modal>

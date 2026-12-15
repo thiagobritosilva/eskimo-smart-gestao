@@ -3,6 +3,7 @@ import { getPool, withTransaction } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { createMovement, type Actor, type LineInput } from './stock.service.js';
+import { zeroCentralIn } from './correction.service.js';
 
 /**
  * Inventário físico por localização.
@@ -47,7 +48,7 @@ export async function openCount(actor: Actor, locationId: string, notes: string 
 
 export async function getCount(id: string, showSystemQty: boolean, db: pg.Pool | pg.PoolClient = getPool()) {
   const { rows } = await db.query(
-    `SELECT c.id, c.number::text, c.location_id, l.name AS location_name, l.code AS location_code, c.status, c.notes,
+    `SELECT c.id, c.number::text, c.location_id, l.name AS location_name, l.code AS location_code, l.kind AS location_kind, c.status, c.notes,
             c.zero_missing, c.started_at, su.name AS started_by_name, c.finished_at, fu.name AS finished_by_name,
             c.adjustment_movement_id
      FROM inventory_counts c JOIN locations l ON l.id = c.location_id
@@ -152,7 +153,7 @@ export async function cancelCount(actor: Actor, id: string, reason: string) {
   });
 }
 
-export async function finalizeCount(actor: Actor, id: string, zeroMissing: boolean) {
+export async function finalizeCount(actor: Actor, id: string, zeroMissing: boolean, zeroCentral = false) {
   if (!actor.permissions.includes('stock.adjust')) {
     throw Errors.forbidden('A finalização (que ajusta o estoque) exige permissão de ajuste de inventário.');
   }
@@ -229,6 +230,17 @@ export async function finalizeCount(actor: Actor, id: string, zeroMissing: boole
       movementId = mv.id;
     }
 
+    // contagem de freezer/carrinho: o estoque dos produtos contados passa a ser o do freezer → zera o central deles
+    let centralZeroed = 0;
+    if (zeroCentral) {
+      const kind = (await db.query<{ kind: string }>('SELECT kind FROM locations WHERE id = $1', [c.location_id])).rows[0]?.kind;
+      if (kind && kind !== 'central') {
+        const z = await zeroCentralIn(db, actor, lines.map((l) => l.product_id),
+          `estoque passa a ser o da contagem nº ${c.number} (${c.location_name})`, `inventario:${id}:central`);
+        centralZeroed = z.lines.length;
+      }
+    }
+
     await db.query(
       `UPDATE inventory_counts SET status = 'finalizada', zero_missing = $2, finished_by = $3, finished_at = now(),
               adjustment_movement_id = $4 WHERE id = $1`,
@@ -244,8 +256,8 @@ export async function finalizeCount(actor: Actor, id: string, zeroMissing: boole
       action: 'inventory.finalized',
       entity: 'inventory_count',
       entityId: id,
-      metadata: { ...summary, movementId, zeroMissing },
+      metadata: { ...summary, movementId, zeroMissing, zeroCentral, centralZeroed },
     });
-    return { ...summary, movementId };
+    return { ...summary, movementId, centralZeroed };
   });
 }

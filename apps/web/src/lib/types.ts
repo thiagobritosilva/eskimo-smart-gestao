@@ -238,6 +238,7 @@ export interface InventoryCountSummary {
 
 export interface InventoryCount extends Omit<InventoryCountSummary, 'lines_count' | 'divergent_count'> {
   location_code: string;
+  location_kind: 'central' | 'freezer' | 'carrinho';
   blind: boolean;
   adjustment_movement_id: string | null;
   lines: { product_id: string; internal_code: string; product_name: string; unit_code: string; tracks_expiry: boolean; counted_qty: string; expiry_date: string | null; system_qty?: string | null; difference?: string | null; counted_by_name: string }[];

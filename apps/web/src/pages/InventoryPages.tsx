@@ -98,6 +98,7 @@ export function InventoryCountPage() {
   const [adding, setAdding] = useState('');
   const [finalizing, setFinalizing] = useState(false);
   const [zeroMissing, setZeroMissing] = useState(false);
+  const [zeroCentral, setZeroCentral] = useState(true);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
 
@@ -119,8 +120,8 @@ export function InventoryCountPage() {
     onSuccess: () => void qc.invalidateQueries({ queryKey: ['inventory', 'detail', id] }),
   });
   const finalize = useMutation({
-    mutationFn: () => api.post<{ counted: number; divergent: number }>(`/inventory-counts/${id}/finalize`, { zeroMissing }),
-    onSuccess: () => { setFinalizing(false); invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['inventory'] }); },
+    mutationFn: () => api.post<{ counted: number; divergent: number }>(`/inventory-counts/${id}/finalize`, { zeroMissing, zeroCentral: data?.location_kind !== 'central' && zeroCentral }),
+    onSuccess: () => { setFinalizing(false); invalidateStock(qc); void qc.invalidateQueries({ queryKey: ['inventory'] }); void qc.invalidateQueries({ queryKey: ['central-pending'] }); },
   });
   const cancel = useMutation({
     mutationFn: () => api.post(`/inventory-counts/${id}/cancel`, { reason: cancelReason }),
@@ -202,6 +203,12 @@ export function InventoryCountPage() {
             <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3">
               <input type="checkbox" className="mt-0.5" checked={zeroMissing} onChange={(e) => setZeroMissing(e.target.checked)} />
               <span>{uncounted} produto(s) sem contagem. Marque para considerá-los <strong>zerados</strong>; se não marcar, o saldo deles fica inalterado.</span>
+            </label>
+          )}
+          {data.location_kind !== 'central' && (
+            <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3">
+              <input type="checkbox" className="mt-0.5" checked={zeroCentral} onChange={(e) => setZeroCentral(e.target.checked)} />
+              <span><strong>Zerar o estoque central dos produtos contados</strong>: o estoque deles passa a ser o deste freezer. Desmarque se ainda há mercadoria guardada no estoque central. Produtos que não forem atualizados aparecem depois em <em>Estoque e produtos</em> com a pergunta se quer zerar.</span>
             </label>
           )}
           <div className="flex justify-end gap-2"><button className="btn-secondary" onClick={() => setFinalizing(false)}>Voltar</button><button className="btn-primary" disabled={finalize.isPending} onClick={() => finalize.mutate()}>Finalizar e ajustar estoque</button></div>

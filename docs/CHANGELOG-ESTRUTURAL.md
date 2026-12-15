@@ -958,3 +958,13 @@ com impacto e estratégia de preservação de dados.
   na linha do produto e abas Histórico, Contagens e Validades. `/produtos` e `/inventario` redirecionam.
 - **Impacto:** uma linha em `role_permissions` e a descrição do perfil; nenhum dado alterado. Nada é sobrescrito: a correção é uma
   movimentação nova, imutável, com usuário e auditoria, e pode ser estornada.
+
+## (sem migração) — Estoque central baseado nos freezers (2026-12-15)
+- **Corrigir quantidade em freezer/carrinho:** opção (marcada por padrão) "Zerar o estoque central deste produto". O saldo livre do
+  central vira zero num `ajuste_inventario` separado (referência `ZERA-CENTRAL`), na mesma transação da correção.
+- **Contagem completa de freezer:** ao finalizar, opção (marcada por padrão) de zerar o central dos produtos contados.
+- **Pendentes:** `GET /stock/central-pending` lista os produtos que ainda têm saldo no central; a página "Estoque e produtos" avisa e
+  pergunta se quer zerar; `POST /stock/central-zero` (stock.adjust, motivo obrigatório, idempotente) zera os escolhidos.
+- **Caixa:** o aviso mostra os caixas que dão baixa só no central; o proprietário/gerente pode, ali, fazer o caixa dar baixa nos
+  freezers (ordem do cadastro) e no central por último (`PATCH /pos/terminals/:id`, já existente, auditado).
+- **Garantias:** nada é apagado; quantidade reservada no central não é tocada; cada zeragem pode ser estornada no Histórico.

@@ -1,0 +1,88 @@
+import { randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closePool, getPool } from '../src/db/pool.js';
+import { asRole, setupApp } from './helpers.js';
+
+let app: FastifyInstance;
+let owner: { cookie: string; id: string };
+let est: { cookie: string; id: string };
+let func: { cookie: string; id: string };
+let central = '';
+let fz1 = '';
+let fz2 = '';
+const call = (cookie: string, method: 'GET' | 'POST' | 'PUT', url: string, payload?: Record<string, unknown>) =>
+  app.inject({ method, url, payload, headers: { cookie } });
+const bal = async (pid: string, loc: string) => Number((await getPool().query('SELECT coalesce(sum(quantity),0)::text AS q FROM stock_balances WHERE product_id = $1 AND location_id = $2', [pid, loc])).rows[0].q);
+const product = async (name: string, centralQty: string) => {
+  const p = await call(owner.cookie, 'POST', '/api/products', { internalCode: `ZC-${randomUUID().slice(0, 6)}`, name, unitCode: 'UN', salePrice: '5.00' });
+  const pid = p.json().id as string;
+  await call(owner.cookie, 'POST', '/api/stock/movements', { idempotencyKey: randomUUID(), type: 'entrada_inicial', lines: [{ productId: pid, quantity: centralQty, toLocationId: central, unitCost: '2.00' }] });
+  return pid;
+};
+
+beforeAll(async () => {
+  app = await setupApp();
+  owner = await asRole(app, 'PROPRIETARIO');
+  est = await asRole(app, 'ESTOQUISTA');
+  func = await asRole(app, 'FUNCIONARIO');
+  central = (await getPool().query(`SELECT id FROM locations WHERE kind = 'central' LIMIT 1`)).rows[0].id;
+  fz1 = (await getPool().query(`SELECT id FROM locations WHERE code = 'PROP-08'`)).rows[0].id;
+  fz2 = (await getPool().query(`SELECT id FROM locations WHERE code = 'PROP-09'`)).rows[0].id;
+});
+afterAll(async () => { await app.close(); await closePool(); });
+
+describe('estoque central baseado no freezer', () => {
+  it('corrigir no freezer com zeroCentral zera o central do produto (mesmo sem diferença no freezer)', async () => {
+    const pid = await product('Picolé zera central', '40');
+    const r = await call(est.cookie, 'POST', '/api/stock/set-quantity', { productId: pid, locationId: fz1, countedQty: '12', reason: 'contagem do freezer', idempotencyKey: randomUUID(), zeroCentral: true });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ changed: true, difference: '12', centralZeroed: '40.000' });
+    expect(await bal(pid, fz1)).toBe(12);
+    expect(await bal(pid, central)).toBe(0);
+    const mv = (await getPool().query(`SELECT movement_type, reason, reference_doc FROM stock_movements WHERE reference_doc = 'ZERA-CENTRAL' ORDER BY number DESC LIMIT 1`)).rows[0];
+    expect(mv.movement_type).toBe('ajuste_inventario');
+    expect(mv.reason).toMatch(/Estoque central zerado — Estoque passa a ser o contado em .* \(12\)\. contagem do freezer/);
+
+    // sem a opção o central fica como está
+    const pid2 = await product('Picolé mantém central', '5');
+    await call(est.cookie, 'POST', '/api/stock/set-quantity', { productId: pid2, locationId: fz1, countedQty: '3', reason: 'contagem do freezer', idempotencyKey: randomUUID() });
+    expect(await bal(pid2, central)).toBe(5);
+    // freezer já certo (diferença 0) mas central com saldo: zera só o central
+    await call(est.cookie, 'POST', '/api/stock/set-quantity', { productId: pid2, locationId: fz1, countedQty: '3', reason: 'conferido de novo', idempotencyKey: randomUUID(), zeroCentral: true });
+    expect(await bal(pid2, central)).toBe(0);
+    expect(await bal(pid2, fz1)).toBe(3);
+  });
+
+  it('contagem completa do freezer finalizada com zeroCentral zera o central dos contados', async () => {
+    const a = await product('Pote contagem A', '20');
+    const b = await product('Pote não contado B', '8');
+    const open = await call(est.cookie, 'POST', '/api/inventory-counts', { locationId: fz2 });
+    expect(open.statusCode, open.body).toBe(201);
+    const id = open.json().id;
+    await call(est.cookie, 'PUT', `/api/inventory-counts/${id}/lines`, { lines: [{ productId: a, countedQty: '6' }] });
+    const fin = await call(est.cookie, 'POST', `/api/inventory-counts/${id}/finalize`, { zeroCentral: true });
+    expect(fin.statusCode, fin.body).toBe(200);
+    expect(fin.json().centralZeroed).toBe(1);
+    expect(await bal(a, fz2)).toBe(6);
+    expect(await bal(a, central)).toBe(0);
+    expect(await bal(b, central)).toBe(8); // não contado: continua, e aparece na lista de pendentes
+
+    const pend = await call(est.cookie, 'GET', '/api/stock/central-pending');
+    expect(pend.statusCode).toBe(200);
+    const ids = pend.json().items.map((i: { id: string }) => i.id);
+    expect(ids).toContain(b);
+    expect(ids).not.toContain(a);
+
+    // pergunta respondida: zerar os pendentes escolhidos
+    expect((await call(func.cookie, 'POST', '/api/stock/central-zero', { productIds: [b], reason: 'não está em nenhum freezer', idempotencyKey: randomUUID() })).statusCode).toBe(403);
+    expect((await call(est.cookie, 'POST', '/api/stock/central-zero', { productIds: [b], reason: 'ok', idempotencyKey: randomUUID() })).statusCode).toBe(400);
+    const key = randomUUID();
+    const z = await call(est.cookie, 'POST', '/api/stock/central-zero', { productIds: [b, a], reason: 'não está em nenhum freezer', idempotencyKey: key });
+    expect(z.statusCode, z.body).toBe(200);
+    expect(z.json().zeroed).toBe(1);
+    expect(await bal(b, central)).toBe(0);
+    const again = await call(est.cookie, 'POST', '/api/stock/central-zero', { productIds: [b], reason: 'não está em nenhum freezer', idempotencyKey: key });
+    expect(again.json().zeroed).toBe(0);
+  });
+});
