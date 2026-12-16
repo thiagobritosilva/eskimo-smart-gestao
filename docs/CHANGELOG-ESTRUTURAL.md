@@ -1106,3 +1106,12 @@ com impacto e estratégia de preservação de dados.
   operação calculada pelo sistema na data (a análise passou a aceitar uma data-limite), a receber e a pagar do sistema;
   diferença "a explicar" por conta e no total. Aportes/retiradas do período e a base das vendas ficam registrados.
 - **Garantias:** não cria nem altera lançamento; data entre o início da operação e hoje; só o Proprietário registra; auditado.
+
+## Pedido de venda sem valor fiscal — Vendas a clientes (2026-12-16)
+- **O quê:** no detalhe da venda a cliente, botão "Imprimir pedido (sem valor fiscal)": documento A4 com dados da loja, do
+  cliente (razão social, CNPJ/CPF, IE, endereço, contato), produtos (código, descrição, un., qtd., preço, desconto, total),
+  totais, forma de pagamento, entrega, vencimentos, observações e quadro de aceite com declaração de recebimento e
+  reconhecimento do valor + linhas de local, data, assinatura e nome/CPF de quem assina.
+- **Garantias:** sem migração; não cria, altera nem substitui documento fiscal — o próprio pedido diz "documento sem valor
+  fiscal" e remete à NF-e da venda (nº, série e chave quando autorizada; "homologação" quando for o caso). Venda cancelada sai
+  com a marca "VENDA CANCELADA". A opção de vender sem nota continua inexistente.

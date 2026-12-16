@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
+import { ClipboardList, FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
 import clsx from 'clsx';
 import { ProductPicker } from '../components/stock';
 import type { Product } from '../lib/types';
@@ -10,6 +10,7 @@ import { useIsOwner } from '../lib/auth';
 import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, todayYMD, toDecimal } from '../lib/format';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { printSaleMirror, type MirrorSale } from '../components/sale-mirror';
+import { printSaleOrder } from '../components/sale-order';
 import { openDanfe } from '../components/danfe';
 
 interface Client {
@@ -239,6 +240,7 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
       </div>
       <div className="flex flex-wrap gap-2">
         <button className="btn-secondary" onClick={() => printSaleMirror(s as unknown as MirrorSale)}><Printer className="h-4 w-4" /> Imprimir espelho da nota (cliente)</button>
+        <button className="btn-secondary" onClick={() => printSaleOrder(s as unknown as MirrorSale)}><ClipboardList className="h-4 w-4" /> Imprimir pedido (sem valor fiscal)</button>
         {isOwner && s.status !== 'cancelada' && !f && <button className="btn-secondary" disabled={emit.isPending} onClick={() => emit.mutate()}><FileText className="h-4 w-4" /> {emit.isPending ? 'Emitindo…' : 'Emitir NF-e'}</button>}
       </div>
       {emit.isError && <Alert>{errorMessage(emit.error)}</Alert>}
