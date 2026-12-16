@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { Errors } from '../../lib/errors.js';
+import { writeAudit, type AuditContext } from '../../lib/audit.js';
 import { createMovement, type Actor } from './stock.service.js';
 
 /**
@@ -68,9 +69,10 @@ async function centralId(db: pg.PoolClient | pg.Pool) {
 async function zeroCentralIn(db: pg.PoolClient, actor: Actor, productIds: string[], why: string, idempotencyKey: string) {
   const c = await centralId(db);
   const { rows } = await db.query<{ product_id: string; q: string }>(
-    `SELECT product_id, sum(quantity - reserved_qty)::text AS q FROM stock_balances
-     WHERE location_id = $1 AND product_id = ANY($2::uuid[]) GROUP BY product_id HAVING sum(quantity - reserved_qty) > 0
-     ORDER BY product_id`,
+    `SELECT b.product_id, sum(b.quantity - b.reserved_qty)::text AS q FROM stock_balances b
+     JOIN products p ON p.id = b.product_id AND NOT p.central_only  -- "fica só no central": o saldo do central é o real
+     WHERE b.location_id = $1 AND b.product_id = ANY($2::uuid[]) GROUP BY b.product_id HAVING sum(b.quantity - b.reserved_qty) > 0
+     ORDER BY b.product_id`,
     [c.id, productIds],
   );
   const lines = rows.map((r) => ({ productId: r.product_id, quantity: r.q, fromLocationId: c.id }));
@@ -108,16 +110,23 @@ export async function centralPending() {
      )
      SELECT p.id, p.name, p.internal_code, p.unit_code, cen.q::text AS central_qty, cen.r::text AS reserved_qty,
             coalesce(fz.q, 0)::text AS other_qty, last_fz.at AS last_freezer_adjust
-     FROM cen JOIN products p ON p.id = cen.product_id
+     FROM cen JOIN products p ON p.id = cen.product_id AND NOT p.central_only
      LEFT JOIN fz ON fz.product_id = cen.product_id LEFT JOIN last_fz ON last_fz.product_id = cen.product_id
      ORDER BY p.name`,
+    [c.id],
+  );
+  // produtos marcados "fica só no estoque central" (ex.: bebidas): fora do aviso, listados para conferência/desmarcar
+  const { rows: centralOnly } = await pool.query(
+    `SELECT p.id, p.name, p.internal_code, p.unit_code,
+            coalesce((SELECT sum(b.quantity) FROM stock_balances b WHERE b.product_id = p.id AND b.location_id = $1), 0)::text AS central_qty
+     FROM products p WHERE p.central_only AND p.is_active ORDER BY p.name`,
     [c.id],
   );
   // caixas que vendem SÓ do estoque central: com o central zerado, a baixa das vendas ficaria pendente
   const { rows: terminals } = await pool.query<{ id: string; code: string; name: string }>(
     `SELECT id, code, name FROM pos_terminals WHERE is_active AND location_ids = ARRAY[$1::uuid] ORDER BY code`, [c.id],
   );
-  return { centralName: c.name, items: rows, terminalsOnlyCentral: terminals };
+  return { centralName: c.name, items: rows, centralOnly, terminalsOnlyCentral: terminals };
 }
 
 export async function zeroCentral(actor: Actor, input: { productIds: string[]; reason: string; idempotencyKey: string }) {
@@ -127,5 +136,22 @@ export async function zeroCentral(actor: Actor, input: { productIds: string[]; r
   return withTransaction(async (db) => {
     const r = await zeroCentralIn(db, actor, [...new Set(input.productIds)], reason, input.idempotencyKey);
     return { zeroed: r.lines.length, movement: r.movement };
+  });
+}
+
+/** Marca/desmarca "fica só no estoque central" (ex.: bebidas — não vão para freezer). Não mexe em saldo; auditado. */
+export async function setCentralOnly(actor: Actor, ctx: AuditContext, input: { productId: string; centralOnly: boolean }) {
+  if (!actor.permissions.includes('stock.adjust')) throw Errors.forbidden('Somente Estoquista, Gerente ou Proprietário alteram esta marcação.');
+  return withTransaction(async (db) => {
+    const before = (await db.query<{ id: string; name: string; central_only: boolean }>(
+      'SELECT id, name, central_only FROM products WHERE id = $1 FOR UPDATE', [input.productId])).rows[0];
+    if (!before) throw Errors.notFound('Produto não encontrado.');
+    if (before.central_only === input.centralOnly) return { id: before.id, centralOnly: before.central_only };
+    await db.query('UPDATE products SET central_only = $2 WHERE id = $1', [input.productId, input.centralOnly]);
+    await writeAudit(db, ctx, {
+      action: input.centralOnly ? 'product.central_only_on' : 'product.central_only_off', entity: 'product', entityId: before.id,
+      before: { name: before.name, central_only: before.central_only }, after: { name: before.name, central_only: input.centralOnly },
+    });
+    return { id: before.id, centralOnly: input.centralOnly };
   });
 }

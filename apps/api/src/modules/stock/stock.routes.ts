@@ -7,7 +7,7 @@ import { auditCtx, hasPermission, requirePermission } from '../../lib/http.js';
 import { decimalSchema, optionalDecimal, parse, uuidSchema } from '../../lib/validation.js';
 import * as carts from './carts.service.js';
 import * as freezers from './freezers.service.js';
-import { centralPending, setQuantity, zeroCentral, zeroCentralIn } from './correction.service.js';
+import { centralPending, setCentralOnly, setQuantity, zeroCentral, zeroCentralIn } from './correction.service.js';
 import * as inventory from './inventory.service.js';
 import * as pdvInventory from './pdv-inventory.import.js';
 import * as q from './stock.queries.js';
@@ -306,6 +306,10 @@ export async function stockRoutes(app: FastifyInstance) {
       idempotencyKey: z.string().min(8).max(100),
     }), req.body);
     return zeroCentral(actorOf(req), b);
+  });
+  app.post('/stock/central-only', { preHandler: requirePermission('stock.adjust') }, async (req) => {
+    const b = parse(z.object({ productId: uuidSchema, centralOnly: z.boolean() }), req.body);
+    return setCentralOnly(actorOf(req), auditCtx(req), b);
   });
   app.post('/stock/movements/:id/reverse', { preHandler: requirePermission('stock.adjust') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);

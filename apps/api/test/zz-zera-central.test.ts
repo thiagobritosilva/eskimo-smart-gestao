@@ -11,7 +11,7 @@ let func: { cookie: string; id: string };
 let central = '';
 let fz1 = '';
 let fz2 = '';
-const call = (cookie: string, method: 'GET' | 'POST' | 'PUT', url: string, payload?: Record<string, unknown>) =>
+const call = (cookie: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH', url: string, payload?: Record<string, unknown>) =>
   app.inject({ method, url, payload, headers: { cookie } });
 const bal = async (pid: string, loc: string) => Number((await getPool().query('SELECT coalesce(sum(quantity),0)::text AS q FROM stock_balances WHERE product_id = $1 AND location_id = $2', [pid, loc])).rows[0].q);
 const product = async (name: string, centralQty: string) => {
@@ -124,5 +124,42 @@ describe('estoque central baseado no freezer', () => {
     expect(c.freezers_total.cost_value).toBeDefined();
     const le = await call(est.cookie, 'GET', '/api/locations');
     expect(le.json().find((l: { kind: string }) => l.kind === 'central').freezers_total.cost_value).toBeUndefined();
+  });
+
+  it('produto que fica só no estoque central (ex.: bebida): fora do aviso, nunca zerado e somado ao total exibido', async () => {
+    const beb = await product('Refrigerante lata teste', '24');
+    const pend0 = (await call(est.cookie, 'GET', '/api/stock/central-pending')).json();
+    expect(pend0.items.map((i: { id: string }) => i.id)).toContain(beb);
+
+    expect((await call(func.cookie, 'POST', '/api/stock/central-only', { productId: beb, centralOnly: true })).statusCode).toBe(403);
+    const m = await call(est.cookie, 'POST', '/api/stock/central-only', { productId: beb, centralOnly: true });
+    expect(m.statusCode, m.body).toBe(200);
+    expect(m.json()).toEqual({ id: beb, centralOnly: true });
+    const aud = (await getPool().query(`SELECT action FROM audit_log WHERE entity_id = $1 AND action LIKE 'product.central_only%'`, [beb])).rows;
+    expect(aud.map((a) => a.action)).toEqual(['product.central_only_on']);
+
+    const pend = (await call(est.cookie, 'GET', '/api/stock/central-pending')).json();
+    expect(pend.items.map((i: { id: string }) => i.id)).not.toContain(beb);
+    expect(pend.centralOnly.find((i: { id: string }) => i.id === beb)).toMatchObject({ central_qty: '24.000' });
+
+    // nem pelo atalho "zerar", nem por correção em freezer com zeroCentral
+    const z = await call(est.cookie, 'POST', '/api/stock/central-zero', { productIds: [beb], reason: 'teste de proteção', idempotencyKey: randomUUID() });
+    expect(z.json().zeroed).toBe(0);
+    await call(est.cookie, 'POST', '/api/stock/set-quantity', { productId: beb, locationId: fz1, countedQty: '2', reason: 'levou 2 para o freezer', idempotencyKey: randomUUID(), zeroCentral: true });
+    expect(await bal(beb, central)).toBe(24);
+
+    // entra no "estoque central" exibido (total dos freezers + produtos só do central)
+    const row = (await call(est.cookie, 'GET', '/api/stock/freezer-totals')).json().find((r: { product_id: string }) => r.product_id === beb);
+    expect(row).toMatchObject({ quantity: '26.000', central_only: true });
+
+    // cadastro do produto mostra e aceita a marcação; desmarcar volta ao aviso
+    expect((await call(owner.cookie, 'GET', `/api/products/${beb}`)).json().central_only).toBe(true);
+    const off = await call(owner.cookie, 'PATCH', `/api/products/${beb}`, { centralOnly: false });
+    expect(off.statusCode, off.body).toBe(200);
+    expect(off.json().central_only).toBe(false);
+    const pend2 = (await call(est.cookie, 'GET', '/api/stock/central-pending')).json();
+    expect(pend2.items.map((i: { id: string }) => i.id)).toContain(beb);
+    const p2 = await call(owner.cookie, 'POST', '/api/products', { internalCode: `ZC-${randomUUID().slice(0, 6)}`, name: 'Água teste', unitCode: 'UN', centralOnly: true });
+    expect(p2.json().central_only).toBe(true);
   });
 });

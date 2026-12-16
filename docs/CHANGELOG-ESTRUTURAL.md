@@ -1115,3 +1115,14 @@ com impacto e estratégia de preservação de dados.
 - **Garantias:** sem migração; não cria, altera nem substitui documento fiscal — o próprio pedido diz "documento sem valor
   fiscal" e remete à NF-e da venda (nº, série e chave quando autorizada; "homologação" quando for o caso). Venda cancelada sai
   com a marca "VENDA CANCELADA". A opção de vender sem nota continua inexistente.
+
+## 0070_produto_so_central — produto que fica só no estoque central (2026-12-16)
+- **O quê:** `products.central_only` (padrão: não). Para produtos que não vão para freezer (ex.: bebidas). Marca-se no
+  cadastro do produto ("Fica só no estoque central") ou direto no aviso "Produtos ainda no estoque central" (botão
+  "Fica só no central"; lista dos marcados com "Desmarcar"). Rota `POST /stock/central-only` (Estoquista, Gerente ou
+  Proprietário), auditada (`product.central_only_on/off`).
+- **Efeitos:** o produto marcado sai do aviso "ainda tem saldo no estoque central — quer zerar?"; nenhum atalho de
+  "zerar o central" (aviso, correção em freezer, entrada em freezer, contagem completa de freezer) mexe no saldo dele;
+  o "estoque central" exibido como total dos freezers passa a somar também o saldo do central desses produtos.
+- **Garantias:** não cria nem altera movimentação; contagem e correção pelo inventário do próprio central continuam
+  normais. Desmarcar devolve o produto ao aviso.

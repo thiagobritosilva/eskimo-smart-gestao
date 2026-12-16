@@ -35,6 +35,8 @@ const productSchema = z.object({
   alertPercent: optionalDecimal(2).refine((v) => v == null || (Number(v) > 0 && Number(v) <= 100), 'Percentual de alerta entre 0 e 100.'),
   tracksExpiry: z.boolean().optional(),
   isActive: z.boolean().optional(),
+  // fica só no estoque central (ex.: bebidas): fora do aviso "quer zerar o central?"
+  centralOnly: z.boolean().optional(),
   // dados fiscais (NFC-e): só dígitos; vazio = sem informação
   ncm: digits(8, 'NCM deve ter 8 dígitos.'),
   cest: digits(7, 'CEST deve ter 7 dígitos.'),

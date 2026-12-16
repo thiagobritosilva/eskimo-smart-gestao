@@ -36,6 +36,7 @@ export function ProductForm({ product, onClose }: { product?: Product; onClose: 
     alertPercent: fromDecimal(product?.alert_percent),
     tracksExpiry: product?.tracks_expiry ?? false,
     isActive: product?.is_active ?? true,
+    centralOnly: product?.central_only ?? false,
     ncm: product?.ncm ?? '',
     cest: product?.cest ?? '',
     cfop: product?.cfop ?? '',
@@ -139,6 +140,7 @@ export function ProductForm({ product, onClose }: { product?: Product; onClose: 
       <div className="flex flex-wrap gap-6 text-sm">
         <label className="flex items-center gap-2"><input type="checkbox" checked={f.tracksExpiry} onChange={(e) => setF({ ...f, tracksExpiry: e.target.checked })} /> Controla validade (lote/vencimento)</label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={f.isActive} onChange={(e) => setF({ ...f, isActive: e.target.checked })} /> Ativo</label>
+        <label className="flex items-center gap-2" title="Ex.: bebidas. Não vai para freezer: a contagem dos freezers não mexe nele e o sistema não pergunta se quer zerar o central."><input type="checkbox" checked={f.centralOnly} onChange={(e) => setF({ ...f, centralOnly: e.target.checked })} /> Fica só no estoque central (não vai para freezer)</label>
       </div>
       <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
         <button type="button" className="btn-secondary" onClick={onClose}>Cancelar</button>

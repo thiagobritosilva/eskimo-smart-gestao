@@ -102,6 +102,7 @@ export interface Product {
   alert_percent?: string | null;
   tracks_expiry: boolean;
   is_active: boolean;
+  central_only?: boolean;
   margin_percent?: string | null;
   stock_qty: string;
   ncm?: string | null;

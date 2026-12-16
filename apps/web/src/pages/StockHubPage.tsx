@@ -119,6 +119,7 @@ export function CorrectQuantity({ product, onDone, fixedLocationId }: { product:
 interface CentralPending {
   centralName: string;
   items: { id: string; name: string; internal_code: string; unit_code: string; central_qty: string; reserved_qty: string; other_qty: string; last_freezer_adjust: string | null }[];
+  centralOnly?: { id: string; name: string; internal_code: string; unit_code: string; central_qty: string }[];
   terminalsOnlyCentral: { id: string; code: string; name: string }[];
 }
 function useCentralPending(enabled: boolean) {
@@ -153,19 +154,41 @@ function CentralZeroForm({ onDone }: { onDone: (msg: string) => void }) {
       onDone(`Estoque central zerado em ${r.zeroed} produto${r.zeroed === 1 ? '' : 's'}.`);
     },
   });
+  const only = useMutation({
+    mutationFn: (v: { productId: string; centralOnly: boolean }) => api.post('/stock/central-only', v),
+    onSuccess: (_r, v) => {
+      if (v.centralOnly && sel) { const n = new Set(sel); n.delete(v.productId); setSel(n); }
+      void qc.invalidateQueries({ queryKey: ['central-pending'] }); void qc.invalidateQueries({ queryKey: ['products'] });
+    },
+  });
   if (q.isLoading || !sel) return <Spinner />;
   const items = q.data?.items ?? [];
-  if (!items.length) return <p className="text-sm text-slate-500">Nenhum produto com saldo no estoque central.</p>;
+  const keep = q.data?.centralOnly ?? [];
+  const keepList = keep.length > 0 && (
+    <details className="rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-600">
+      <summary className="cursor-pointer"><b>{keep.length}</b> produto{keep.length > 1 ? 's ficam' : ' fica'} só no estoque central (ex.: bebidas) — fora deste aviso</summary>
+      <ul className="mt-2 divide-y divide-slate-100">
+        {keep.map((k) => (
+          <li key={k.id} className="flex items-center justify-between gap-2 py-1">
+            <span>{k.name} <span className="font-mono text-slate-400">{k.internal_code}</span> · {formatQty(k.central_qty, k.unit_code)} no central</span>
+            <button className="text-brand-700 underline disabled:opacity-50" disabled={only.isPending} onClick={() => only.mutate({ productId: k.id, centralOnly: false })}>Desmarcar</button>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+  if (!items.length) return <div className="space-y-3"><p className="text-sm text-slate-500">Nenhum produto com saldo no estoque central para revisar.</p>{keepList}</div>;
   const toggle = (id: string) => { const n = new Set(sel); if (n.has(id)) n.delete(id); else n.add(id); setSel(n); };
   const all = sel.size === items.length;
   return (
     <div className="space-y-3 text-sm">
       <p className="text-slate-600">Estes produtos ainda têm saldo no <b>{q.data!.centralName}</b>. Marque os que <b>não</b> existem mais lá — o saldo deles no central vai a zero. Os desmarcados ficam como estão.</p>
+      <p className="text-xs text-slate-500">Produto que <b>não vai para freezer</b> (ex.: bebidas)? Use <b>Fica só no central</b>: ele sai deste aviso e nunca é zerado por aqui — o saldo do central é o estoque dele.</p>
       <div className="max-h-80 overflow-y-auto rounded-lg border border-slate-200">
         <table className="min-w-full divide-y divide-slate-100">
           <thead className="sticky top-0 bg-slate-50"><tr>
             <th className="th w-8"><input type="checkbox" checked={all} onChange={() => setSel(all ? new Set() : new Set(items.map((i) => i.id)))} aria-label="Marcar todos" /></th>
-            <th className="th">Produto</th><th className="th text-right">No central</th><th className="th text-right">Nos freezers</th><th className="th">Última contagem em freezer</th>
+            <th className="th">Produto</th><th className="th text-right">No central</th><th className="th text-right">Nos freezers</th><th className="th">Última contagem em freezer</th><th className="th" />
           </tr></thead>
           <tbody className="divide-y divide-slate-100">
             {items.map((i) => (
@@ -175,11 +198,15 @@ function CentralZeroForm({ onDone }: { onDone: (msg: string) => void }) {
                 <td className="td text-right tabular-nums">{formatQty(i.central_qty, i.unit_code)}{Number(i.reserved_qty) > 0 && <div className="text-xs text-slate-500">{formatQty(i.reserved_qty)} reservado (fica)</div>}</td>
                 <td className="td text-right tabular-nums">{formatQty(i.other_qty, i.unit_code)}</td>
                 <td className="td text-xs text-slate-500">{i.last_freezer_adjust ? new Date(i.last_freezer_adjust).toLocaleDateString('pt-BR') : 'nunca'}</td>
+                <td className="td text-right"><button className="btn-secondary whitespace-nowrap py-1 text-xs" disabled={only.isPending} title="Não vai para freezer (ex.: bebidas): sai deste aviso e não é zerado"
+                  onClick={(e) => { e.stopPropagation(); only.mutate({ productId: i.id, centralOnly: true }); }}>Fica só no central</button></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      {only.error && <Alert>{errorMessage(only.error)}</Alert>}
+      {keepList}
       <Field label="Motivo *"><input className="input" required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
       {confirming ? (

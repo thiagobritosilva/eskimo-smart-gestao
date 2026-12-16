@@ -77,7 +77,9 @@ export async function listLocationsSummary(db: Queryable) {
   const t = (await db.query(
     `WITH bal AS (
        SELECT b.product_id, sum(b.quantity) AS qty FROM stock_balances b JOIN locations l ON l.id = b.location_id
-       WHERE l.kind = 'freezer' AND b.quantity > 0 GROUP BY 1
+       JOIN products p0 ON p0.id = b.product_id
+       -- produto "fica só no estoque central" (ex.: bebidas) entra com o saldo do próprio central
+       WHERE (l.kind = 'freezer' OR (l.kind = 'central' AND p0.central_only)) AND b.quantity > 0 GROUP BY 1
      )
      SELECT count(*)::int AS products_count, coalesce(sum(bal.qty), 0)::text AS total_qty,
             round(coalesce(sum(bal.qty * p.avg_cost), 0), 2)::text AS cost_value,
@@ -98,10 +100,12 @@ export async function listFreezerTotals(db: Queryable) {
             min(lt.expiry_date)::text AS next_expiry,
             (SELECT string_agg(x.code || ': ' || trim(trailing '.' from trim(trailing '0' from x.q::text)), ' · ' ORDER BY x.so)
                FROM (SELECT l2.code, l2.sort_order AS so, sum(b2.quantity) AS q FROM stock_balances b2 JOIN locations l2 ON l2.id = b2.location_id
-                     WHERE b2.product_id = b.product_id AND l2.kind = 'freezer' AND b2.quantity > 0 GROUP BY l2.code, l2.sort_order) x) AS freezers
+                     WHERE b2.product_id = b.product_id AND (l2.kind = 'freezer' OR (l2.kind = 'central' AND p.central_only)) AND b2.quantity > 0
+                     GROUP BY l2.code, l2.sort_order) x) AS freezers,
+            p.central_only
      FROM stock_balances b
-     JOIN locations l ON l.id = b.location_id AND l.kind = 'freezer'
-     JOIN products p ON p.id = b.product_id
+     JOIN locations l ON l.id = b.location_id
+     JOIN products p ON p.id = b.product_id AND (l.kind = 'freezer' OR (l.kind = 'central' AND p.central_only))
      LEFT JOIN lots lt ON lt.id = b.lot_id
      WHERE b.quantity > 0
      GROUP BY b.product_id, p.id
