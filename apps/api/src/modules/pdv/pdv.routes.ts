@@ -21,16 +21,17 @@ export async function pdvRoutes(app: FastifyInstance) {
   });
 
   app.post('/pdv/import/nfce', { preHandler: manage, bodyLimit: 25 * 1024 * 1024 }, async (req) => {
-    const { files } = parse(
+    const { files, historical } = parse(
       z.object({
         files: z
           .array(z.object({ name: z.string().max(200), content: z.string().min(20).max(2 * 1024 * 1024) }))
           .min(1, 'Selecione ao menos um arquivo XML.')
           .max(500, 'Máximo de 500 arquivos por importação.'),
+        historical: z.boolean().optional(),
       }),
       req.body,
     );
-    return svc.importNfceFiles(actorOf(req), files);
+    return svc.importNfceFiles(actorOf(req), files, { historical: historical === true });
   });
 
   app.get('/pdv/runs', { preHandler: view }, async () => svc.listRuns());

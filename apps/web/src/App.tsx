@@ -37,6 +37,7 @@ import { PurchasesPage } from './pages/PurchasesPage';
 import { PurchaseOrderPage } from './pages/PurchaseOrderPage';
 import { PdvPage } from './pages/PdvPage';
 import { ProfitabilityPage } from './pages/ProfitabilityPage';
+import SalesAnalysisPage from './pages/SalesAnalysisPage';
 
 function Protected({ children }: { children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -96,6 +97,7 @@ export function App() {
         <Route path="compras" element={<RequirePermission permission="purchases.view"><PurchasesPage /></RequirePermission>} />
         <Route path="compras/pedidos/:id" element={<RequirePermission permission="purchases.view"><PurchaseOrderPage /></RequirePermission>} />
         <Route path="financeiro" element={<RequirePermission permission="finance.view"><FinancePage /></RequirePermission>} />
+        <Route path="analise-vendas" element={<RequirePermission permission="sales.view"><SalesAnalysisPage /></RequirePermission>} />
         <Route path="indicadores" element={<RequirePermission permission="products.view_cost"><ProfitabilityPage /></RequirePermission>} />
         <Route path="estoque" element={<RequirePermission permission="stock.view"><StockHubPage /></RequirePermission>} />
         <Route path="inventario" element={<Navigate to="/estoque?aba=contagens" replace />} />

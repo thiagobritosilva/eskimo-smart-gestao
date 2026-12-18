@@ -119,24 +119,73 @@ function Overview({ go }: { go: (t: Tab) => void }) {
 
 // =====================================================================
 interface ImportResult { runNumber: string; status: string; results: { file: string; result: string; message?: string }[] }
+type XmlFile = { name: string; content: string };
+
+const BATCH = 200;
+const MAX_XML = 2 * 1024 * 1024;
+const saleDate = (x: string) => /<dhEmi>(\d{4}-\d{2}-\d{2})/.exec(x)?.[1] ?? null;
+
+/** Lê os arquivos escolhidos: XML soltos e/ou ZIP (como o pacote mandado ao contador). Só os .xml entram; PDF é ignorado. */
+async function readXmlFiles(list: File[]): Promise<{ files: XmlFile[]; ignored: number }> {
+  const out: XmlFile[] = []; let ignored = 0;
+  const dec = new TextDecoder('utf-8');
+  for (const f of list) {
+    if (/\.zip$/i.test(f.name)) {
+      const { unzipSync } = await import('fflate');
+      const entries = unzipSync(new Uint8Array(await f.arrayBuffer()), { filter: (e) => /\.xml$/i.test(e.name) && e.originalSize <= MAX_XML });
+      for (const [name, data] of Object.entries(entries)) out.push({ name: name.split('/').pop()!, content: dec.decode(data) });
+    } else if (/\.xml$/i.test(f.name) && f.size <= MAX_XML) out.push({ name: f.name, content: await f.text() });
+    else ignored++;
+  }
+  // vendas primeiro, cancelamentos depois (o cancelamento também funciona se chegar antes, mas assim fica mais claro)
+  out.sort((x, y) => Number(/procCanc|procEvento/i.test(x.name)) - Number(/procCanc|procEvento/i.test(y.name)) || x.name.localeCompare(y.name));
+  return { files: out, ignored };
+}
 
 function ImportTab() {
   const qc = useQueryClient();
-  const [files, setFiles] = useState<{ name: string; content: string }[]>([]);
+  const [files, setFiles] = useState<XmlFile[]>([]);
+  const [ignored, setIgnored] = useState(0);
   const [reading, setReading] = useState(false);
-  const m = useMutation({ mutationFn: () => api.post<ImportResult>('/pdv/import/nfce', { files }), onSuccess: () => { invalidatePdv(qc); setFiles([]); } });
+  const [readError, setReadError] = useState('');
+  const [historical, setHistorical] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const dates = files.map((f) => saleDate(f.content)).filter((d): d is string => !!d).sort();
+  const range = dates.length ? { from: dates[0]!, to: dates[dates.length - 1]! } : null;
+  const m = useMutation({
+    mutationFn: async () => {
+      const all: ImportResult['results'] = []; const runs: string[] = [];
+      setProgress({ done: 0, total: files.length });
+      try {
+        for (let i = 0; i < files.length; i += BATCH) {
+          const r = await api.post<ImportResult>('/pdv/import/nfce', { files: files.slice(i, i + BATCH), historical });
+          all.push(...r.results); runs.push(r.runNumber);
+          setProgress({ done: Math.min(i + BATCH, files.length), total: files.length });
+        }
+      } catch (e) {
+        if (all.length) throw new Error(`${errorMessage(e)} — ${all.length} de ${files.length} arquivo(s) já tinham sido processados (importações nº ${runs.join(', ')}). Envie de novo: o que já entrou é ignorado.`);
+        throw e;
+      }
+      return { runNumber: runs.join(', '), status: 'ok', results: all };
+    },
+    onSuccess: () => { invalidatePdv(qc); setFiles([]); },
+    onSettled: () => setProgress(null),
+  });
   const onFiles = async (list: FileList | null) => {
-    m.reset();
+    m.reset(); setReadError('');
     if (!list) return;
     setReading(true);
-    const out: { name: string; content: string }[] = [];
-    for (const f of Array.from(list)) {
-      if (!/\.xml$/i.test(f.name)) continue;
-      if (f.size > 2 * 1024 * 1024) continue;
-      out.push({ name: f.name, content: await f.text() });
-    }
-    setFiles(out);
-    setReading(false);
+    try {
+      const r = await readXmlFiles(Array.from(list));
+      setFiles(r.files); setIgnored(r.ignored);
+      // vendas de dias já fechados (mais de 2 dias atrás): sugere importar como histórico
+      const ds = r.files.map((f) => saleDate(f.content)).filter((d): d is string => !!d).sort();
+      const last = ds[ds.length - 1];
+      const limit = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+      setHistorical(!!last && last < limit);
+    } catch (e) {
+      setFiles([]); setReadError(`Não foi possível ler o arquivo: ${(e as Error).message}`);
+    } finally { setReading(false); }
   };
   const count = (r: string) => m.data?.results.filter((x) => x.result === r).length ?? 0;
   return (
@@ -144,13 +193,30 @@ function ImportTab() {
       <div className="card p-5">
         <ol className="mb-4 list-decimal space-y-1 pl-5 text-sm text-slate-600">
           <li>No PDV WebSempre (ou no portal da SEFAZ / do contador), exporte os <strong>XML das NFC-e</strong> autorizadas e os XML de <strong>cancelamento</strong>.</li>
-          <li>Selecione os arquivos abaixo (vários de uma vez). Até 500 arquivos por envio.</li>
-          <li>Notas repetidas são ignoradas automaticamente; nada é lançado em dobro.</li>
+          <li>Selecione os arquivos abaixo: XML soltos ou o <strong>arquivo .zip</strong> inteiro (ex.: o pacote do mês mandado ao contador — os PDF dentro dele são ignorados).</li>
+          <li>Notas repetidas são ignoradas automaticamente; nada é lançado em dobro. Pacotes grandes são enviados em partes.</li>
         </ol>
-        <input type="file" multiple accept=".xml,text/xml" className="block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-brand-700" onChange={(e) => void onFiles(e.target.files)} />
+        <input type="file" multiple accept=".xml,.zip,text/xml,application/zip" className="block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-brand-50 file:px-3 file:py-2 file:text-brand-700" onChange={(e) => void onFiles(e.target.files)} />
         {reading && <p className="mt-2 text-sm text-slate-500">Lendo arquivos…</p>}
-        {files.length > 0 && <p className="mt-2 text-sm">{files.length} arquivo(s) XML selecionado(s).</p>}
-        <div className="mt-4 flex justify-end"><button className="btn-primary" disabled={!files.length || m.isPending} onClick={() => m.mutate()}><FileUp className="h-4 w-4" /> {m.isPending ? 'Importando…' : 'Importar'}</button></div>
+        {readError && <Alert>{readError}</Alert>}
+        {files.length > 0 && (
+          <p className="mt-2 text-sm">
+            <b>{files.length}</b> arquivo(s) XML{range && <> · vendas de <b>{formatDate(range.from)}</b> a <b>{formatDate(range.to)}</b></>}
+            {ignored > 0 && <span className="text-slate-500"> · {ignored} arquivo(s) que não são XML ignorado(s)</span>}
+          </p>
+        )}
+        {files.length > 0 && (
+          <label className={clsx('mt-3 flex items-start gap-2 rounded-lg border p-3 text-sm', historical ? 'border-amber-300 bg-amber-50' : 'border-slate-200')}>
+            <input type="checkbox" className="mt-0.5" checked={historical} onChange={(e) => setHistorical(e.target.checked)} />
+            <span><b>Vendas antigas (período já fechado):</b> entram nos relatórios e na Análise de vendas, mas <b>não baixam estoque</b> (o saldo
+              atual já foi conferido pela contagem dos freezers) e <b>não geram contas a receber</b> (o dinheiro já entrou e o faturamento do
+              período já está no Financeiro pelo relatório do caixa). Desmarque só para vendas recentes que ainda não saíram do estoque.</span>
+          </label>
+        )}
+        <div className="mt-4 flex items-center justify-end gap-3">
+          {progress && <span className="text-sm text-slate-500">Enviando {progress.done} de {progress.total}…</span>}
+          <button className="btn-primary" disabled={!files.length || m.isPending} onClick={() => m.mutate()}><FileUp className="h-4 w-4" /> {m.isPending ? 'Importando…' : 'Importar'}</button>
+        </div>
       </div>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
       {m.data && (
@@ -169,7 +235,7 @@ function ImportTab() {
               </table>
             </div>
           )}
-          <p className="text-xs text-slate-500">Importação nº {m.data.runNumber}. Vendas com baixa pendente aparecem na aba Pendências.</p>
+          <p className="text-xs text-slate-500">Importação nº {m.data.runNumber}. {historical ? <>Vendas antigas: veja em <Link className="underline" to="/analise-vendas">Análise de vendas</Link>.</> : 'Vendas com baixa pendente aparecem na aba Pendências.'}</p>
         </div>
       )}
     </div>

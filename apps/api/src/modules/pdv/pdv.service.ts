@@ -418,13 +418,15 @@ async function tPagMap(db: Db): Promise<Record<string, string>> {
   return r.rows[0]?.value?.tPagMap ?? {};
 }
 
-async function insertSale(db: Db, actor: Actor, connectorId: string, rawId: string, s: NormalizedSale) {
+async function insertSale(db: Db, actor: Actor, connectorId: string, rawId: string, s: NormalizedSale, historical = false) {
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO sales (connector_id, external_id, raw_event_id, document_model, document_number, document_series, issuer_document,
-                        sold_at, gross_amount, discount_amount, other_amount, net_amount, status, operator_name, stock_status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'concluida', $13, 'pendente')
+                        sold_at, gross_amount, discount_amount, other_amount, net_amount, status, operator_name, stock_status,
+                        stock_pending_reason, historical)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'concluida', $13, $14, $15, $16)
      ON CONFLICT (connector_id, external_id) DO NOTHING RETURNING id`,
-    [connectorId, s.externalId, rawId, s.model, s.number, s.series, s.issuerDocument, s.soldAt, s.gross, s.discount, s.other, s.net, s.operator],
+    [connectorId, s.externalId, rawId, s.model, s.number, s.series, s.issuerDocument, s.soldAt, s.gross, s.discount, s.other, s.net, s.operator,
+      historical ? 'nao_aplicavel' : 'pendente', null, historical],
   );
   if (!rows[0]) return null;
   const saleId = rows[0].id;
@@ -440,11 +442,12 @@ async function insertSale(db: Db, actor: Actor, connectorId: string, rawId: stri
   for (const p of s.payments) {
     await db.query('INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount, card_brand) VALUES ($1, $2, $3, $4, $5)', [saleId, p.nfceCode, map[p.nfceCode] ?? 'outros', p.amount, p.cardBrand]);
   }
-  await allocateSale(db, actor, saleId);
+  // venda histórica: estoque já conferido pela contagem depois dela — não baixa
+  if (!historical) await allocateSale(db, actor, saleId);
   return saleId;
 }
 
-async function processFile(actor: Actor, connectorId: string, runId: string, file: { name: string; content: string }): Promise<FileResult> {
+async function processFile(actor: Actor, connectorId: string, runId: string, file: { name: string; content: string }, historical = false): Promise<FileResult> {
   return withTransaction(async (db): Promise<FileResult> => {
     const parsed = parseNfceXml(file.content);
     const hash = createHash('sha256').update(file.content).digest('hex');
@@ -455,8 +458,18 @@ async function processFile(actor: Actor, connectorId: string, runId: string, fil
        VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (connector_id, payload_hash) DO NOTHING RETURNING id`,
       [connectorId, runId, kind, external, file.name.slice(0, 200), file.content, hash],
     );
-    if (!raw.rows[0]) return { file: file.name, result: 'duplicada', message: 'Arquivo idêntico já importado.' };
-    const rawId = raw.rows[0].id;
+    let rawId = raw.rows[0]?.id;
+    if (!rawId) {
+      // arquivo idêntico já recebido: só é processado de novo se for uma venda que não entrou (rejeitada antes, ex.: CNPJ
+      // não cadastrado ou nota cancelada que o sistema ainda não aceitava). O conteúdo bruto não é regravado.
+      const prev = (await db.query<{ id: string }>(
+        `SELECT r.id FROM pdv_raw_events r WHERE r.connector_id = $1 AND r.payload_hash = $2 AND r.kind = 'venda'
+           AND NOT EXISTS (SELECT 1 FROM sales x WHERE x.connector_id = r.connector_id AND x.external_id = r.external_id)`,
+        [connectorId, hash],
+      )).rows[0];
+      if (!prev) return { file: file.name, result: 'duplicada', message: 'Arquivo idêntico já importado.' };
+      rawId = prev.id;
+    }
 
     if (parsed.kind === 'desconhecido') return { file: file.name, result: 'rejeitada', message: parsed.error };
 
@@ -475,12 +488,15 @@ async function processFile(actor: Actor, connectorId: string, runId: string, fil
     const s = parsed.sale;
     if (s.environment === '2') return { file: file.name, result: 'rejeitada', message: 'NFC-e emitida em homologação (ambiente de testes da SEFAZ) — não é venda real.' };
     if (s.model !== '65') return { file: file.name, result: 'rejeitada', message: `Modelo ${s.model} não suportado (apenas NFC-e, modelo 65).` };
-    if (!s.authorized) return { file: file.name, result: 'rejeitada', message: `NFC-e sem autorização da SEFAZ (situação ${s.authorizationStatus ?? 'não informada'}).` };
+    // XML baixado depois do cancelamento: a SEFAZ devolve a situação 101/151 (cancelamento homologado) no lugar da autorização.
+    // A nota existiu e foi cancelada: entra como venda CANCELADA (aparece nos cancelamentos, não soma no faturamento).
+    const cancelledAtSefaz = s.authorizationStatus === '101' || s.authorizationStatus === '151';
+    if (!s.authorized && !cancelledAtSefaz) return { file: file.name, result: 'rejeitada', message: `NFC-e sem autorização da SEFAZ (situação ${s.authorizationStatus ?? 'não informada'}).` };
     const company = await companyDocument(db);
     if (!company) throw Errors.businessRule('Cadastre o CNPJ da loja em Configurações → Dados da empresa antes de importar vendas.');
     if (s.issuerDocument !== company) return { file: file.name, result: 'rejeitada', message: `Emitente ${s.issuerDocument} diferente do CNPJ da loja.` };
 
-    const saleId = await insertSale(db, actor, connectorId, rawId, s);
+    const saleId = await insertSale(db, actor, connectorId, rawId, s, historical);
     if (!saleId) return { file: file.name, result: 'duplicada', message: `NFC-e ${s.number} já importada.` };
 
     // Cancelamento que chegou antes da venda
@@ -493,7 +509,13 @@ async function processFile(actor: Actor, connectorId: string, runId: string, fil
       if (c.kind === 'cancelamento' && c.registered) {
         await cancelSaleInDb(db, actor, saleId, pendingCancel.id, c.at);
         await resolveIssues(db, 'dedupe_key = $1', [`cancel-sem-venda:${s.externalId}`], 'Cancelamento aplicado', actor.userId);
+        return { file: file.name, result: 'cancelada', saleId, message: `NFC-e ${s.number} importada já cancelada.` };
       }
+    }
+    if (cancelledAtSefaz) {
+      // sem o XML do evento ainda: a data do cancelamento fica como a da emissão até o evento chegar (o evento não muda mais nada)
+      await cancelSaleInDb(db, actor, saleId, null, s.soldAt);
+      return { file: file.name, result: 'cancelada', saleId, message: `NFC-e ${s.number} cancelada na SEFAZ (situação ${s.authorizationStatus}).` };
     }
     return { file: file.name, result: 'criada', saleId };
   }).catch((e: Error & { statusCode?: number }) => {
@@ -502,7 +524,12 @@ async function processFile(actor: Actor, connectorId: string, runId: string, fil
   });
 }
 
-export async function importNfceFiles(actor: Actor, files: { name: string; content: string }[]) {
+/**
+ * `historical`: vendas de período já fechado (ex.: XML mandados ao contador). Entram nos relatórios e na análise de vendas,
+ * mas não baixam estoque (o saldo já foi conferido por contagem depois delas) nem geram contas a receber (o dinheiro já
+ * entrou e o faturamento do período já está no Financeiro pelo relatório do caixa).
+ */
+export async function importNfceFiles(actor: Actor, files: { name: string; content: string }[], opts: { historical?: boolean } = {}) {
   need(actor, 'pdv.manage');
   const pool = getPool();
   const conn = (await pool.query<{ id: string; is_enabled: boolean }>(`SELECT id, is_enabled FROM pdv_connectors WHERE provider = 'websempre' AND mode = 'arquivo_nfce'`)).rows[0];
@@ -514,7 +541,7 @@ export async function importNfceFiles(actor: Actor, files: { name: string; conte
   let fatal: Error | null = null;
   for (const f of files) {
     try {
-      results.push(await processFile(actor, conn.id, run.id, f));
+      results.push(await processFile(actor, conn.id, run.id, f, !!opts.historical));
     } catch (e) {
       fatal = e as Error;
       break;
@@ -529,7 +556,7 @@ export async function importNfceFiles(actor: Actor, files: { name: string; conte
     [run.id, status, count('criada'), count('cancelada'), count('duplicada'), count('rejeitada'), JSON.stringify(errors)],
   );
   if (status !== 'erro') await pool.query('UPDATE pdv_connectors SET last_success_at = now() WHERE id = $1', [conn.id]);
-  await writeAudit(pool, actor.audit, { action: 'pdv.import', entity: 'pdv_sync_run', entityId: run.id, metadata: { files: files.length, status, created: count('criada'), duplicated: count('duplicada'), rejected: count('rejeitada') } });
+  await writeAudit(pool, actor.audit, { action: 'pdv.import', entity: 'pdv_sync_run', entityId: run.id, metadata: { files: files.length, historical: !!opts.historical, status, created: count('criada'), duplicated: count('duplicada'), rejected: count('rejeitada') } });
   if (fatal) throw fatal;
   return { runId: run.id, runNumber: run.number, status, results };
 }
@@ -543,7 +570,7 @@ export async function consolidationPreview(connectorId?: string) {
     `SELECT s.connector_id, (s.sold_at AT TIME ZONE '${TZ}')::date::text AS sale_date, p.method_code, pm.name AS method_name,
             pm.settlement_days, pm.fee_percent::text, sum(p.amount)::text AS amount, count(DISTINCT s.id)::int AS sales_count
      FROM sales s JOIN sale_payments p ON p.sale_id = s.id JOIN payment_methods pm ON pm.code = p.method_code
-     WHERE s.status = 'concluida' AND s.consolidated_at IS NULL AND (s.sold_at AT TIME ZONE '${TZ}')::date < $1::date
+     WHERE s.status = 'concluida' AND s.consolidated_at IS NULL AND NOT s.historical AND (s.sold_at AT TIME ZONE '${TZ}')::date < $1::date
        AND ($2::uuid IS NULL OR s.connector_id = $2)
        AND p.settled_title_id IS NULL AND p.method_code <> 'troca' -- crédito de troca não é recebível
      GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 2, 3`,
@@ -565,7 +592,7 @@ export async function consolidateDays(actor: Actor, upTo?: string) {
       `SELECT s.connector_id, (s.sold_at AT TIME ZONE '${TZ}')::date::text AS sale_date, p.method_code, pm.name AS method_name, pm.settlement_days,
               sum(p.amount)::text AS amount, count(DISTINCT s.id)::int AS sales_count, array_agg(DISTINCT s.id) AS sale_ids
        FROM sales s JOIN sale_payments p ON p.sale_id = s.id JOIN payment_methods pm ON pm.code = p.method_code
-       WHERE s.status = 'concluida' AND s.consolidated_at IS NULL AND (s.sold_at AT TIME ZONE '${TZ}')::date <= $1::date
+       WHERE s.status = 'concluida' AND s.consolidated_at IS NULL AND NOT s.historical AND (s.sold_at AT TIME ZONE '${TZ}')::date <= $1::date
          AND p.settled_title_id IS NULL AND p.method_code <> 'troca' -- dinheiro já entrou na hora; crédito de troca não é recebível
        GROUP BY 1, 2, 3, 4, 5 ORDER BY 2, 3`,
       [limit],

@@ -1,5 +1,5 @@
 import {
-  BarChart3, Bell, Bike, Bot, Boxes, FileText, LayoutDashboard, Plug, Settings, ShieldCheck,
+  BarChart3, Bell, ChartColumnIncreasing, Bike, Bot, Boxes, FileText, LayoutDashboard, Plug, Settings, ShieldCheck,
   CalendarDays, Clock, Home, Receipt, IceCreamCone, Route, ScanBarcode, ShoppingCart, Snowflake, Users, Wallet, type LucideIcon,
 } from 'lucide-react';
 
@@ -31,6 +31,7 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/compras', label: 'Compras e fornecedores', icon: ShoppingCart, permission: 'purchases.view', section: 'Operação' },
   { to: '/financeiro', label: 'Financeiro', icon: Wallet, permission: 'finance.view', section: 'Gestão' },
   { to: '/relatorios', label: 'Relatórios', icon: FileText, permission: 'reports.view', section: 'Gestão' },
+  { to: '/analise-vendas', label: 'Análise de vendas', icon: ChartColumnIncreasing, permission: 'sales.view', section: 'Gestão' },
   { to: '/indicadores', label: 'Rentabilidade', icon: BarChart3, permission: 'products.view_cost', section: 'Gestão' },
   { to: '/assistente', label: 'Assistente IA', icon: Bot, permission: 'ai.chat', phase: 6, section: 'Gestão' },
   { to: '/pdv', label: 'PDV Connector', icon: Plug, permission: 'sales.view', section: 'Sistema' },

@@ -19,6 +19,7 @@ import { productsRoutes } from './modules/products/products.routes.js';
 import { stockRoutes } from './modules/stock/stock.routes.js';
 import { financeRoutes } from './modules/finance/finance.routes.js';
 import { purchasesRoutes } from './modules/purchases/purchases.routes.js';
+import { salesAnalysisRoutes } from './modules/sales-analysis/sales-analysis.routes.js';
 import { pdvRoutes } from './modules/pdv/pdv.routes.js';
 import { alertsRoutes } from './modules/alerts/alerts.routes.js';
 import { reportsRoutes } from './modules/reports/reports.routes.js';
@@ -152,6 +153,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       await api.register(financeRoutes);
       await api.register(purchasesRoutes);
       await api.register(pdvRoutes);
+      await api.register(salesAnalysisRoutes);
     },
     { prefix: '/api' },
   );

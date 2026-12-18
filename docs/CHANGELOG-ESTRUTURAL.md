@@ -1126,3 +1126,27 @@ com impacto e estratégia de preservação de dados.
   o "estoque central" exibido como total dos freezers passa a somar também o saldo do central desses produtos.
 - **Garantias:** não cria nem altera movimentação; contagem e correção pelo inventário do próprio central continuam
   normais. Desmarcar devolve o produto ao aviso.
+
+## 0071_vendas_historicas — NFC-e de mês fechado + Análise de vendas (2026-12-18)
+- **O quê:** `sales.historical` (padrão: não) e índice `(status, sold_at)`. Importação de NFC-e com a opção **"Vendas antigas
+  (período já fechado)"** (`historical: true` em `POST /pdv/import/nfce`): a venda entra nos relatórios e na Análise de
+  vendas, mas **não baixa estoque** (o saldo atual já foi conferido pela contagem dos freezers depois dela) e **não entra na
+  consolidação diária** (não gera conta a receber: o dinheiro já entrou e o faturamento do período já está no Financeiro pelo
+  relatório do caixa). A tela marca a opção sozinha quando as notas são de mais de 2 dias atrás.
+- **Importação do .zip:** a tela aceita o pacote do mês mandado ao contador (lê só os .xml, ignora os PDF) e envia em partes
+  de 200 arquivos; reenviar não duplica nada.
+- **Nota cancelada baixada depois do cancelamento** (XML com situação 101/151 no lugar da autorização): entra como venda
+  **cancelada** (antes era rejeitada e o evento de cancelamento ficava como pendência aberta). Um XML que tinha sido rejeitado
+  (ex.: CNPJ não cadastrado) pode ser reenviado e passa a ser processado; o conteúdo bruto não é regravado.
+- **Análise de vendas** (`/analise-vendas`; API `GET /sales/analysis`, `/sales/analysis/ranking`, `/sales/analysis/xlsx`;
+  permissão `sales.view`, custo/lucro só com `products.view_cost`): por mês — faturamento × mês anterior, vendas, ticket, itens,
+  média por dia; produtos que mais e menos saem (quantidade, valor, preço médio, custo, lucro por unidade, lucro e margem);
+  dias da semana (média dividida pelo número de dias daquele tipo no mês), horários e mapa dia × hora (para a escala da
+  equipe); melhores/piores dias; formas de pagamento; ranking mês a mês (6 meses); planilha Excel.
+- **Custo do lucro por produto:** o gravado na baixa da própria venda; sem baixa (vendas antigas), o **custo médio vigente na
+  data da venda** (histórico de custo formado pelas notas de entrada); sem histórico, o custo atual do cadastro — a origem
+  aparece em cada linha. Produto da nota sem vínculo com o cadastro aparece pelo nome, sem custo, com aviso para vincular.
+- **Cobertura:** quando o relatório do caixa (fat028) do mês está importado, a análise mostra quantas vendas e quanto valor do
+  relatório não têm NFC-e correspondente.
+- **Garantias:** só leitura (a análise não lança nada); vendas canceladas fora do faturamento; nenhum dado real no repositório
+  (testes com NFC-e fictícias).
