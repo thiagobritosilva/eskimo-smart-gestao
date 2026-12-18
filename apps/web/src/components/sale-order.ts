@@ -7,20 +7,20 @@ import type { MirrorSale } from './sale-mirror';
  * Não substitui a NF-e: quando a nota existe, o pedido a indica (número, série e chave) para rastreabilidade.
  */
 
-const esc = (s: string | null | undefined) => (s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
-const money = (v: string | number | null | undefined) => Number(v ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const qty = (v: string) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
+export const esc = (s: string | null | undefined) => (s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+export const money = (v: string | number | null | undefined) => Number(v ?? 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const qty = (v: string) => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 3 });
 const local = (iso: string) => new Date(new Date(iso).getTime() - 3 * 3600000).toISOString();
-const dateBR = (iso: string) => local(iso).slice(0, 10).split('-').reverse().join('/');
+export const dateBR = (iso: string) => local(iso).slice(0, 10).split('-').reverse().join('/');
 const timeBR = (iso: string) => local(iso).slice(11, 16);
-const ymdBR = (ymd: string) => ymd.slice(0, 10).split('-').reverse().join('/');
-const digits = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '');
-const doc = (d: string | null | undefined) => {
+export const ymdBR = (ymd: string) => ymd.slice(0, 10).split('-').reverse().join('/');
+export const digits = (s: string | null | undefined) => (s ?? '').replace(/\D/g, '');
+export const doc = (d: string | null | undefined) => {
   const x = digits(d);
   return x.length === 14 ? x.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5') : x.length === 11 ? x.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4') : (d ?? '');
 };
-const cep = (c: string | null) => (c && c.length === 8 ? `${c.slice(0, 5)}-${c.slice(5)}` : c ?? '');
-const row = (label: string, value: string) => (value ? `<div class="f"><span class="l">${label}</span> ${value}</div>` : '');
+export const cep = (c: string | null) => (c && c.length === 8 ? `${c.slice(0, 5)}-${c.slice(5)}` : c ?? '');
+export const row = (label: string, value: string) => (value ? `<div class="f"><span class="l">${label}</span> ${value}</div>` : '');
 
 export function printSaleOrder(s: MirrorSale) {
   const c = s.company;

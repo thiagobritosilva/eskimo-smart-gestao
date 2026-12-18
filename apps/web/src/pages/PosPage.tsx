@@ -476,6 +476,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const focus = useCallback(() => {
     setTimeout(() => {
       if (dialogRef.current || document.querySelector('[role=dialog]')) return;
+      // digitando a quantidade de um item: não tira o cursor do campo
+      if ((document.activeElement as HTMLElement | null)?.dataset?.qty) return;
       // sem rolar a tela: com muitos itens, devolver o cursor ao leitor não pode levar a lista para o topo
       inputRef.current?.focus({ preventScroll: true });
     }, 0);
@@ -672,7 +674,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
                     <td className="px-3 py-2">
                       <div className="flex items-center justify-center gap-1">
                         <button type="button" onMouseDown={(e) => e.preventDefault()} className="rounded border p-2 disabled:opacity-30" disabled={!!order} onClick={() => setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: Math.max(1, x.qty - 1) } : x)))} aria-label="Menos"><Minus className="h-3.5 w-3.5" /></button>
-                        <span className="w-10 text-center text-base font-semibold">{l.qty}</span>
+                        <QtyInput value={l.qty} disabled={!!order} name={l.product.name}
+                          onCommit={(q) => { setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: q } : x))); focus(); }} onCancel={focus} />
                         <button type="button" onMouseDown={(e) => e.preventDefault()} className="rounded border p-2 disabled:opacity-30" disabled={!!order} onClick={() => setCart((c) => c.map((x) => (x.product.id === l.product.id ? { ...x, qty: x.qty + 1 } : x)))} aria-label="Mais"><Plus className="h-3.5 w-3.5" /></button>
                       </div>
                     </td>
@@ -1459,3 +1462,29 @@ export function PosPage() {
   if (!terminalId || !valid) return <TerminalPicker onPick={pick} />;
   return <Register terminalId={terminalId} onChangeTerminal={() => pick(null)} onPick={(id) => pick(id)} />;
 }
+
+/** quantidade do item digitável (além do − e +): Enter ou sair do campo confirma; Esc desfaz. Inteiro de 1 a 9999. */
+function QtyInput({ value, disabled, name, onCommit, onCancel }: { value: number; disabled?: boolean; name: string; onCommit: (q: number) => void; onCancel: () => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const cancelled = useRef(false);
+  const commit = () => {
+    if (draft === null) return;
+    if (cancelled.current) { cancelled.current = false; setDraft(null); onCancel(); return; }
+    const q = parseInt(draft, 10);
+    setDraft(null);
+    if (Number.isFinite(q) && q >= 1 && q <= 9999 && q !== value) onCommit(q); else onCancel();
+  };
+  return (
+    <input data-qty="1" aria-label={`Quantidade de ${name}`} inputMode="numeric" disabled={disabled}
+      className="w-14 rounded border border-slate-300 px-1 py-1.5 text-center text-base font-semibold tabular-nums focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:border-transparent disabled:bg-transparent"
+      value={draft ?? String(value)}
+      onFocus={(e) => { setDraft(String(value)); e.currentTarget.select(); }}
+      onChange={(e) => setDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelled.current = true; e.currentTarget.blur(); }
+      }} />
+  );
+}
+

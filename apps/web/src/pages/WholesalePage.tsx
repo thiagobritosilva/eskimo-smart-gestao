@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ClipboardList, FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
+import { ClipboardList, FileSignature, FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
 import clsx from 'clsx';
 import { ProductPicker } from '../components/stock';
 import type { Product } from '../lib/types';
@@ -11,6 +11,7 @@ import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, todayYMD, 
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { printSaleMirror, type MirrorSale } from '../components/sale-mirror';
 import { printSaleOrder } from '../components/sale-order';
+import { printCartRentalTerm } from '../components/cart-rental-term';
 import { openDanfe } from '../components/danfe';
 
 interface Client {
@@ -37,7 +38,7 @@ interface SaleDetail {
   client_district: string | null; client_city: string | null; client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   company: MirrorSale['company'];
   client_id: string; stock_location_id: string | null; method_code: string | null; account_id: string | null; freight_amount: string; payment_term: 'avista' | 'prazo' | null; buyer_presence: '1' | '3' | '9' | null;
-  cart_rental: { id: string; cart_id: string; cart_code: string; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean; in_nfe?: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
+  cart_rental: { id: string; cart_id: string; cart_code: string; cart_name?: string | null; cart_number?: number | null; rental_number?: string | null; started_on: string; expected_return: string | null; amount: string; billing_period: string | null; cancelled: boolean; in_nfe?: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
   replaces_sale_id: string | null; replaces_number: string | null; replaced_by_id: string | null; replaced_by_number: string | null;
   items: { line_no: number; product_id: string | null; external_code: string; description: string; unit: string; quantity: string; unit_price: string; net_amount: string }[];
   installments: { due_date: string; amount: string; settled: string; method_name: string | null; title_status: string }[];
@@ -241,6 +242,7 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
       <div className="flex flex-wrap gap-2">
         <button className="btn-secondary" onClick={() => printSaleMirror(s as unknown as MirrorSale)}><Printer className="h-4 w-4" /> Imprimir espelho da nota (cliente)</button>
         <button className="btn-secondary" onClick={() => printSaleOrder(s as unknown as MirrorSale)}><ClipboardList className="h-4 w-4" /> Imprimir pedido (sem valor fiscal)</button>
+        {s.cart_rental && !s.cart_rental.cancelled && <button className="btn-secondary" onClick={() => printCartRentalTerm(s as unknown as MirrorSale)}><FileSignature className="h-4 w-4" /> Termo de locação do carrinho</button>}
         {isOwner && s.status !== 'cancelada' && !f && <button className="btn-secondary" disabled={emit.isPending} onClick={() => emit.mutate()}><FileText className="h-4 w-4" /> {emit.isPending ? 'Emitindo…' : 'Emitir NF-e'}</button>}
       </div>
       {emit.isError && <Alert>{errorMessage(emit.error)}</Alert>}

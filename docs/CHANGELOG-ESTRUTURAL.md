@@ -1150,3 +1150,17 @@ com impacto e estratégia de preservação de dados.
   relatório não têm NFC-e correspondente.
 - **Garantias:** só leitura (a análise não lança nada); vendas canceladas fora do faturamento; nenhum dado real no repositório
   (testes com NFC-e fictícias).
+
+## Caixa: quantidade digitável + termo de locação do carrinho por venda (2026-12-18) — sem migração
+- **Caixa (PDV):** além do − e +, a quantidade de cada item é um campo digitável (Enter ou sair do campo confirma; Esc
+  desfaz; inteiro de 1 a 9999; valor inválido mantém a quantidade anterior). Enquanto o campo está em uso, o leitor de código
+  não "rouba" o cursor; ao confirmar, o cursor volta ao leitor. Pedido aprovado carregado continua com os itens travados.
+- **Vendas a clientes — "Termo de locação do carrinho":** na venda que alugou carrinho (locação não cancelada), botão que
+  imprime o termo de entrega e locação em A4, todo preenchido: locadora (dados da empresa), locatário (cadastro do cliente),
+  carrinho, data de entrega (retirada) e devolução, nº de dias, valor (com extenso) e forma de pagamento (na NF-e como outras
+  despesas ou à parte, com as parcelas), estado do carrinho na entrega ("ótimas condições"), pedido vinculado (produtos,
+  quantidades e total), condições (CC arts. 565, 569 e 575), local/data e assinaturas da locadora, do locatário e de duas
+  testemunhas (CPC art. 784, III), mais o quadro de devolução para preencher no recebimento.
+- **API:** o detalhe da venda (`GET /wholesale/sales/:id`) passa a trazer `cart_name`, `cart_number` e `rental_number` no
+  `cart_rental` (só leitura).
+- **Garantias:** só impressão — nada é gravado; dados vêm do cadastro e da venda (nada inventado).

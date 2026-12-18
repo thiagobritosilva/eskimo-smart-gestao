@@ -289,6 +289,9 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     expect(v.statusCode, v.body).toBe(200);
     const s = v.json();
     expect(s).toMatchObject({ gross_amount: '40.00', freight_amount: '8.00', net_amount: '48.00', cart_rental: { cart_code: cart.code, started_on: day, amount: '50.00', cancelled: false } });
+    // termo de locação do carrinho: nome do carrinho e nº da locação vêm no detalhe da venda
+    expect(s.cart_rental.cart_name).toBeTruthy();
+    expect(Number(s.cart_rental.rental_number)).toBeGreaterThan(0);
     const post = calls.find((c) => c.method === 'POST')!;
     expect(post.body.items.map((i: { valor_frete?: string }) => i.valor_frete)).toEqual(['6.00', '2.00']);
     expect(post.body.items[0]).toMatchObject({ pis_situacao_tributaria: '49', cofins_situacao_tributaria: '49' });

@@ -301,7 +301,7 @@ export async function getWholesaleSale(id: string) {
             c.ie AS client_ie, c.ie_indicator AS client_ie_indicator, c.street AS client_street, c.street_number AS client_number, c.complement AS client_complement,
             c.district AS client_district, c.city AS client_city, c.uf AS client_uf, c.cep AS client_cep, c.phone AS client_phone, c.email AS client_email,
             l.code AS location_code, l.name AS location_name, s.stock_location_id, s.replaces_sale_id, s.freight_amount::text,
-            (SELECT jsonb_build_object('id', r.id, 'cart_id', r.cart_id, 'cart_code', cl.code, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text,
+            (SELECT jsonb_build_object('id', r.id, 'cart_id', r.cart_id, 'cart_code', cl.code, 'cart_name', cl.name, 'cart_number', (SELECT k.number FROM carts k WHERE k.location_id = r.cart_id), 'rental_number', r.number, 'started_on', r.started_on::text, 'expected_return', r.expected_return::text,
                                        'amount', r.amount::text, 'billing_period', r.billing_period, 'cancelled', r.cancelled_at IS NOT NULL, 'in_nfe', r.billed_in_sale,
                                        'installments', (SELECT json_agg(json_build_object('due_date', fi.due_date::text, 'amount', fi.amount::text) ORDER BY fi.number) FROM financial_installments fi WHERE fi.title_id = r.title_id))
              FROM cart_rentals r JOIN locations cl ON cl.id = r.cart_id WHERE r.sale_id = s.id ORDER BY r.created_at LIMIT 1) AS cart_rental,
