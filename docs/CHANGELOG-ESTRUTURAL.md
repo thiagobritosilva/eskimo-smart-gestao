@@ -1164,3 +1164,6 @@ com impacto e estratégia de preservação de dados.
 - **API:** o detalhe da venda (`GET /wholesale/sales/:id`) passa a trazer `cart_name`, `cart_number` e `rental_number` no
   `cart_rental` (só leitura).
 - **Garantias:** só impressão — nada é gravado; dados vêm do cadastro e da venda (nada inventado).
+- **Ajuste (2026-12-19):** o termo de locação passa a incluir os acessórios que vão com o carrinho — **1 sombrite e 1 base do
+  sombrite** — no bem locado, no quadro de estado na entrega, na declaração de recebimento, na cláusula de danos/extravio e no
+  quadro de devolução.

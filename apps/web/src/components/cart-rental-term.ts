@@ -59,7 +59,7 @@ export function printCartRentalTerm(s: MirrorSale) {
     : inst.length
       ? `Pagamento em ${inst.length === 1 ? 'parcela única' : `${inst.length} parcelas`}: ${inst.map((p) => `R$ ${money(p.amount)} em ${ymdBR(p.due_date)}`).join('; ')}.`
       : 'Pagamento à vista, na data da entrega do carrinho.';
-  const condition = ['Estrutura, rodas e freio', 'Caixa térmica e tampas', 'Limpeza e higienização', 'Identificação visual (adesivos e pintura)'];
+  const condition = ['Estrutura, rodas e freio', 'Caixa térmica e tampas', 'Limpeza e higienização', 'Identificação visual (adesivos e pintura)', 'Sombrite (1 unidade)', 'Base do sombrite (1 unidade)'];
   const cancelled = rent.cancelled || s.status === 'cancelada';
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>Termo de locação de carrinho — pedido ${esc(s.number)}</title><style>
     @page { size: A4 portrait; margin: 13mm 14mm; }
@@ -108,7 +108,7 @@ export function printCartRentalTerm(s: MirrorSale) {
 
     <h2>Objeto, período e valor</h2>
     <div class="grid">
-      ${row('Bem locado', `<b>${esc(cartLabel)}</b>`)}
+      ${row('Bem locado', `<b>${esc(cartLabel)}</b>, acompanhado de <b>1 sombrite e 1 base do sombrite</b>`)}
       ${row('Entrega do carrinho', `<b>${ymdBR(rent.started_on)}</b>${s.delivered ? ' — entregue pela locadora no endereço do(a) locatário(a)' : ' — retirado pelo(a) locatário(a) na loja'}`)}
       ${row('Devolução', `<b>${ymdBR(until)}</b> (${days} ${days === 1 ? 'dia' : 'dias'} de locação)`)}
       ${row('Valor da locação', `<b>R$ ${money(rent.amount)}</b> (${esc(reaisPorExtenso(rent.amount))})`)}
@@ -117,8 +117,8 @@ export function printCartRentalTerm(s: MirrorSale) {
 
     <h2>Estado do carrinho na entrega</h2>
     <div class="chk">${condition.map((x) => `<div><span>${x}</span><b>✔ Ótimo estado</b></div>`).join('')}</div>
-    <div class="box">O(A) LOCATÁRIO(A) declara que recebeu o carrinho acima descrito <b>em ótimas condições de uso, conservação, funcionamento e
-      limpeza, sem avarias aparentes</b>, depois de examiná-lo, e se obriga a devolvê-lo no mesmo estado, ressalvado apenas o desgaste natural do uso regular.</div>
+    <div class="box">O(A) LOCATÁRIO(A) declara que recebeu o carrinho acima descrito, com o sombrite e a base do sombrite, <b>em ótimas condições de uso, conservação, funcionamento e
+      limpeza, sem avarias aparentes</b>, depois de examiná-los, e se obriga a devolvê-los no mesmo estado, ressalvado apenas o desgaste natural do uso regular.</div>
 
     <h2>Pedido vinculado (produtos para comercialização no carrinho)</h2>
     <table class="items"><thead><tr><th class="c" style="width:5%">#</th><th>Produto</th><th class="c" style="width:7%">Un.</th><th class="r" style="width:10%">Qtd.</th><th class="r" style="width:14%">Total (R$)</th></tr></thead>
@@ -127,10 +127,10 @@ export function printCartRentalTerm(s: MirrorSale) {
 
     <h2>Condições</h2>
     <ol>
-      <li>A LOCADORA cede ao(à) LOCATÁRIO(A), por tempo determinado e mediante o valor acima, o uso e gozo do carrinho descrito, destinado à comercialização dos produtos do pedido vinculado (Código Civil, art. 565).</li>
+      <li>A LOCADORA cede ao(à) LOCATÁRIO(A), por tempo determinado e mediante o valor acima, o uso e gozo do carrinho descrito, com o sombrite e a base do sombrite que o acompanham, destinado à comercialização dos produtos do pedido vinculado (Código Civil, art. 565).</li>
       <li>O(A) LOCATÁRIO(A) se obriga a usar o carrinho apenas para o fim combinado, a tratá-lo com o mesmo cuidado como se fosse seu, a pagar pontualmente o aluguel e a restituí-lo, ao fim da locação, no estado em que o recebeu (CC, art. 569).</li>
       <li>É proibido ceder, emprestar ou sublocar o carrinho, ou retirá-lo do local de uso informado, sem autorização por escrito da LOCADORA.</li>
-      <li>Danos, avarias, furto, roubo ou extravio ocorridos durante a locação são de responsabilidade do(a) LOCATÁRIO(A), que pagará o conserto ou a reposição pelo valor de mercado, salvo o desgaste natural do uso regular.</li>
+      <li>Danos, avarias, furto, roubo ou extravio do carrinho, do sombrite ou da base do sombrite ocorridos durante a locação são de responsabilidade do(a) LOCATÁRIO(A), que pagará o conserto ou a reposição pelo valor de mercado, salvo o desgaste natural do uso regular.</li>
       <li>Não devolvido o carrinho na data prevista, o(a) LOCATÁRIO(A) pagará o aluguel proporcional de cada dia excedente e responderá pelos danos que ele sofrer, ainda que por caso fortuito (CC, art. 575).</li>
       <li>Na devolução, o carrinho será vistoriado na presença das partes; as diferenças encontradas serão registradas no campo "Devolução" abaixo.</li>
       <li>As partes elegem o foro do domicílio da LOCADORA para dirimir eventuais questões deste termo.</li>
@@ -145,7 +145,7 @@ export function printCartRentalTerm(s: MirrorSale) {
     </div>
 
     <div class="ret"><b>DEVOLUÇÃO</b> (preencher no recebimento do carrinho) — Data: ____/____/______ &nbsp;&nbsp;
-      ☐ Devolvido em ótimas condições &nbsp;&nbsp; ☐ Devolvido com avarias (descrever): ________________________________________________
+      ☐ Carrinho, sombrite e base devolvidos em ótimas condições &nbsp;&nbsp; ☐ Devolvido com avarias (descrever): ________________________________________________
       <div class="lines"><div class="line">Recebido por (LOCADORA)</div><div class="line">Entregue por (LOCATÁRIO(A))</div></div>
     </div>
     ${digits(s.client_document) ? '' : '<div style="margin-top:6px;font-size:9px;color:#a00">Atenção: cliente sem CPF/CNPJ no cadastro. Complete o cadastro antes de colher a assinatura.</div>'}
