@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
-import { createMovement, type Actor, type LineInput } from './stock.service.js';
+import { createMovement, isCentralMain, type Actor, type LineInput } from './stock.service.js';
 import { zeroCentralIn } from './correction.service.js';
 
 /**
@@ -33,8 +33,11 @@ export async function listCounts(f: { locationId?: string; status?: string }) {
 
 export async function openCount(actor: Actor, locationId: string, notes: string | null) {
   return withTransaction(async (db) => {
-    const loc = await db.query('SELECT name FROM locations WHERE id = $1', [locationId]);
+    const loc = await db.query('SELECT name, kind FROM locations WHERE id = $1', [locationId]);
     if (!loc.rowCount) throw Errors.notFound('Localização não encontrada.');
+    if (loc.rows[0].kind === 'freezer' && await isCentralMain(db)) {
+      throw Errors.businessRule('Os freezers são só organização: a contagem de estoque é feita no estoque central. Para organizar o freezer, atualize o mapa dele.');
+    }
     const open = await db.query('SELECT number FROM inventory_counts WHERE location_id = $1 AND status = $2', [locationId, 'aberta']);
     if (open.rowCount) throw Errors.conflict(`Já existe a contagem nº ${open.rows[0].number} aberta para ${loc.rows[0].name}.`);
     const { rows } = await db.query<{ id: string; number: string }>(

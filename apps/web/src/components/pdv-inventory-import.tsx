@@ -4,7 +4,7 @@ import { AlertTriangle, CheckCircle2, FileText } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { formatDate, formatMoney, formatQty, fromDecimal, toDecimal } from '../lib/format';
-import { invalidateStock, useLocations } from './stock';
+import { invalidateStock, useLedgerLocations } from './stock';
 import { Alert, Field } from './ui';
 
 interface Item {
@@ -47,7 +47,7 @@ async function toBase64(f: File) {
 
 export function PdvInventoryImport({ onDone }: { onDone: () => void }) {
   const qc = useQueryClient();
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [locationId, setLocationId] = useState('');

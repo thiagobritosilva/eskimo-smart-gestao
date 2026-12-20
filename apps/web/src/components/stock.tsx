@@ -13,6 +13,20 @@ export function useLocations() {
   return useQuery({ queryKey: ['locations'], queryFn: () => api.get<LocationSummary[]>('/locations'), refetchInterval: 60_000 });
 }
 
+export interface StockMode { centralMain: boolean; unifiedAt: string | null; movementNumber: string | null; freezers: { id: string; code: string; name: string; products: number; qty: string }[]; freezerQty: string }
+/** Estoque central como principal (freezers só organização): ligado pela unificação do proprietário. */
+export function useStockMode() {
+  return useQuery({ queryKey: ['stock-mode'], queryFn: () => api.get<StockMode>('/stock/mode'), staleTime: 60_000 });
+}
+/** Locais que recebem lançamento no estoque oficial: com o central como principal, os freezers saem da lista. */
+export function useLedgerLocations() {
+  const locations = useLocations();
+  const mode = useStockMode();
+  const centralMain = !!mode.data?.centralMain;
+  const data = locations.data ? (centralMain ? locations.data.filter((l) => l.kind !== 'freezer') : locations.data) : undefined;
+  return { ...locations, data, centralMain };
+}
+
 export function useActiveProducts() {
   return useQuery({ queryKey: ['products', 'ativos', ''], queryFn: () => api.get<Product[]>('/products?status=ativos'), staleTime: 60_000 });
 }
@@ -113,7 +127,7 @@ export function MovementForm({
   const { can } = useAuth();
   const qc = useQueryClient();
   const types = useMovementTypes();
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const products = useActiveProducts();
   const available = (types.data ?? []).filter((t) => t.manual && can(t.permission) && (!allowedTypes || allowedTypes.includes(t.code)));
   const [type, setType] = useState(defaultType ?? '');
@@ -132,7 +146,7 @@ export function MovementForm({
   // entrada/transferência para freezer ou carrinho: o estoque do produto passa a ser o do freezer → oferece zerar o central
   const kindOf = (id: string) => locations.data?.find((l) => l.id === id)?.kind;
   const toFreezer = (dir === 'in' || dir === 'transfer') && lines.some((l) => l.to && kindOf(l.to) && kindOf(l.to) !== 'central');
-  const offerZero = toFreezer && can('stock.adjust');
+  const offerZero = toFreezer && can('stock.adjust') && !locations.centralMain;
   const m = useMutation({
     mutationFn: () =>
       api.post<{ number: string; duplicate: boolean }>('/stock/movements', {

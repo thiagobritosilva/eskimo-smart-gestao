@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { Errors } from '../../lib/errors.js';
+import { isCentralMain } from './stock.service.js';
 
 type Db = pg.Pool | pg.PoolClient;
 
@@ -13,6 +14,12 @@ export async function expandCentral(db: Db, ids: string[]): Promise<string[]> {
   const central = new Set(rows.filter((r) => r.kind === 'central').map((r) => r.id));
   if (!ids.some((id) => central.has(id))) return ids;
   const freezers = rows.filter((r) => r.kind === 'freezer').map((r) => r.id);
+  // estoque central como principal: sai do central; freezers só por último (saldo que tenha sobrado neles, ex.: estorno antigo)
+  if (await isCentralMain(db)) {
+    const out = [...ids.filter((id) => central.has(id)), ...ids.filter((id) => !central.has(id))];
+    for (const f of freezers) if (!out.includes(f)) out.push(f);
+    return out;
+  }
   const out: string[] = [];
   for (const id of ids) {
     if (central.has(id)) for (const f of freezers) if (!ids.includes(f) && !out.includes(f)) out.push(f);
@@ -36,7 +43,7 @@ export async function distributeOut(db: Db, product: { id: string; name: string 
     const take = Math.min(remaining, byLoc.get(loc) ?? 0);
     if (take > 0) { lines.push({ productId: product.id, quantity: (take / 1000).toFixed(3), fromLocationId: loc }); remaining -= take; }
   }
-  if (remaining > 0) throw Errors.businessRule(`Saldo insuficiente de "${product.name}" nos freezers (faltam ${(remaining / 1000).toLocaleString('pt-BR')}).`);
+  if (remaining > 0) throw Errors.businessRule(`Saldo insuficiente de "${product.name}" no estoque (faltam ${(remaining / 1000).toLocaleString('pt-BR')}).`);
   return lines;
 }
 

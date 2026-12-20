@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClipboardList, FileSignature, FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
 import clsx from 'clsx';
-import { ProductPicker } from '../components/stock';
+import { ProductPicker, useStockMode } from '../components/stock';
 import type { Product } from '../lib/types';
 import { api, errorMessage, qs } from '../lib/api';
 import { useIsOwner } from '../lib/auth';
@@ -287,6 +287,7 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
 // ------------------------------------------------------------------ nova venda
 interface Line { productId: string; quantity: string; unitPrice: string }
 function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleDetail }) {
+  const centralMain = !!useStockMode().data?.centralMain;
   // alteração: começa com os dados da venda original
   const fromDec = (v: string) => (Number(v) ? String(Number(v)).replace('.', ',') : '');
   const editPrazo = !!edit && (edit.payment_term ? edit.payment_term === 'prazo' : edit.installments.length > 1 || (edit.installments[0] && edit.installments[0].due_date > edit.sold_at.slice(0, 10)));
@@ -417,7 +418,7 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
       <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Field label="Sai do estoque de">
           <select className="input" value={loc?.id ?? ''} onChange={(e) => setLocationId(e.target.value)}>
-            {o.locations.map((l) => <option key={l.id} value={l.id}>{l.kind === 'central' ? 'Todos os freezers (estoque central)' : `${l.code} — ${l.name}`}</option>)}
+            {o.locations.filter((l) => !centralMain || l.kind !== 'freezer').map((l) => <option key={l.id} value={l.id}>{l.kind === 'central' ? (centralMain ? 'Estoque central' : 'Todos os freezers (estoque central)') : `${l.code} — ${l.name}`}</option>)}
           </select>
         </Field>
         <div className="grid grid-cols-2 gap-2">

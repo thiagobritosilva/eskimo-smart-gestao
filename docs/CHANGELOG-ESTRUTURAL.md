@@ -1167,3 +1167,32 @@ com impacto e estratégia de preservação de dados.
 - **Ajuste (2026-12-19):** o termo de locação passa a incluir os acessórios que vão com o carrinho — **1 sombrite e 1 base do
   sombrite** — no bem locado, no quadro de estado na entrega, na declaração de recebimento, na cláusula de danos/extravio e no
   quadro de devolução.
+
+## 0072_estoque_central_principal — estoque central volta a ser o estoque principal; freezers só organização (2026-12-20)
+- **O quê:** tabela nova `freezer_map (location_id, product_id, quantity ≥ 0, updated_by, updated_at)` — o **mapa** do que está
+  guardado em cada freezer, só para organização (não é estoque e não entra em custo, venda, compra ou NF-e). Configuração
+  `stock.central_main` em `app_settings`.
+- **Unificação (uma vez, só o Proprietário):** em Estoque e produtos › "Unificar no estoque central", com prévia por freezer.
+  Lança **uma transferência** (`UNIFICA-CENTRAL`, idempotente, com lotes e custo preservados) de todo o saldo livre dos freezers
+  para o central — central = saldo que já estava no central + soma dos freezers; freezers ficam zerados no estoque oficial.
+  O mapa de cada freezer já nasce preenchido com o saldo daquele momento. Os caixas que davam baixa em freezers passam a dar
+  baixa no central. Auditoria `stock.central_main_on`.
+- **Depois da unificação:** vendas (caixa, iFood, vendas a clientes), compras, NF-e de entrada, contagens, correções e
+  saídas a preço de custo usam só o estoque central. Lançamento manual para um freezer é recusado (422); devoluções
+  automáticas (troca/cancelamento) que apontariam para um freezer vão para o central. As funções da regra antiga
+  ("zerar o central", "pendências do central", contagem de freezer) ficam desligadas. A tela do freezer mostra o mapa
+  ("Adicionar ao mapa"/"Atualizar", com auditoria `freezer_map.set`) e o histórico.
+- **Impacto e preservação:** nada é apagado; o histórico de movimentações fica como está e a transferência pode ser
+  estornada pelo Histórico. Sem a unificação, o sistema segue na regra antiga.
+
+## 0073_aluguel_carrinho_no_caixa — caixa aluga carrinho junto com a venda (2026-12-20)
+- **O quê:** coluna `cart_rentals.renter_address` (endereço do locatário, para o termo). No caixa, botão **"Alugar carrinho"**:
+  locatário (nome e CPF/CNPJ obrigatórios, telefone e endereço), datas de retirada e devolução, carrinho livre no período
+  (`GET /pos/carts/availability`, permissão do caixa), valor e forma de pagamento do aluguel.
+- **Regras:** o aluguel **não entra na NFC-e** (locação de bem móvel não é venda de mercadoria — STF, Súmula Vinculante 31):
+  vira conta a receber própria na categoria "Aluguel de carrinhos". Em dinheiro, é quitada na hora na conta do caixa (entra na
+  gaveta e na conferência do fechamento); em Pix/cartão, fica a receber para o dia. Mesma trava de dias sobrepostos de
+  Carrinhos/Vendas a clientes. Não se combina com troca, pedido ou venda depois do fechamento. Auditoria na própria venda.
+- **Termo de locação:** botão no recibo e em Vendas › "Termo CARR-xx" — mesmo modelo de Vendas a clientes (com 1 sombrite e
+  1 base do sombrite), vinculado à venda do caixa, com o pagamento do aluguel descrito.
+- **Cancelamento da venda (Proprietário):** estorna o recebimento do aluguel, cancela a conta e cancela a reserva do carrinho.

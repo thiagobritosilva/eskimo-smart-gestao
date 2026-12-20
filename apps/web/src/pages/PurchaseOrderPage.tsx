@@ -8,7 +8,7 @@ import { useAuth } from '../lib/auth';
 import { formatDate, formatDateTime, formatMoney, formatMoneyOrDash, formatQty, fromDecimal, todayYMD, toDecimal } from '../lib/format';
 import { invalidateFinance, localToIso, usePaymentMethods } from '../lib/finance';
 import { formatDocument, ORDER_STATUS, type OrderDetail, type OrderLine } from '../lib/purchases';
-import { invalidateStock, locationLabel, useLocations } from '../components/stock';
+import { invalidateStock, locationLabel, useLedgerLocations } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { OrderForm } from './PurchasesPage';
 
@@ -24,7 +24,7 @@ interface RLine { line: OrderLine; include: boolean; quantity: string; unitPrice
 
 function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void }) {
   const qc = useQueryClient();
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const methods = usePaymentMethods();
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [rows, setRows] = useState<RLine[]>(
@@ -33,7 +33,8 @@ function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void
     })),
   );
   // picolé e sorvete ficam sempre num freezer: a mercadoria entra no freezer onde foi guardada (o central é a soma deles)
-  const freezers = (locations.data ?? []).filter((l) => l.kind === 'freezer' && l.status !== 'inativo');
+  const centralMain = locations.centralMain; // estoque central como principal: entra no central
+  const freezers = (locations.data ?? []).filter((l) => (centralMain ? l.kind === 'central' : l.kind === 'freezer') && l.status !== 'inativo');
   const [f, setF] = useState({
     invoiceNumber: '', invoiceSeries: '', invoiceKey: '', invoiceDate: todayYMD(), freight: '', otherCosts: '', discount: '', invoiceAmount: '',
     toLocationId: '', receivedAt: '', notes: '',
@@ -53,7 +54,7 @@ function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void
       invoiceNumber: f.invoiceNumber, invoiceSeries: f.invoiceSeries || null, invoiceKey: f.invoiceKey.replace(/\D/g, '') || null,
       invoiceDate: f.invoiceDate || null, freight: toDecimal(f.freight) || null, otherCosts: toDecimal(f.otherCosts) || null,
       discount: toDecimal(f.discount) || null, invoiceAmount: (invoice / 100).toFixed(2),
-      toLocationId: f.toLocationId || null, receivedAt: localToIso(f.receivedAt), notes: f.notes || null,
+      toLocationId: f.toLocationId || (centralMain ? freezers[0]?.id ?? null : null), receivedAt: localToIso(f.receivedAt), notes: f.notes || null,
       lines: included.map((r) => ({
         orderLineId: r.line.id, quantity: toDecimal(r.quantity), unitPrice: toDecimal(r.unitPrice),
         expiryDate: r.line.tracks_expiry ? r.expiryDate || null : null, lotCode: r.line.tracks_expiry ? r.lotCode || null : null,
@@ -130,11 +131,13 @@ function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void
       <section className="grid gap-3 sm:grid-cols-2">
         <div>
           <h3 className="mb-2 text-sm font-semibold text-ink-900">4. Destino da mercadoria</h3>
+          {centralMain ? <p className="text-sm">A mercadoria entra no <b>estoque central</b>. Para organizar, atualize o mapa do freezer onde ela foi guardada.</p> : (<>
           <select className="input" required value={f.toLocationId} onChange={set('toLocationId')} aria-label="Freezer de destino">
             <option value="">Em qual freezer a mercadoria foi guardada?</option>
             {freezers.map((l) => <option key={l.id} value={l.id}>{locationLabel(l)}</option>)}
           </select>
           <p className="mt-1 text-xs text-slate-500">Guardou em mais de um freezer? Lance aqui no principal e use <b>Transferir</b> na página do freezer.</p>
+          </>)}
         </div>
         <div>
           <h3 className="mb-2 text-sm font-semibold text-ink-900">5. Conta a pagar</h3>

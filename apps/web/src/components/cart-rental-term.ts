@@ -40,28 +40,34 @@ export function reaisPorExtenso(v: string | number): string {
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000) + 1;
 
-export function printCartRentalTerm(s: MirrorSale) {
+/** Opções para o termo gerado no caixa (venda do caixa, em vez de pedido de venda a cliente). */
+export interface TermOptions { docLabel?: string; payText?: string; address?: string | null }
+
+export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
   const rent = s.cart_rental;
   if (!rent) return;
+  const label = opts.docLabel ?? 'pedido de venda';
+  const art = opts.docLabel ? 'à' : 'ao'; // "à venda do caixa" / "ao pedido de venda"
+  const de = opts.docLabel ? 'da' : 'do';
   const c = s.company;
   const lessor = esc(c.name || c.tradeName || 'LOCADORA');
   const lessee = esc(s.legal_name || s.client_name);
   const addr = [s.client_street, s.client_number || (s.client_street ? 'S/N' : ''), s.client_complement].filter(Boolean).join(', ');
-  const fullAddr = [addr, s.client_district, [s.client_city, s.client_uf].filter(Boolean).join('/'), s.client_cep ? `CEP ${cep(s.client_cep)}` : ''].filter(Boolean).join(' — ');
+  const fullAddr = opts.address ?? [addr, s.client_district, [s.client_city, s.client_uf].filter(Boolean).join('/'), s.client_cep ? `CEP ${cep(s.client_cep)}` : ''].filter(Boolean).join(' — ');
   const until = rent.expected_return || rent.started_on;
   const days = daysBetween(rent.started_on, until);
   const cartLabel = [`Carrinho ${rent.cart_code}`, rent.cart_name && rent.cart_name !== rent.cart_code ? rent.cart_name : ''].filter(Boolean).join(' — ');
   const inst = rent.in_nfe ? [] : rent.installments ?? [];
   const city = (c.city || '').split(/\s*[-/]\s*/)[0] || s.client_city || '';
   const items = s.items.map((i, k) => `<tr><td class="c">${k + 1}</td><td>${esc(i.description)}</td><td class="c">${esc(i.unit)}</td><td class="r">${qty(i.quantity)}</td><td class="r">${money(i.net_amount)}</td></tr>`).join('');
-  const payText = rent.in_nfe
+  const payText = opts.payText ? esc(opts.payText) : rent.in_nfe
     ? `O valor está incluído no pedido de venda nº ${esc(s.number)}, como outras despesas acessórias da nota fiscal, e será pago nas mesmas condições do pedido.`
     : inst.length
       ? `Pagamento em ${inst.length === 1 ? 'parcela única' : `${inst.length} parcelas`}: ${inst.map((p) => `R$ ${money(p.amount)} em ${ymdBR(p.due_date)}`).join('; ')}.`
       : 'Pagamento à vista, na data da entrega do carrinho.';
   const condition = ['Estrutura, rodas e freio', 'Caixa térmica e tampas', 'Limpeza e higienização', 'Identificação visual (adesivos e pintura)', 'Sombrite (1 unidade)', 'Base do sombrite (1 unidade)'];
   const cancelled = rent.cancelled || s.status === 'cancelada';
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Termo de locação de carrinho — pedido ${esc(s.number)}</title><style>
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Termo de locação de carrinho — ${esc(label)} ${esc(s.number)}</title><style>
     @page { size: A4 portrait; margin: 13mm 14mm; }
     * { box-sizing: border-box; }
     body { font: 10.4px/1.38 Arial, Helvetica, sans-serif; color: #111; margin: 0; }
@@ -87,7 +93,7 @@ export function printCartRentalTerm(s: MirrorSale) {
   </style></head><body>
     ${cancelled ? '<div class="wm">LOCAÇÃO CANCELADA</div>' : ''}
     <h1>TERMO DE ENTREGA E LOCAÇÃO DE CARRINHO</h1>
-    <div class="sub">Vinculado ao pedido de venda nº <b>${esc(s.number)}</b>${rent.rental_number ? ` · Locação nº <b>${esc(String(rent.rental_number))}</b>` : ''}</div>
+    <div class="sub">Vinculado ${art} ${esc(label)} nº <b>${esc(s.number)}</b>${rent.rental_number ? ` · Locação nº <b>${esc(String(rent.rental_number))}</b>` : ''}</div>
 
     <h2>Locadora</h2>
     <div class="grid">
@@ -120,14 +126,14 @@ export function printCartRentalTerm(s: MirrorSale) {
     <div class="box">O(A) LOCATÁRIO(A) declara que recebeu o carrinho acima descrito, com o sombrite e a base do sombrite, <b>em ótimas condições de uso, conservação, funcionamento e
       limpeza, sem avarias aparentes</b>, depois de examiná-los, e se obriga a devolvê-los no mesmo estado, ressalvado apenas o desgaste natural do uso regular.</div>
 
-    <h2>Pedido vinculado (produtos para comercialização no carrinho)</h2>
+    <h2>${opts.docLabel ? 'Venda vinculada' : 'Pedido vinculado'} (produtos para comercialização no carrinho)</h2>
     <table class="items"><thead><tr><th class="c" style="width:5%">#</th><th>Produto</th><th class="c" style="width:7%">Un.</th><th class="r" style="width:10%">Qtd.</th><th class="r" style="width:14%">Total (R$)</th></tr></thead>
       <tbody>${items}</tbody>
-      <tfoot><tr><td colspan="4" class="r"><b>Total do pedido nº ${esc(s.number)}</b></td><td class="r"><b>${money(s.net_amount)}</b></td></tr></tfoot></table>
+      <tfoot><tr><td colspan="4" class="r"><b>Total ${de} ${esc(label)} nº ${esc(s.number)}</b></td><td class="r"><b>${money(s.net_amount)}</b></td></tr></tfoot></table>
 
     <h2>Condições</h2>
     <ol>
-      <li>A LOCADORA cede ao(à) LOCATÁRIO(A), por tempo determinado e mediante o valor acima, o uso e gozo do carrinho descrito, com o sombrite e a base do sombrite que o acompanham, destinado à comercialização dos produtos do pedido vinculado (Código Civil, art. 565).</li>
+      <li>A LOCADORA cede ao(à) LOCATÁRIO(A), por tempo determinado e mediante o valor acima, o uso e gozo do carrinho descrito, com o sombrite e a base do sombrite que o acompanham, destinado à comercialização dos produtos ${opts.docLabel ? 'da venda vinculada' : 'do pedido vinculado'} (Código Civil, art. 565).</li>
       <li>O(A) LOCATÁRIO(A) se obriga a usar o carrinho apenas para o fim combinado, a tratá-lo com o mesmo cuidado como se fosse seu, a pagar pontualmente o aluguel e a restituí-lo, ao fim da locação, no estado em que o recebeu (CC, art. 569).</li>
       <li>É proibido ceder, emprestar ou sublocar o carrinho, ou retirá-lo do local de uso informado, sem autorização por escrito da LOCADORA.</li>
       <li>Danos, avarias, furto, roubo ou extravio do carrinho, do sombrite ou da base do sombrite ocorridos durante a locação são de responsabilidade do(a) LOCATÁRIO(A), que pagará o conserto ou a reposição pelo valor de mercado, salvo o desgaste natural do uso regular.</li>

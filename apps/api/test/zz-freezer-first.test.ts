@@ -48,7 +48,7 @@ describe('estoque central = total dos freezers (saídas)', () => {
     // mais do que existe nos freezers: recusa, sem mexer em nada
     const over = await call('POST', '/api/cost-outs', { idempotencyKey: randomUUID(), kind: 'brinde', purpose: 'doacao', locationId: central, items: [{ productId: pid, quantity: '9' }], beneficiary: 'Instituição Ficticia' });
     expect(over.statusCode).toBe(422);
-    expect(over.json().error.message).toMatch(/Saldo insuficiente de "Picolé só no freezer" nos freezers/);
+    expect(over.json().error.message).toMatch(/Saldo insuficiente de "Picolé só no freezer" no estoque/);
     expect(await bal(pid, fzA) + await bal(pid, fzB)).toBe(2);
   });
 

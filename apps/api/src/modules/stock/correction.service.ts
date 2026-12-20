@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { Errors } from '../../lib/errors.js';
 import { writeAudit, type AuditContext } from '../../lib/audit.js';
-import { createMovement, type Actor } from './stock.service.js';
+import { createMovement, isCentralMain, type Actor } from './stock.service.js';
 
 /**
  * Correção manual de saldo ("contei X neste local"): compara com o saldo do sistema NO MOMENTO da gravação
@@ -67,6 +67,8 @@ async function centralId(db: pg.PoolClient | pg.Pool) {
  * (saída do central). Produto sem saldo no central é ignorado. Nada é apagado: é uma movimentação nova, estornável.
  */
 async function zeroCentralIn(db: pg.PoolClient, actor: Actor, productIds: string[], why: string, idempotencyKey: string) {
+  // estoque central como principal: o central é o estoque real — nunca é zerado por contagem de freezer
+  if (await isCentralMain(db)) return { movement: null, lines: [] as { productId: string; quantity: string }[] };
   const c = await centralId(db);
   const { rows } = await db.query<{ product_id: string; q: string }>(
     `SELECT b.product_id, sum(b.quantity - b.reserved_qty)::text AS q FROM stock_balances b
@@ -95,6 +97,7 @@ export { zeroCentralIn };
 export async function centralPending() {
   const pool = getPool();
   const c = await centralId(pool);
+  if (await isCentralMain(pool)) return { centralName: c.name, centralMain: true, items: [], centralOnly: [], terminalsOnlyCentral: [] };
   const { rows } = await pool.query(
     `WITH cen AS (
        SELECT product_id, sum(quantity)::numeric AS q, sum(reserved_qty)::numeric AS r FROM stock_balances
@@ -134,6 +137,7 @@ export async function zeroCentral(actor: Actor, input: { productIds: string[]; r
   const reason = input.reason.trim();
   if (reason.length < 5) throw Errors.badRequest('Explique o motivo (mínimo 5 letras).');
   return withTransaction(async (db) => {
+    if (await isCentralMain(db)) throw Errors.businessRule('O estoque central é o estoque principal e não é zerado por aqui. Para corrigir, use "Corrigir quantidade" no estoque central.');
     const r = await zeroCentralIn(db, actor, [...new Set(input.productIds)], reason, input.idempotencyKey);
     return { zeroed: r.lines.length, movement: r.movement };
   });

@@ -12,6 +12,7 @@ import * as inventory from './inventory.service.js';
 import * as pdvInventory from './pdv-inventory.import.js';
 import * as q from './stock.queries.js';
 import * as reorder from './reorder.js';
+import * as centralMain from './central-main.service.js';
 import { createMovement, MOVEMENT_TYPES, reverseMovement, TYPE_RULES } from './stock.service.js';
 
 const idParams = z.object({ id: uuidSchema });
@@ -187,6 +188,21 @@ export async function stockRoutes(app: FastifyInstance) {
       req.body,
     );
     return freezers.setLocationMin(body.productId, body.locationId, body.minQty, req.auth!.id, auditCtx(req));
+  });
+
+  // ----- Estoque central como principal (freezers só organização) -----
+  app.get('/stock/mode', { preHandler: requirePermission('stock.view') }, async () => centralMain.stockMode());
+  app.post('/stock/unify-central', { preHandler: requirePermission('stock.adjust') }, async (req) => {
+    const body = parse(z.object({ idempotencyKey: z.string().min(8).max(100) }), req.body);
+    return centralMain.unifyIntoCentral(actorOf(req), auditCtx(req), body);
+  });
+  app.get('/freezers/:id/map', { preHandler: requirePermission('stock.view') }, async (req) =>
+    centralMain.freezerMap(parse(z.object({ id: uuidSchema }), req.params).id));
+  app.get('/freezers/map-totals', { preHandler: requirePermission('stock.view') }, async () => centralMain.freezerMapTotals());
+  app.put('/freezers/:id/map', { preHandler: requirePermission('stock.view') }, async (req) => {
+    const { id } = parse(z.object({ id: uuidSchema }), req.params);
+    const body = parse(z.object({ productId: uuidSchema, quantity: decimalSchema(3) }), req.body);
+    return centralMain.setFreezerMap(actorOf(req), auditCtx(req), { locationId: id, ...body });
   });
 
   // ----- Saldos -----

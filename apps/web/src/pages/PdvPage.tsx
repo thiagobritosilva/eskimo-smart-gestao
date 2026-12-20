@@ -8,7 +8,7 @@ import { useAuth } from '../lib/auth';
 import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, formatQty, todayYMD } from '../lib/format';
 import { invalidateFinance } from '../lib/finance';
 import type { Category, LocationSummary } from '../lib/types';
-import { invalidateStock, locationLabel, ProductPicker, useActiveProducts, useLocations } from '../components/stock';
+import { invalidateStock, locationLabel, ProductPicker, useActiveProducts, useLedgerLocations } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 
 type Tab = 'geral' | 'importar' | 'vendas' | 'pendencias' | 'regras' | 'consolidacao' | 'historico';
@@ -254,7 +254,7 @@ interface SaleDetail {
 function SaleView({ id, onClose }: { id: string; onClose: () => void }) {
   const { can } = useAuth();
   const qc = useQueryClient();
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const { data } = useQuery({ queryKey: ['pdv', 'sale', id], queryFn: () => api.get<SaleDetail>(`/pdv/sales/${id}`) });
   const [alloc, setAlloc] = useState<Record<string, string>>({});
   const m = useMutation({
@@ -466,7 +466,7 @@ function LocationOrder({ value, onChange, locations }: { value: string[]; onChan
 
 function RuleForm({ rule, onDone }: { rule?: Rule; onDone: () => void }) {
   const qc = useQueryClient();
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const products = useActiveProducts();
   const cats = useQuery({ queryKey: ['categories'], queryFn: () => api.get<Category[]>('/categories') });
   const [scope, setScope] = useState<Rule['scope']>(rule?.scope ?? 'padrao');

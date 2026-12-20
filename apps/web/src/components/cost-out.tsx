@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Gift, IceCream, Plus, ShoppingBag, Trash2, User, XCircle } from 'lucide-react';
 import clsx from 'clsx';
-import { ProductPicker } from './stock';
+import { ProductPicker, useStockMode } from './stock';
 import type { Product } from '../lib/types';
 import { api, errorMessage, qs } from '../lib/api';
 import { firstDayOfMonthYMD, formatDateTime, formatMoney, todayYMD, toDecimal } from '../lib/format';
@@ -46,6 +46,7 @@ const MOTIVES: Record<Motive, { label: string; hint: string; icon: typeof User; 
 export function CostOutForm({ onDone }: { onDone: () => void }) {
   const qc = useQueryClient();
   const opts = useQuery({ queryKey: ['cost-outs', 'options'], queryFn: () => api.get<Options>('/cost-outs/options') });
+  const centralMain = !!useStockMode().data?.centralMain;
   const [key] = useState(() => crypto.randomUUID());
   const [motive, setMotive] = useState<Motive>('retirada_socio');
   const kind = MOTIVES[motive].kind;
@@ -103,7 +104,7 @@ export function CostOutForm({ onDone }: { onDone: () => void }) {
       <p className="-mt-2 text-xs text-slate-500">{MOTIVES[motive].hint}</p>
       <Field label="Sai do estoque de">
         <select className="input" value={loc?.id ?? ''} onChange={(e) => setLocationId(e.target.value)}>
-          {o.locations.map((l) => <option key={l.id} value={l.id}>{l.kind === 'central' ? 'Todos os freezers (estoque central)' : `${l.code} — ${l.name}`}</option>)}
+          {o.locations.filter((l) => !centralMain || l.kind !== 'freezer').map((l) => <option key={l.id} value={l.id}>{l.kind === 'central' ? (centralMain ? 'Estoque central' : 'Todos os freezers (estoque central)') : `${l.code} — ${l.name}`}</option>)}
         </select>
       </Field>
       <div className="space-y-2">

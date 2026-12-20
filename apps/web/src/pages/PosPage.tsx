@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, Banknote, Bike, ClipboardList, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Repeat, Settings2, Split, Tag, Trash2, UserRound, X } from 'lucide-react';
+import { ArrowLeft, Banknote, Bike, ClipboardList, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Repeat, Settings2, ShoppingCart, Split, Tag, Trash2, UserRound, X } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
-import { formatDateTime, formatMoney, formatQty, toDecimal } from '../lib/format';
-import { useLocations } from '../components/stock';
+import { formatDateTime, formatMoney, formatQty, toDecimal, todayYMD } from '../lib/format';
+import { useLedgerLocations } from '../components/stock';
 import { Alert, Field, Logo, Modal, Spinner } from '../components/ui';
 import { CashReportView, printCashReport, type CashReport } from '../components/cash-report';
 import { OrderForm } from './IfoodPage';
@@ -14,6 +14,8 @@ import { SaleNoteForm, type SaleNote } from '../components/sale-notes';
 import { NewOrderForm, OrdersList, printOrder, type PosOrder } from '../components/pos-orders';
 import { printNfce, type FiscalDoc } from '../components/nfce-danfe';
 import { printHtml } from '../lib/print';
+import { printCartRentalTerm } from '../components/cart-rental-term';
+import type { MirrorSale } from '../components/sale-mirror';
 
 // ------------------------------------------------------------------ tipos
 interface Terminal { id: string; code: string; name: string; is_active: boolean; location_codes: string[] | null; open_session: { id: string; number: string; opened_at: string; opened_by: string; opened_by_id: string } | null }
@@ -35,7 +37,15 @@ interface ReceiptData {
   };
   fiscal?: FiscalDoc | null;
   exchange?: { number: string; credit_amount: string; reason: string; original_number: string; returned: { name: string; quantity: string; amount: string }[] } | null;
+  cartRental?: PosRental | null;
 }
+/** Aluguel de carrinho feito junto com a venda do caixa (fora da NFC-e) */
+interface PosRental {
+  rental_number: string; cart_code: string; cart_name: string | null; cart_number: number | null; started_on: string; expected_return: string | null; amount: string;
+  renter_name: string; renter_document: string | null; renter_phone: string | null; renter_address: string | null; cancelled: boolean;
+  method_code: string | null; method_name: string | null; title_status: string | null;
+}
+interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; methodCode: string; phone: string; address: string }
 /** Troca depois do pagamento: itens devolvidos de uma venda anterior viram crédito na nova venda */
 interface Exchange { saleId: string; saleNumber: string; returns: { productId: string; name: string; quantity: string; amountCents: number }[]; reason: string; credit: number }
 interface Returnable {
@@ -203,7 +213,7 @@ function IdleScreen({ terminalName, onWake }: { terminalName: string; onWake: ()
 
 function TerminalSetup({ onDone, count }: { onDone: () => void; count: number }) {
   const qc = useQueryClient();
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const [advanced, setAdvanced] = useState(false);
   const [locationIds, setLocationIds] = useState<string[]>([]);
   const m = useMutation({
@@ -457,7 +467,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const [msg, setMsg] = useState<{ kind: 'error' | 'warning'; text: string } | null>(null);
   const [discount, setDiscount] = useState<{ value: string; reason: string } | null>(null);
   const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
-  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders' | 'exchange'>(null);
+  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders' | 'exchange' | 'rental'>(null);
+  const [rental, setRental] = useState<RentalDraft | null>(null);
   const [exch, setExch] = useState<Exchange | null>(null);
   const [exchSaleId, setExchSaleId] = useState<string | null>(null);
   // pedido aprovado carregado no caixa: itens e preços travados (do pedido)
@@ -560,6 +571,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       ownerAuthorizationId: ownerDisc?.authorizationId ?? null,
       customerName: customer?.name.trim() || null, customerDocument: customer?.document.replace(/\D/g, '') || null,
       orderId: order?.id ?? null, fiscalDeferred: order?.deferred ? true : null,
+      cartRental: rental ? { cartId: rental.cartId, startedOn: rental.startedOn, expectedReturn: rental.expectedReturn || null, amount: toDecimal(rental.amount),
+        methodCode: rental.methodCode, renterPhone: rental.phone.trim() || null, renterAddress: rental.address.trim() || null } : null,
       exchange: exch ? { originalSaleId: exch.saleId, returns: exch.returns.map((r) => ({ productId: r.productId, quantity: r.quantity })), reason: exch.reason } : null,
     }),
     onSuccess: (r) => {
@@ -572,7 +585,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         void qc.invalidateQueries({ queryKey: ['pos'] });
         return;
       }
-      setOrder(null); setExch(null);
+      setOrder(null); setExch(null); setRental(null);
       setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
       if (autoPrint) printReceipt(r);
       void qc.invalidateQueries({ queryKey: ['pos'] });
@@ -717,6 +730,14 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
             {exch && <div className="mt-2 flex justify-between text-sm text-slate-500"><span>Total da nova venda</span><span>{brl(total)}</span></div>}
             <div className="mt-2 text-xs uppercase text-slate-500">{exch ? 'A pagar (diferença)' : 'Total'}</div>
             <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(exch ? due : total)}</div>
+            {rental && (
+              <div className="mt-2 rounded-lg border border-sky-300 bg-sky-50 p-2 text-xs text-sky-900" data-rental>
+                <div className="flex justify-between font-semibold"><span>Aluguel do carrinho {rental.cartCode}</span><span>{brl(cents(toDecimal(rental.amount)))}</span></div>
+                <div>{rental.startedOn.split('-').reverse().join('/')}{rental.expectedReturn && rental.expectedReturn !== rental.startedOn ? ` a ${rental.expectedReturn.split('-').reverse().join('/')}` : ''} · {METHODS.find((m) => m.code === rental.methodCode)?.label ?? rental.methodCode} · cobrado à parte (fora da nota fiscal)</div>
+                <div className="mt-1 flex justify-between text-sm font-bold"><span>Total ao cliente</span><span>{brl(total + cents(toDecimal(rental.amount)))}</span></div>
+                <button className="mt-1 underline" onClick={() => setDialog('rental')}>Alterar</button> · <button className="underline" onClick={() => setRental(null)}>Tirar o aluguel</button>
+              </div>
+            )}
           </div>
           <button className="btn-primary h-16 text-xl" disabled={(!cart.length) || missingCost.length > 0} onClick={startCheckout}>{ownerDisc?.mode === 'degustacao' ? (tasting.isPending ? 'Registrando…' : 'Registrar degustação (F4)') : 'Finalizar (F4)'}</button>
           <button className={clsx('btn-secondary justify-start', customer && 'border-brand-300 text-brand-700')} onClick={() => setDialog('customer')}>
@@ -724,10 +745,11 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
           </button>
           <div className="grid grid-cols-2 gap-2">
             <button className="btn-secondary" disabled={!cart.length || !!ownerDisc} onClick={() => setDialog('discount')}>Desconto (F9)</button>
-            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm(order ? `Tirar o pedido nº ${order.number} do caixa? (O pedido continua separado; cancele em Pedidos se o cliente desistiu.)` : 'Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); setOrder(null); setCustomer(null); setExch(null); } }}>Limpar venda</button>
+            <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm(order ? `Tirar o pedido nº ${order.number} do caixa? (O pedido continua separado; cancele em Pedidos se o cliente desistiu.)` : 'Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); setOrder(null); setCustomer(null); setExch(null); setRental(null); } }}>Limpar venda</button>
             <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} disabled={!!order || !!exch} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
             <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!discount || !!exch} onClick={() => setDialog('newOrder')} title="Recebe o pagamento agora, separa a mercadoria e a nota fiscal sai na entrega"><ClipboardList className="h-4 w-4" /> Gerar pedido pago</button>
-            {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!exch} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
+            <button className={clsx('btn-secondary col-span-2', rental && 'border-sky-400 text-sky-700')} disabled={!!ownerDisc || !!order || !!exch} onClick={() => setDialog('rental')} title="Aluga um carrinho junto com esta venda e imprime o termo de locação"><ShoppingCart className="h-4 w-4" /> {rental ? `Carrinho ${rental.cartCode} alugado nesta venda` : 'Alugar carrinho'}</button>
+            {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!exch || !!rental} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
           </div>
           {st.summary && (
             <div className="rounded-xl bg-white p-4 text-sm shadow-sm">
@@ -750,6 +772,9 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       </Modal>
       <Modal open={dialog === 'pay'} size="lg" title="Pagamento" onClose={() => setDialog(null)}>
         {dialog === 'pay' && <PaymentDialog total={exch ? due : total} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
+      </Modal>
+      <Modal open={dialog === 'rental'} size="lg" title="Alugar carrinho com esta venda" onClose={() => setDialog(null)}>
+        {dialog === 'rental' && <RentalForm initial={rental} customer={customer} onDone={(d, c) => { if (d && c) { setRental(d); setCustomer(c); } setDialog(null); }} />}
       </Modal>
       <Modal open={dialog === 'search'} size="lg" title="Buscar produto" onClose={() => setDialog(null)}>
         {dialog === 'search' && <ProductSearch onPick={(p) => { addProduct(p, 1); setDialog(null); }} />}
@@ -1106,6 +1131,102 @@ function DiscountForm({ gross, owner, initial, onSave }: { gross: number; owner:
   );
 }
 
+/** Termo de locação do carrinho a partir da venda do caixa (mesmo modelo de Vendas a clientes, com sombrite e base). */
+export function printPosRentalTerm(r: ReceiptData) {
+  const k = r.cartRental;
+  if (!k) return;
+  const s: MirrorSale = {
+    number: `${r.terminal} nº ${r.number}`, sold_at: r.sold_at, gross_amount: r.gross_amount, discount_amount: r.discount_amount, net_amount: r.net_amount, status: r.status,
+    delivered: null, operator_name: r.operator_name, client_name: k.renter_name, legal_name: null, client_document: k.renter_document, client_ie: null, client_ie_indicator: null,
+    client_street: null, client_number: null, client_complement: null, client_district: null, client_city: null, client_uf: null, client_cep: null,
+    client_phone: k.renter_phone, client_email: null, notes: null,
+    cart_rental: { cart_code: k.cart_code, cart_name: k.cart_name, cart_number: k.cart_number, rental_number: k.rental_number, started_on: k.started_on, expected_return: k.expected_return, amount: k.amount, cancelled: k.cancelled },
+    items: r.items.map((i) => ({ ...i, unit: i.unit ?? 'UN' })), installments: [], fiscal: null,
+    company: { name: r.company.name, tradeName: r.company.tradeName, document: r.company.document, stateRegistration: r.company.stateRegistration, address: r.company.address, city: r.company.city, phone: r.company.phone },
+  };
+  const method = k.method_name ?? k.method_code ?? '';
+  printCartRentalTerm(s, {
+    docLabel: 'venda do caixa', address: k.renter_address,
+    payText: k.title_status === 'quitado'
+      ? `Pagamento à vista, em ${method.toLowerCase()}, recebido no ato, no caixa da loja (cobrado à parte da nota fiscal dos produtos).`
+      : `Pagamento à vista, em ${method.toLowerCase()}, na data da entrega do carrinho (cobrado à parte da nota fiscal dos produtos).`,
+  });
+}
+
+/** Aluguel de carrinho junto com a venda do caixa: locatário identificado, carrinho livre nas datas, valor e forma de pagamento. */
+function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null; customer: { name: string; document: string } | null; onDone: (d: RentalDraft | null, c?: { name: string; document: string }) => void }) {
+  const [name, setName] = useState(customer?.name ?? '');
+  const [document, setDocument] = useState(customer?.document ?? '');
+  const [phone, setPhone] = useState(initial?.phone ?? '');
+  const [address, setAddress] = useState(initial?.address ?? '');
+  const [from, setFrom] = useState(initial?.startedOn ?? todayYMD());
+  const [to, setTo] = useState(initial?.expectedReturn ?? initial?.startedOn ?? todayYMD());
+  const [cartId, setCartId] = useState(initial?.cartId ?? '');
+  const [amount, setAmount] = useState(initial?.amount ?? '');
+  const [methodCode, setMethodCode] = useState(initial?.methodCode ?? 'dinheiro');
+  const [err, setErr] = useState<string | null>(null);
+  const valid = from && to && from <= to;
+  const carts = useQuery({
+    queryKey: ['pos-carts', from, to], enabled: !!valid,
+    queryFn: () => api.get<{ id: string; code: string; name: string; conflict: { renter_name: string; started_on: string; until: string | null } | null }[]>(`/pos/carts/availability?from=${from}&to=${to}`),
+  });
+  const free = (carts.data ?? []).filter((c) => !c.conflict);
+  const busy = (carts.data ?? []).filter((c) => c.conflict);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    const doc = document.replace(/\D/g, '');
+    if (name.trim().length < 2) return setErr('Informe o nome do locatário.');
+    if (doc.length !== 11 && doc.length !== 14) return setErr('Informe o CPF (11) ou CNPJ (14 dígitos) do locatário: o termo exige a identificação.');
+    if (!valid) return setErr('A devolução não pode ser antes da retirada.');
+    const cart = free.find((c) => c.id === cartId);
+    if (!cart) return setErr('Escolha um carrinho livre nessas datas.');
+    if (!(cents(toDecimal(amount)) > 0)) return setErr('Informe o valor do aluguel.');
+    onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, methodCode, phone, address }, { name: name.trim(), document: doc });
+  };
+  return (
+    <form className="space-y-3" onSubmit={submit}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Locatário (nome completo)"><input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} /></Field>
+        <Field label="CPF / CNPJ"><input className="input" value={document} onChange={(e) => setDocument(e.target.value)} inputMode="numeric" maxLength={18} /></Field>
+        <Field label="Telefone"><input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} /></Field>
+        <Field label="Endereço (sai no termo)"><input className="input" value={address} onChange={(e) => setAddress(e.target.value)} maxLength={300} placeholder="Rua, número, bairro, cidade/UF" /></Field>
+        <Field label="Retirada do carrinho"><input type="date" className="input" value={from} onChange={(e) => { setFrom(e.target.value); if (to < e.target.value) setTo(e.target.value); }} /></Field>
+        <Field label="Devolução prevista"><input type="date" className="input" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></Field>
+      </div>
+      <div>
+        <div className="mb-1 text-sm font-medium text-slate-700">Carrinho livre nessas datas</div>
+        {carts.isLoading ? <Spinner /> : !free.length ? <Alert kind="warning">Nenhum carrinho livre nesse período.</Alert> : (
+          <div className="flex flex-wrap gap-2">
+            {free.map((c) => (
+              <button key={c.id} type="button" data-cart={c.code} className={clsx('rounded-lg border px-3 py-2 text-sm', cartId === c.id ? 'border-sky-500 bg-sky-50 font-semibold text-sky-800' : 'border-slate-200 hover:bg-slate-50')} onClick={() => setCartId(c.id)}>
+                {c.code}{c.name && c.name !== c.code ? ` — ${c.name}` : ''}
+              </button>
+            ))}
+          </div>
+        )}
+        {busy.length > 0 && <div className="mt-1 text-xs text-slate-500">Ocupados: {busy.map((c) => `${c.code} (${c.conflict!.renter_name})`).join(', ')}</div>}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Valor do aluguel (R$)"><input className="input" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0,00" /></Field>
+        <Field label="Pagamento do aluguel">
+          <select className="input" value={methodCode} onChange={(e) => setMethodCode(e.target.value)}>
+            {METHODS.map((m) => <option key={m.code} value={m.code}>{m.label}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
+        O aluguel é cobrado <b>à parte</b> e não entra na nota fiscal dos produtos (locação não é venda de mercadoria). Em dinheiro, entra na gaveta deste caixa;
+        em Pix/cartão, fica em Contas a receber (categoria Aluguel de carrinhos) até cair no banco. Depois de finalizar, imprima o termo de locação.
+      </div>
+      {err && <Alert>{err}</Alert>}
+      <div className="flex justify-end gap-2">
+        <button type="button" className="btn-secondary" onClick={() => onDone(null)}>Voltar</button>
+        <button className="btn-primary">Confirmar aluguel</button>
+      </div>
+    </form>
+  );
+}
+
 function ReceiptView({ r, onClose }: { r: ReceiptData; onClose: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); onClose(); } };
@@ -1119,12 +1240,14 @@ function ReceiptView({ r, onClose }: { r: ReceiptData; onClose: () => void }) {
       <div className="text-4xl font-extrabold">{formatMoney(r.net_amount)}</div>
       {change > 0 && <div className="rounded-lg bg-emerald-50 p-3 text-2xl font-bold text-emerald-700">Troco: {brl(change)}</div>}
       {r.exchange && <div className="rounded-lg bg-violet-50 p-2 text-sm text-violet-900">Troca nº {r.exchange.number} da venda nº {r.exchange.original_number}: crédito de {formatMoney(r.exchange.credit_amount)} usado. Produto devolvido voltou ao estoque.</div>}
+      {r.cartRental && <div className="rounded-lg bg-sky-50 p-2 text-sm text-sky-900">Carrinho <b>{r.cartRental.cart_code}</b> alugado para {r.cartRental.renter_name} ({formatMoney(r.cartRental.amount)}, {r.cartRental.method_name ?? r.cartRental.method_code}{r.cartRental.title_status === 'quitado' ? ', recebido' : ', a receber'}). Imprima o termo e colha a assinatura.</div>}
       {r.stock_status === 'pendente' && <Alert kind="warning">Estoque não baixado automaticamente: {r.stock_pending_reason} (aparece nas Notificações).</Alert>}
       {r.fiscal?.status === 'autorizada' && <Alert kind="success">NFC-e nº {r.fiscal.number} autorizada{r.fiscal.environment === 'homologacao' ? ' (homologação — sem valor fiscal)' : ''}.</Alert>}
       {r.fiscal?.status === 'pendente' && <Alert kind="warning">NFC-e pendente: sem comunicação com a SEFAZ agora. O sistema reenvia sozinho; a venda já está registrada.</Alert>}
       {r.fiscal?.status === 'rejeitada' && <Alert>NFC-e rejeitada: {r.fiscal.sefaz_message ?? r.fiscal.last_error}. Avise o responsável (aparece nas Notificações).</Alert>}
       <div className="flex justify-center gap-2 pt-2">
         <button className="btn-secondary" onClick={() => printReceipt(r)}><Printer className="h-4 w-4" /> {r.fiscal?.status === 'autorizada' ? 'Imprimir NFC-e' : 'Imprimir recibo'}</button>
+        {r.cartRental && <button className="btn-secondary" onClick={() => printPosRentalTerm(r)}><Printer className="h-4 w-4" /> Termo de locação</button>}
         <button className="btn-primary" autoFocus onClick={onClose}>Nova venda (Enter)</button>
       </div>
     </div>
@@ -1209,7 +1332,7 @@ function ExchangeForm({ saleId, busy, onDone }: { saleId: string | null; busy: b
 
 function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; owner: boolean; onExchange?: (saleId: string) => void }) {
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: ['pos', 'sales', terminalId], queryFn: () => api.get<{ id: string; number: string; sold_at: string; net_amount: string; status: string; payments: string | null; operator_name: string | null; notes?: SaleNote[]; order_number?: string | null; fiscal_deferred?: boolean; fiscal_status?: string | null }[]>(`/pos/terminals/${terminalId}/sales`) });
+  const list = useQuery({ queryKey: ['pos', 'sales', terminalId], queryFn: () => api.get<{ id: string; number: string; sold_at: string; net_amount: string; status: string; payments: string | null; operator_name: string | null; notes?: SaleNote[]; order_number?: string | null; fiscal_deferred?: boolean; fiscal_status?: string | null; cart_code?: string | null }[]>(`/pos/terminals/${terminalId}/sales`) });
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [noteFor, setNoteFor] = useState<{ id: string; number: string } | null>(null);
   const [reason, setReason] = useState('');
@@ -1244,6 +1367,7 @@ function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; o
                 <td className="whitespace-nowrap px-3 py-2 text-right no-underline">
                   <button className="btn-ghost px-2 py-1 text-xs" onClick={() => setNoteFor({ id: s.id, number: s.number })}>Comentar</button>
                   <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void reprint(s.id)}>2ª via</button>
+                  {s.cart_code && <button className="btn-ghost px-2 py-1 text-xs text-sky-700" onClick={() => void api.get<ReceiptData>(`/pos/sales/${s.id}`).then(printPosRentalTerm)}>Termo {s.cart_code}</button>}
                   {onExchange && s.status === 'concluida' && !s.order_number && <button className="btn-ghost px-2 py-1 text-xs text-violet-700" onClick={() => onExchange(s.id)}>Trocar produto</button>}
                   {owner && s.status === 'concluida' && <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => setCancelId(s.id)}>Cancelar</button>}
                 </td>

@@ -5,7 +5,7 @@ import { AlertTriangle, CheckCircle2, FileCode2, PackagePlus, Upload } from 'luc
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { formatDate, formatMoney, toDecimal } from '../lib/format';
-import { locationLabel, ProductPicker, useActiveProducts, useLocations } from './stock';
+import { locationLabel, ProductPicker, useActiveProducts, useLedgerLocations } from './stock';
 import { Alert, Field, Spinner } from './ui';
 
 interface Prod { id: string; name: string; internal_code: string; barcode: string | null; unit_code: string; sale_price: string | null }
@@ -39,9 +39,12 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
   const [reason, setReason] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   // a mercadoria da nota entra no freezer onde foi guardada (o estoque central é a soma dos freezers)
-  const locations = useLocations();
-  const freezers = (locations.data ?? []).filter((l) => l.kind === 'freezer' && l.status !== 'inativo');
-  const [toLocationId, setToLocationId] = useState('');
+  // com o estoque central como principal, a nota entra no estoque central (freezers são só organização)
+  const locations = useLedgerLocations();
+  const centralMain = locations.centralMain;
+  const freezers = (locations.data ?? []).filter((l) => (centralMain ? l.kind === 'central' : l.kind === 'freezer') && l.status !== 'inativo');
+  const [chosenLocationId, setToLocationId] = useState('');
+  const toLocationId = chosenLocationId || (centralMain ? freezers[0]?.id ?? '' : '');
 
   const load = useMutation({
     mutationFn: async (f: File) => {
@@ -195,6 +198,9 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
       <p className="text-xs text-slate-500">Frete, impostos (ST/IPI) e descontos da nota são rateados no custo dos produtos. Produtos já cadastrados não têm nome, preço nem código alterados — só recebem a entrada de estoque e o custo médio é recalculado.</p>
 
       <div className="rounded-xl border border-slate-200 p-3">
+        {centralMain ? (
+          <p className="text-sm">A mercadoria entra no <b>estoque central</b>. Para organizar, atualize o mapa do freezer onde ela foi guardada.</p>
+        ) : (<>
         <Field label="Em qual freezer a mercadoria foi guardada? *">
           <select className="input" value={toLocationId} onChange={(e) => setToLocationId(e.target.value)} aria-label="Freezer de destino">
             <option value="">Selecione o freezer…</option>
@@ -202,6 +208,7 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
           </select>
         </Field>
         <p className="mt-1 text-xs text-slate-500">Guardou em mais de um freezer? Lance no principal e use <b>Transferir</b> na página do freezer.</p>
+        </>)}
       </div>
 
       <div className="rounded-xl border border-slate-200 p-3">

@@ -51,6 +51,12 @@ export const TYPE_RULES: Record<MovementType, TypeRule> = {
   estorno: { label: 'Estorno', direction: 'either', permission: 'stock.adjust', reasonRequired: true, manual: false },
 };
 
+/** Estoque central como estoque principal (freezers só organização). Ligado pela unificação do proprietário. */
+export async function isCentralMain(db: pg.Pool | pg.PoolClient): Promise<boolean> {
+  const { rows } = await db.query<{ value: { on?: boolean } }>(`SELECT value FROM app_settings WHERE key = 'stock.central_main'`);
+  return rows[0]?.value?.on === true;
+}
+
 export interface LineInput {
   productId: string;
   quantity: string;
@@ -136,8 +142,8 @@ async function lockProducts(db: Db, ids: string[]): Promise<Map<string, ProductR
 
 async function loadLocations(db: Db, ids: string[]) {
   const unique = [...new Set(ids)];
-  const { rows } = await db.query<{ id: string; name: string; status: string | null }>(
-    `SELECT l.id, l.name, coalesce(f.status, ct.status) AS status FROM locations l
+  const { rows } = await db.query<{ id: string; name: string; kind: string; status: string | null }>(
+    `SELECT l.id, l.name, l.kind, coalesce(f.status, ct.status) AS status FROM locations l
      LEFT JOIN freezers f ON f.location_id = l.id LEFT JOIN carts ct ON ct.location_id = l.id
      WHERE l.id = ANY($1::uuid[])`,
     [unique],
@@ -335,10 +341,22 @@ export async function createMovement(
   if (!header) return existingByKey(db, input.idempotencyKey!);
 
   const products = await lockProducts(db, input.lines.map((l) => l.productId));
-  const locations = await loadLocations(
+  let locations = await loadLocations(
     db,
     input.lines.flatMap((l) => [l.fromLocationId, l.toLocationId].filter((x): x is string => !!x)),
   );
+
+  // estoque central como principal: freezer é só organização (mapa), não recebe lançamento no estoque oficial.
+  // Lançamento feito pelo usuário → recusado; devolução automática do sistema (troca, cancelamento) → vai para o central.
+  if (input.lines.some((l) => l.toLocationId && locations.get(l.toLocationId)!.kind === 'freezer') && await isCentralMain(db)) {
+    if (!opts.skipPermission) {
+      throw Errors.businessRule('O estoque central é o estoque principal: os freezers são só organização. Lance no estoque central e, se quiser, atualize o mapa do freezer.');
+    }
+    const cen = (await db.query<{ id: string }>(`SELECT id FROM locations WHERE kind = 'central' ORDER BY sort_order LIMIT 1`)).rows[0];
+    if (!cen) throw Errors.businessRule('Estoque central não encontrado.');
+    input = { ...input, lines: input.lines.map((l) => (l.toLocationId && locations.get(l.toLocationId)!.kind === 'freezer' ? { ...l, toLocationId: cen.id } : l)) };
+    locations = await loadLocations(db, input.lines.flatMap((l) => [l.fromLocationId, l.toLocationId].filter((x): x is string => !!x)));
+  }
 
   const resolved: ResolvedLine[] = [];
   for (const [i, l] of input.lines.entries()) {

@@ -2,12 +2,12 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, CalendarClock, Plus, Snowflake, Warehouse, Wrench } from 'lucide-react';
 import clsx from 'clsx';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatMoney, formatQty } from '../lib/format';
 import type { LocationSummary } from '../lib/types';
-import { useLocations } from '../components/stock';
+import { useLocations, useStockMode } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 
 const STATUS_STYLE: Record<string, string> = {
@@ -17,10 +17,12 @@ const STATUS_STYLE: Record<string, string> = {
 };
 const STATUS_LABEL: Record<string, string> = { operando: 'Operando', manutencao: 'Em manutenção', inativo: 'Inativo' };
 
-function LocationCard({ l, canCost }: { l: LocationSummary; canCost: boolean }) {
+function LocationCard({ l, canCost, centralMain, map }: { l: LocationSummary; canCost: boolean; centralMain: boolean; map?: { products: number; qty: string } }) {
   const eskimo = l.ownership === 'eskimo';
-  // o estoque central é exibido como o TOTAL DOS FREEZERS; o saldo que ainda está só no central aparece à parte
-  const shown = l.kind === 'central' && l.freezers_total ? l.freezers_total : l;
+  // regra antiga: o estoque central é exibido como o TOTAL DOS FREEZERS; o saldo que ainda está só no central aparece à parte.
+  // Central como principal: o central mostra o estoque (todos os locais) e o freezer mostra o mapa (organização).
+  const mapMode = centralMain && l.kind === 'freezer';
+  const shown = mapMode ? { ...l, products_count: map?.products ?? 0, total_qty: map?.qty ?? '0' } : l.kind === 'central' && l.freezers_total && !centralMain ? l.freezers_total : l;
   const value = canCost ? shown.cost_value : shown.sale_value;
   const empty = shown.products_count === 0;
   return (
@@ -40,17 +42,17 @@ function LocationCard({ l, canCost }: { l: LocationSummary; canCost: boolean }) 
         </div>
         {l.status && <span className={clsx('mt-1 h-2.5 w-2.5 rounded-full', STATUS_STYLE[l.status])} title={STATUS_LABEL[l.status]} />}
       </div>
-      <div className="mt-1 truncate text-xs text-slate-500">{l.kind === 'central' ? `Total dos ${l.freezers_total?.freezers_count ?? ''} freezers` : l.physical_location ?? 'Local não informado'}</div>
+      <div className="mt-1 truncate text-xs text-slate-500">{l.kind === 'central' ? (centralMain ? 'Estoque principal' : `Total dos ${l.freezers_total?.freezers_count ?? ''} freezers`) : l.physical_location ?? 'Local não informado'}</div>
       <div className="mt-3 flex-1">
         {empty ? (
           <div className="text-sm text-slate-400">Vazio</div>
         ) : (
           <>
-            {canCost && <div className="text-base font-bold tabular-nums text-ink-900">{formatMoney(value ?? '0')}</div>}
-            <div className="text-xs text-slate-500">{shown.products_count} produto(s) · {formatQty(shown.total_qty)} un.</div>
+            {canCost && !mapMode && <div className="text-base font-bold tabular-nums text-ink-900">{formatMoney(value ?? '0')}</div>}
+            <div className="text-xs text-slate-500">{mapMode ? 'Mapa: ' : ''}{shown.products_count} produto(s) · {formatQty(shown.total_qty)} un.</div>
           </>
         )}
-        {l.kind === 'central' && l.products_count > 0 && (
+        {l.kind === 'central' && !centralMain && l.products_count > 0 && (
           <div className="mt-1 text-xs font-medium text-amber-700">+ {formatQty(l.total_qty)} un. ainda só no central ({l.products_count} produto{l.products_count > 1 ? 's' : ''})</div>
         )}
       </div>
@@ -92,6 +94,9 @@ export function FreezersPage() {
   const { can } = useAuth();
   const canCost = can('products.view_cost');
   const { data, isLoading } = useLocations();
+  const centralMain = !!useStockMode().data?.centralMain;
+  const mapTotals = useQuery({ queryKey: ['freezer-map', 'totals'], enabled: centralMain, queryFn: () => api.get<{ location_id: string; products: number; qty: string }[]>('/freezers/map-totals') });
+  const mapBy = new Map((mapTotals.data ?? []).map((m) => [m.location_id, m]));
   const [filter, setFilter] = useState<'todos' | 'eskimo' | 'proprio'>('todos');
   const [adding, setAdding] = useState(false);
   if (isLoading || !data) return <Spinner />;
@@ -102,7 +107,7 @@ export function FreezersPage() {
   const own = freezers.filter((l) => l.ownership === 'proprio');
   const sum = (ls: LocationSummary[]) => ls.reduce((s, l) => s + Number((canCost ? l.cost_value : l.sale_value) ?? 0), 0);
   // seção do central: valor = total dos freezers (o saldo só do central entra no total geral "Central + freezers")
-  const sumShown = (ls: LocationSummary[]) => ls.reduce((s, l) => { const x = l.kind === 'central' && l.freezers_total ? l.freezers_total : l; return s + Number((canCost ? x.cost_value : x.sale_value) ?? 0); }, 0);
+  const sumShown = (ls: LocationSummary[]) => ls.reduce((s, l) => { const x = l.kind === 'central' && l.freezers_total && !centralMain ? l.freezers_total : l; return s + Number((canCost ? x.cost_value : x.sale_value) ?? 0); }, 0);
   const valueLabel = canCost ? 'Valor pelo custo' : 'Valor potencial de venda';
 
   const Section = ({ title, items, accent }: { title: string; items: LocationSummary[]; accent: string }) => (
@@ -111,10 +116,10 @@ export function FreezersPage() {
         <h2 className="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-600">
           <span className={clsx('h-2.5 w-2.5 rounded-full', accent)} />{title} <span className="font-normal normal-case text-slate-400">({items.length})</span>
         </h2>
-        {canCost && <span className="text-sm text-slate-500">{valueLabel}: <strong className="text-ink-900">{formatMoney(sumShown(items))}</strong></span>}
+        {canCost && !(centralMain && items.every((l) => l.kind === 'freezer')) && <span className="text-sm text-slate-500">{valueLabel}: <strong className="text-ink-900">{formatMoney(sumShown(items))}</strong></span>}
       </div>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
-        {items.map((l) => <LocationCard key={l.id} l={l} canCost={canCost} />)}
+        {items.map((l) => <LocationCard key={l.id} l={l} canCost={canCost} centralMain={centralMain} map={mapBy.get(l.id)} />)}
       </div>
     </section>
   );
@@ -138,12 +143,13 @@ export function FreezersPage() {
         }
       />
       <div className="mb-6 grid gap-3 sm:grid-cols-3">
-        {canCost && <div className="card p-4"><div className="text-xs uppercase text-slate-500">Central + freezers ({valueLabel.toLowerCase()})</div><div className="mt-1 text-2xl font-bold">{formatMoney(sum(data.filter((l) => l.kind !== 'carrinho')))}</div></div>}
-        <div className="card border-brand-200 p-4"><div className="text-xs uppercase text-brand-700">Freezers Eskimo · franquia</div><div className="mt-1 text-2xl font-bold">{formatMoney(sum(eskimo))}</div></div>
-        <div className="card border-violet-200 p-4"><div className="text-xs uppercase text-violet-700">Freezers próprios · loja</div><div className="mt-1 text-2xl font-bold">{formatMoney(sum(own))}</div></div>
+        {canCost && <div className="card p-4"><div className="text-xs uppercase text-slate-500">{centralMain ? 'Estoque central' : 'Central + freezers'} ({valueLabel.toLowerCase()})</div><div className="mt-1 text-2xl font-bold">{formatMoney(sum(data.filter((l) => l.kind !== 'carrinho')))}</div></div>}
+        {!centralMain && <div className="card border-brand-200 p-4"><div className="text-xs uppercase text-brand-700">Freezers Eskimo · franquia</div><div className="mt-1 text-2xl font-bold">{formatMoney(sum(eskimo))}</div></div>}
+        {!centralMain && <div className="card border-violet-200 p-4"><div className="text-xs uppercase text-violet-700">Freezers próprios · loja</div><div className="mt-1 text-2xl font-bold">{formatMoney(sum(own))}</div></div>}
       </div>
       <div className="space-y-8">
-        {filter === 'todos' && <Section title="Estoque central (total dos freezers)" items={central} accent="bg-ink-800" />}
+        {filter === 'todos' && <Section title={centralMain ? 'Estoque central (estoque principal)' : 'Estoque central (total dos freezers)'} items={central} accent="bg-ink-800" />}
+        {centralMain && <p className="-mt-4 text-sm text-slate-500">Os freezers abaixo são só organização: cada um mostra o <b>mapa</b> do que está guardado nele. O estoque oficial é o central.</p>}
         {filter !== 'proprio' && <Section title="Freezers Eskimo (propriedade da franquia)" items={eskimo} accent="bg-brand-600" />}
         {filter !== 'eskimo' && <Section title="Freezers próprios (propriedade da loja)" items={own} accent="bg-violet-500" />}
       </div>

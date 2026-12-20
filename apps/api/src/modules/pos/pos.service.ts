@@ -398,6 +398,19 @@ export interface SaleInput {
   fiscalDeferred?: boolean | null;
   /** troca depois do pagamento: itens devolvidos de uma venda anterior viram crédito desta venda */
   exchange?: ExchangeInput | null;
+  /** aluguel de carrinho junto com a venda (fora da NFC-e: locação não é venda de mercadoria) */
+  cartRental?: PosCartRental | null;
+}
+
+export interface PosCartRental {
+  cartId: string;
+  startedOn: string;
+  expectedReturn?: string | null;
+  amount: string;
+  /** forma de pagamento do aluguel (cobrado à parte dos produtos) */
+  methodCode: string;
+  renterPhone?: string | null;
+  renterAddress?: string | null;
 }
 
 // ------------------------------------------------------------------ desconto sócios (preço de custo com senha do sócio)
@@ -516,6 +529,10 @@ export async function createSale(actor: Actor, input: SaleInput) {
     throw Errors.businessRule('Troca não se combina com pedido, desconto sócios ou venda depois do fechamento.');
   }
   if (!input.payments.length && !input.exchange) throw Errors.badRequest('Informe a forma de pagamento.');
+  if (input.cartRental) {
+    if (input.late || input.exchange || input.orderId) throw Errors.businessRule('Aluguel de carrinho não se combina com troca, pedido ou venda depois do fechamento.');
+    if (!input.customerName?.trim() || !input.customerDocument) throw Errors.badRequest('Para alugar o carrinho, informe o nome e o CPF/CNPJ do locatário.');
+  }
   const result = await withTransaction(async (db) => {
     const conn = await connectorId(db as never);
     const externalId = `caixa:${input.idempotencyKey}`;
@@ -670,6 +687,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
         [saleId, fromCents(cashKept), fromCents(change), t.id],
       );
     }
+    const rental = input.cartRental ? await rentCartAtPos(db, actor, saleId, number, terminal, input) : null;
     if (order) {
       await db.query('UPDATE sales SET stock_location_id = $2, pos_order_id = $3, fiscal_deferred = $4 WHERE id = $1', [saleId, order.sep, order.id, !!input.fiscalDeferred]);
       await db.query(`UPDATE pos_orders SET status = 'vendido', sale_id = $2, sold_at = now() WHERE id = $1`, [order.id, saleId]);
@@ -685,7 +703,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, {
       action: input.late ? 'pos.sale_late' : 'pos.sale', entity: 'sale', entityId: saleId,
-      metadata: { exchange: exchange ? { number: exchange.number, originalSale: exch!.original.document_number, credit: fromCents(credit), returned: exch!.items.map((i) => ({ product: i.name, quantity: i.quantity, amount: fromCents(i.amountCents) })), reason: input.exchange!.reason.trim() } : undefined, order: order ? order.number : undefined, fiscalDeferred: input.fiscalDeferred ? true : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
+      metadata: { exchange: exchange ? { number: exchange.number, originalSale: exch!.original.document_number, credit: fromCents(credit), returned: exch!.items.map((i) => ({ product: i.name, quantity: i.quantity, amount: fromCents(i.amountCents) })), reason: input.exchange!.reason.trim() } : undefined, order: order ? order.number : undefined, fiscalDeferred: input.fiscalDeferred ? true : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, cartRental: rental ?? undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
     });
     return { saleId, duplicate: false };
   });
@@ -693,6 +711,60 @@ export async function createSale(actor: Actor, input: SaleInput) {
   // a nota fica pendente e é reenviada automaticamente.
   if (!result.duplicate && !input.fiscalDeferred) await emitForSale(result.saleId, { userId: actor.userId }).catch(() => null);
   return { ...(await getSaleReceipt(result.saleId)), duplicate: result.duplicate };
+}
+
+/**
+ * Aluguel de carrinho feito no caixa, junto com a venda dos produtos.
+ * - Reserva sem sobreposição de dias (a mesma regra de Carrinhos e de Vendas a clientes; o banco também garante).
+ * - O aluguel NÃO entra na NFC-e (locação de bem móvel não é circulação de mercadoria nem serviço tributável — STF,
+ *   Súmula Vinculante 31): vira uma conta a receber própria, categoria "Aluguel de carrinhos".
+ * - Pago em dinheiro: a conta é quitada na hora na conta do caixa (entra na gaveta e na conferência do fechamento).
+ *   Pix/cartão: a conta fica a receber para hoje e é baixada quando o valor cair no banco/maquininha.
+ */
+async function rentCartAtPos(
+  db: Parameters<Parameters<typeof withTransaction>[0]>[0], actor: Actor, saleId: string, number: string,
+  terminal: { code: string; cash_account_id: string }, input: SaleInput,
+) {
+  const r = input.cartRental!;
+  const amount = toCents(r.amount, 'valor do aluguel');
+  if (!(amount > 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(r.startedOn)) throw Errors.badRequest('Data de retirada do carrinho inválida.');
+  const until = r.expectedReturn || r.startedOn;
+  if (until < r.startedOn) throw Errors.badRequest('A devolução do carrinho não pode ser antes da retirada.');
+  const methods = new Set((await db.query<{ code: string }>('SELECT code FROM payment_methods WHERE is_active')).rows.map((x) => x.code));
+  if (!methods.has(r.methodCode) || r.methodCode === 'troca') throw Errors.badRequest('Forma de pagamento do aluguel inválida.');
+  const cart = (await db.query<{ code: string; status: string }>(
+    `SELECT l.code, c.status FROM locations l JOIN carts c ON c.location_id = l.id WHERE l.id = $1 FOR UPDATE OF c`, [r.cartId],
+  )).rows[0];
+  if (!cart) throw Errors.notFound('Carrinho não encontrado.');
+  if (cart.status !== 'operando') throw Errors.businessRule(`${cart.code} está em manutenção ou inativo.`);
+  const clash = (await db.query<{ renter_name: string }>(
+    `SELECT renter_name FROM cart_rentals WHERE cart_id = $1 AND cancelled_at IS NULL
+       AND daterange(started_on, coalesce(returned_on, expected_return, 'infinity'::date), '[]') && daterange($2::date, $3::date, '[]') LIMIT 1`, [r.cartId, r.startedOn, until],
+  )).rows[0];
+  if (clash) throw Errors.businessRule(`${cart.code} já está reservado para ${clash.renter_name} nesses dias. Escolha outro carrinho ou outras datas.`);
+  const cat = (await db.query<{ id: string }>(`SELECT id FROM financial_categories WHERE kind = 'receita' AND lower(name) = 'aluguel de carrinhos'`)).rows[0];
+  if (!cat) throw Errors.businessRule('Categoria "Aluguel de carrinhos" não encontrada no financeiro.');
+  const name = input.customerName!.trim();
+  const base = {
+    direction: 'receber' as const, description: `Aluguel ${cart.code} — ${name} (caixa ${terminal.code} nº ${number})`.slice(0, 200), categoryId: cat.id,
+    counterparty: name.slice(0, 120), document: input.customerDocument ?? null, paymentMethodCode: r.methodCode,
+    competenceDate: r.startedOn, issueDate: todaySP(), totalAmount: fromCents(amount), idempotencyKey: `aluguel-caixa:${saleId}`,
+    sourceType: 'aluguel_carrinho' as const, sourceId: r.cartId, notes: `Locação de carrinho junto com a venda do caixa ${terminal.code} nº ${number} (fora da NFC-e).`,
+    plan: { count: 1, firstDueDate: todaySP() },
+  };
+  const fin = elevate(actor, 'finance.manage');
+  const t = r.methodCode === 'dinheiro'
+    ? await createTitleInDb(db, fin, { ...base, settleNow: { accountId: terminal.cash_account_id } })
+    : await createTitleInDb(db, fin, base);
+  const row = (await db.query<{ id: string; number: string }>(
+    `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, renter_address, started_on, expected_return, amount, billing_period,
+                               title_id, notes, idempotency_key, created_by, sale_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'avulso', $9, $10, $11, $12, $13) RETURNING id, number::text`,
+    [r.cartId, name, input.customerDocument ?? null, r.renterPhone?.trim() || null, r.renterAddress?.trim() || null, r.startedOn, until, fromCents(amount),
+      t.id, `Venda do caixa ${terminal.code} nº ${number}`, `venda:${saleId}`, actor.userId, saleId],
+  )).rows[0]!;
+  return { rental: row.number, cart: cart.code, startedOn: r.startedOn, until, amount: fromCents(amount), method: r.methodCode };
 }
 
 export async function getSaleReceipt(saleId: string) {
@@ -721,8 +793,17 @@ export async function getSaleReceipt(saleId: string) {
             coalesce((SELECT json_agg(json_build_object('name', p.name, 'quantity', i.quantity::text, 'amount', i.amount::text)) FROM pos_exchange_items i JOIN products p ON p.id = i.product_id WHERE i.exchange_id = e.id), '[]') AS returned
      FROM pos_exchanges e JOIN sales o ON o.id = e.original_sale_id WHERE e.new_sale_id = $1`, [saleId],
   )).rows[0] ?? null;
+  // aluguel de carrinho feito junto com a venda (para o termo de locação)
+  const cartRental = (await db.query(
+    `SELECT r.id, r.number AS rental_number, l.code AS cart_code, l.name AS cart_name, k.number AS cart_number, r.started_on::text, r.expected_return::text,
+            r.amount::text, r.renter_name, r.renter_document, r.renter_phone, r.renter_address, r.cancelled_at IS NOT NULL AS cancelled,
+            t.payment_method_code AS method_code, pm.name AS method_name, t.status AS title_status
+     FROM cart_rentals r JOIN locations l ON l.id = r.cart_id LEFT JOIN carts k ON k.location_id = r.cart_id
+     LEFT JOIN financial_titles t ON t.id = r.title_id LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code
+     WHERE r.sale_id = $1 ORDER BY r.created_at LIMIT 1`, [saleId],
+  )).rows[0] ?? null;
   return {
-    ...s, items, payments, exchange, fiscal: await documentForSale(saleId),
+    ...s, items, payments, exchange, cartRental, fiscal: await documentForSale(saleId),
     company: {
       name: c.legalName || c.tradeName || null, tradeName: c.tradeName ?? null, document: c.document ?? null,
       stateRegistration: c.stateRegistration ?? null, municipalRegistration: c.municipalRegistration ?? null,
@@ -742,7 +823,8 @@ export async function listSessionSales(terminalId: string) {
             coalesce((SELECT json_agg(json_build_object('id', n.id, 'note', n.note, 'at', n.created_at, 'resolvedAt', n.resolved_at, 'resolution', n.resolution) ORDER BY n.created_at)
                       FROM sale_notes n WHERE n.sale_id = s.id), '[]') AS notes,
             (SELECT o.number::text FROM pos_orders o WHERE o.id = s.pos_order_id) AS order_number, s.fiscal_deferred,
-            (SELECT d.status FROM fiscal_documents d WHERE d.sale_id = s.id) AS fiscal_status
+            (SELECT d.status FROM fiscal_documents d WHERE d.sale_id = s.id) AS fiscal_status,
+            (SELECT l.code FROM cart_rentals r JOIN locations l ON l.id = r.cart_id WHERE r.sale_id = s.id LIMIT 1) AS cart_code
      FROM sales s WHERE s.cash_session_id = $1 ORDER BY s.sold_at DESC LIMIT 200`, [session.id],
   );
   return rows;
@@ -784,6 +866,21 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
       )).rows;
       for (const t of tx) await reverseTransactionInDb(db as never, owner, t.transaction_id, why);
       await cancelTitleInDb(db as never, owner, p.settled_title_id!, why);
+    }
+    // aluguel de carrinho lançado com a venda: estorna/cancela a conta do aluguel e cancela a reserva
+    for (const r of (await db.query<{ id: string; title_id: string | null; returned_on: string | null }>(
+      'SELECT id, title_id, returned_on::text FROM cart_rentals WHERE sale_id = $1 AND cancelled_at IS NULL FOR UPDATE', [saleId],
+    )).rows) {
+      if (r.title_id) {
+        const tx = (await db.query<{ transaction_id: string }>(
+          `SELECT st.transaction_id FROM installment_settlements st JOIN financial_installments i ON i.id = st.installment_id
+           WHERE i.title_id = $1 AND NOT EXISTS (SELECT 1 FROM financial_transactions x WHERE x.reverses_id = st.transaction_id)`, [r.title_id],
+        )).rows;
+        for (const t of tx) await reverseTransactionInDb(db as never, owner, t.transaction_id, why);
+        const st = (await db.query<{ status: string }>('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0];
+        if (st && st.status !== 'cancelado') await cancelTitleInDb(db as never, owner, r.title_id, why);
+      }
+      if (!r.returned_on) await db.query('UPDATE cart_rentals SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1', [r.id, actor.userId, why.slice(0, 300)]);
     }
     if (s.stock_status === 'alocada' && s.stock_movement_id) {
       const mv = await reverseMovement(db as never, owner, s.stock_movement_id, why);

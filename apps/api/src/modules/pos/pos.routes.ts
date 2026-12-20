@@ -8,6 +8,7 @@ import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './pos.service.js';
 import * as orders from './orders.service.js';
 import * as exchange from './exchange.service.js';
+import { availableCarts } from '../stock/carts.service.js';
 
 const money = z.union([z.string(), z.number()]).transform((v) => String(v).trim()).refine((v) => /^\d{1,10}(\.\d{1,2})?$/.test(v), 'Valor inválido.');
 const idParams = z.object({ id: uuidSchema });
@@ -144,6 +145,12 @@ export async function posRoutes(app: FastifyInstance) {
     return svc.ownerTasting(actorOf(req), id, authId, b);
   });
 
+  // carrinhos livres no período (o caixa aluga o carrinho junto com a venda)
+  app.get('/pos/carts/availability', { preHandler: operate }, async (req) => {
+    const q = parse(z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).refine((x) => x.from <= x.to, 'Período inválido.'), req.query);
+    return availableCarts(q.from, q.to);
+  });
+
   app.post('/pos/sales', { preHandler: operate }, async (req, reply) => {
     const b = parse(z.object({
       terminalId: uuidSchema,
@@ -162,6 +169,15 @@ export async function posRoutes(app: FastifyInstance) {
         originalSaleId: uuidSchema,
         returns: z.array(z.object({ productId: uuidSchema, quantity: z.string().regex(/^\d{1,9}(\.\d{1,3})?$/, 'Quantidade inválida.') })).min(1).max(100),
         reason: z.string().trim().min(3, 'Informe o motivo da troca.').max(300),
+      }).nullable().optional(),
+      cartRental: z.object({
+        cartId: uuidSchema,
+        startedOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data inválida.'),
+        expectedReturn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data inválida.').nullable().optional(),
+        amount: money,
+        methodCode: z.string().regex(/^[a-z_]+$/).refine((v) => v !== 'troca', 'Forma de pagamento inválida.'),
+        renterPhone: z.string().trim().max(30).nullable().optional(),
+        renterAddress: z.string().trim().max(300).nullable().optional(),
       }).nullable().optional(),
     }), req.body);
     const r = await svc.createSale(actorOf(req), b);

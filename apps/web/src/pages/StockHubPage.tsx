@@ -7,7 +7,7 @@ import { api, errorMessage, qs } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
 import { formatMoneyOrDash, formatQty, toDecimal } from '../lib/format';
 import type { Category, Product } from '../lib/types';
-import { invalidateStock, locationLabel, MovementForm, useLocations } from '../components/stock';
+import { invalidateStock, locationLabel, MovementForm, useLedgerLocations, useLocations, useStockMode } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { PdvInventoryImport } from '../components/pdv-inventory-import';
 import { CostOutForm, CostOutList } from '../components/cost-out';
@@ -38,7 +38,7 @@ function useBalances(productId: string | null) {
 export function CorrectQuantity({ product, onDone, fixedLocationId }: { product: Product; onDone: (msg: string) => void; fixedLocationId?: string }) {
   const qc = useQueryClient();
   const balances = useBalances(product.id);
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const [locationId, setLocationId] = useState(fixedLocationId ?? '');
   const [counted, setCounted] = useState('');
   const [reason, setReason] = useState('');
@@ -48,7 +48,7 @@ export function CorrectQuantity({ product, onDone, fixedLocationId }: { product:
   // já marca o local: onde há saldo; sem saldo em lugar nenhum, o primeiro local ativo (normalmente o estoque central)
   useEffect(() => {
     if (locationId || !balances.data || !locations.data) return;
-    const first = balances.data[0]?.location_id ?? locations.data.find((l) => l.status !== 'inativo')?.id;
+    const first = balances.data.find((b) => locations.data!.some((l) => l.id === b.location_id))?.location_id ?? locations.data.find((l) => l.status !== 'inativo')?.id;
     if (first) setLocationId(first);
   }, [balances.data, locations.data, locationId]);
   const system = Number(balances.data?.find((b) => b.location_id === locationId)?.quantity ?? 0);
@@ -58,7 +58,7 @@ export function CorrectQuantity({ product, onDone, fixedLocationId }: { product:
   const loc = locations.data?.find((l) => l.id === locationId);
   const centralLoc = locations.data?.find((l) => l.kind === 'central');
   const centralQty = Number(balances.data?.find((b) => b.location_id === centralLoc?.id)?.quantity ?? 0);
-  const offerZero = !!loc && loc.kind !== 'central' && centralQty > 0;
+  const offerZero = !!loc && loc.kind !== 'central' && centralQty > 0 && !locations.centralMain;
   const willZero = offerZero && zeroCentral;
   const m = useMutation({
     mutationFn: () => api.post<{ changed: boolean; difference: string; centralZeroed: string }>('/stock/set-quantity', {
@@ -74,13 +74,14 @@ export function CorrectQuantity({ product, onDone, fixedLocationId }: { product:
   });
   if (balances.isLoading || locations.isLoading) return <Spinner />;
   const others = (locations.data ?? []).filter((l) => l.status !== 'inativo' && !balances.data?.some((b) => b.location_id === l.id));
+  const where = (balances.data ?? []).filter((b) => locations.data?.some((l) => l.id === b.location_id)); // freezers fora quando o central é o principal
   return (
     <form className="space-y-4 text-sm" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
       <div className="rounded-lg bg-slate-50 p-3"><b>{product.name}</b> <span className="text-slate-500">· {product.internal_code}</span><div className="text-slate-500">Total no sistema: {formatQty(product.stock_qty, product.unit_code)}</div></div>
       <Field label="Onde você contou?">
         <select className="input" required disabled={!!fixedLocationId} value={locationId} onChange={(e) => setLocationId(e.target.value)}>
           <option value="">Selecione…</option>
-          {balances.data?.map((b) => <option key={b.location_id} value={b.location_id}>{b.location_name} — sistema: {formatQty(b.quantity, product.unit_code)}</option>)}
+          {where.map((b) => <option key={b.location_id} value={b.location_id}>{b.location_name} — sistema: {formatQty(b.quantity, product.unit_code)}</option>)}
           {others.length > 0 && <optgroup label="Locais sem saldo deste produto">{others.map((l) => <option key={l.id} value={l.id}>{locationLabel(l)} — sistema: 0</option>)}</optgroup>}
         </select>
       </Field>
@@ -135,6 +136,50 @@ function CentralPendingBanner({ onOpen }: { onOpen: () => void }) {
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
       <span><b>{n} produto{n > 1 ? 's' : ''}</b> ainda {n > 1 ? 'têm' : 'tem'} saldo no {q.data!.centralName.toLowerCase()} (não {n > 1 ? 'foram atualizados' : 'foi atualizado'} pela contagem dos freezers). Quer zerar?</span>
       <button className="btn-secondary py-1 text-xs" onClick={onOpen}>Revisar e zerar</button>
+    </div>
+  );
+}
+
+/** Proprietário: o estoque central volta a ser o principal — transfere todo o saldo dos freezers para o central (uma vez). */
+function UnifyCentralBanner({ onDone }: { onDone: (msg: string) => void }) {
+  const isOwner = useIsOwner();
+  const qc = useQueryClient();
+  const mode = useStockMode();
+  const [open, setOpen] = useState(false);
+  const [key] = useState(() => crypto.randomUUID());
+  const m = useMutation({
+    mutationFn: () => api.post<{ alreadyUnified: boolean; movement: { number: string } | null; products: number; terminals: number }>('/stock/unify-central', { idempotencyKey: key }),
+    onSuccess: (r) => {
+      invalidateStock(qc);
+      for (const k of ['stock-mode', 'products', 'balances', 'locations', 'central-pending', 'freezer-totals', 'freezer-map']) void qc.invalidateQueries({ queryKey: [k] });
+      setOpen(false);
+      onDone(r.alreadyUnified ? 'O estoque já estava unificado no central.' : `Estoque unificado: ${r.products} produto(s) transferido(s) dos freezers para o estoque central${r.movement ? ` (movimentação nº ${r.movement.number})` : ''}. O mapa de cada freezer guardou o que estava nele.${r.terminals ? ` ${r.terminals} caixa(s) passaram a dar baixa no central.` : ''}`);
+    },
+  });
+  if (!isOwner || !mode.data || mode.data.centralMain) return null;
+  const f = mode.data.freezers;
+  return (
+    <div className="mb-3 rounded-lg border border-brand-300 bg-brand-50 px-3 py-2 text-sm text-ink-900">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span><b>Estoque central como estoque principal.</b> Transfere todo o saldo dos freezers ({f.length} freezer{f.length === 1 ? '' : 's'}, {formatQty(mode.data.freezerQty)} unidade(s)) para o estoque central. Os freezers ficam só para organização (mapa).</span>
+        <button className="btn-primary py-1 text-xs" onClick={() => setOpen(true)}>Unificar no estoque central</button>
+      </div>
+      <Modal open={open} title="Unificar o estoque no central" onClose={() => setOpen(false)} size="lg">
+        <div className="space-y-3 text-sm">
+          <p>Será lançada <b>uma transferência</b> de todo o saldo livre dos freezers para o <b>estoque central</b>, registrada no Histórico (pode ser estornada). Nada é apagado.</p>
+          {f.length > 0 ? (
+            <table className="min-w-full text-xs"><thead className="bg-slate-50"><tr><th className="px-2 py-1 text-left">Freezer</th><th className="px-2 py-1 text-right">Produtos</th><th className="px-2 py-1 text-right">Quantidade</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">{f.map((x) => <tr key={x.id}><td className="px-2 py-1">{x.code} · {x.name}</td><td className="px-2 py-1 text-right">{x.products}</td><td className="px-2 py-1 text-right tabular-nums">{formatQty(x.qty)}</td></tr>)}</tbody></table>
+          ) : <p className="text-slate-500">Nenhum freezer tem saldo hoje; só a regra muda.</p>}
+          <ul className="list-disc space-y-1 pl-5 text-slate-600">
+            <li>Depois disso, vendas (caixa, iFood, vendas a clientes), compras, NF-e de entrada, contagens e correções mexem só no <b>estoque central</b>.</li>
+            <li>Cada freezer ganha um <b>mapa</b> com o que está guardado nele (já preenchido com o saldo de hoje), para arrumar e repor. O mapa não mexe no estoque.</li>
+            <li>Os caixas que davam baixa nos freezers passam a dar baixa no estoque central.</li>
+          </ul>
+          {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+          <div className="flex justify-end gap-2"><button className="btn-secondary" onClick={() => setOpen(false)}>Cancelar</button><button className="btn-primary" disabled={m.isPending} onClick={() => m.mutate()}>{m.isPending ? 'Unificando…' : 'Confirmar e unificar'}</button></div>
+        </div>
+      </Modal>
     </div>
   );
 }
@@ -384,6 +429,7 @@ export function StockHubPage() {
         }
       />
       {msg && <div className="mb-3"><Alert kind="success">{msg}</Alert></div>}
+      <UnifyCentralBanner onDone={setMsg} />
       <div className="mb-4 flex gap-1 overflow-x-auto border-b border-slate-200">
         {tabs.map(([k, label]) => (
           <button key={k} onClick={() => setTab(k)} className={clsx('-mb-px whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium', tab === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700')}>{label}</button>

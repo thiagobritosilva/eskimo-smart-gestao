@@ -7,7 +7,7 @@ import { api, errorMessage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { formatDateTime, formatQty, fromDecimal, toDecimal } from '../lib/format';
 import type { InventoryCount, InventoryCountSummary } from '../lib/types';
-import { invalidateStock, locationLabel, ProductPicker, useActiveProducts, useLocations } from '../components/stock';
+import { invalidateStock, locationLabel, ProductPicker, useActiveProducts, useLedgerLocations, useStockMode } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 
 const STATUS_BADGE: Record<string, string> = {
@@ -20,7 +20,7 @@ export function InventoryListPage({ embedded = false }: { embedded?: boolean } =
   const { can } = useAuth();
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const locations = useLocations();
+  const locations = useLedgerLocations();
   const [status, setStatus] = useState('');
   const [opening, setOpening] = useState(false);
   const [locationId, setLocationId] = useState('');
@@ -98,6 +98,7 @@ export function InventoryCountPage() {
   const [adding, setAdding] = useState('');
   const [finalizing, setFinalizing] = useState(false);
   const [zeroMissing, setZeroMissing] = useState(false);
+  const centralMain = !!useStockMode().data?.centralMain;
   const [zeroCentral, setZeroCentral] = useState(true);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
@@ -205,7 +206,7 @@ export function InventoryCountPage() {
               <span>{uncounted} produto(s) sem contagem. Marque para considerá-los <strong>zerados</strong>; se não marcar, o saldo deles fica inalterado.</span>
             </label>
           )}
-          {data.location_kind !== 'central' && (
+          {data.location_kind !== 'central' && !centralMain && (
             <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3">
               <input type="checkbox" className="mt-0.5" checked={zeroCentral} onChange={(e) => setZeroCentral(e.target.checked)} />
               <span><strong>Zerar o estoque central dos produtos contados</strong>: o estoque deles passa a ser o deste freezer. Desmarque se ainda há mercadoria guardada no estoque central. Produtos que não forem atualizados aparecem depois em <em>Estoque e produtos</em> com a pergunta se quer zerar.</span>
