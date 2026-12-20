@@ -35,6 +35,32 @@ const mapUnit = (u: string) => UNIT_MAP[u.replace(/[^A-ZÇ]/g, '')] ?? null;
 
 interface MatchedProduct { id: string; name: string; internal_code: string; barcode: string | null; unit_code: string; qty_per_box: string | null; sale_price: string | null; is_active: boolean }
 
+/** Nome comparável: sem acento, maiúsculas, só letras/números ("Picolé Mex. Rech." → "PICOLE MEX RECH"). */
+export function nameKey(s: string): string {
+  // a unidade no fim do nome do cadastro ("PICOLE FRUTA UVA UN") não faz parte do nome
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim().replace(/ (UN|UND|UNID)$/, '');
+}
+const tokensOf = (s: string) => nameKey(s).split(' ').filter((t) => t && !['DE', 'DA', 'DO', 'C', 'COM', 'E', 'NA', 'NO'].includes(t));
+const numbersOf = (t: string[]) => t.filter((x) => /\d/.test(x)).sort().join('|');
+/** Mesma palavra, ou abreviação de 3+ letras ("MEX" = "MEXICANO", "COND" = "CONDENSADO"). */
+const sameWord = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 3 && !/\d/.test(a + b) && (a.startsWith(b) || b.startsWith(a)));
+/**
+ * Semelhança entre nomes (0 a 1). Só conta quando TODAS as palavras do nome mais curto estão no outro (sabor, tamanho e
+ * linha diferentes = outro produto: "POTE 2L CROCANTE" ≠ "POTE 2L BRIGADEIRO") e os números (2L, 1L, 500ML) são iguais.
+ */
+export function nameSimilarity(a: string, b: string): number {
+  const ta = tokensOf(a); const tb = tokensOf(b);
+  if (!ta.length || !tb.length || numbersOf(ta) !== numbersOf(tb)) return 0;
+  const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  const pool = [...long];
+  for (const t of short) {
+    const k = pool.findIndex((x) => sameWord(t, x));
+    if (k < 0) return 0;
+    pool.splice(k, 1);
+  }
+  return (2 * short.length) / (ta.length + tb.length);
+}
+
 async function matchItems(db: Db, supplierId: string | null, items: NfeItem[]) {
   const cols = 'p.id, p.name, p.internal_code, p.barcode, p.unit_code, p.qty_per_box::text, p.sale_price::text, p.is_active';
   const gtins = items.map((i) => i.gtin).filter(Boolean) as string[];
@@ -48,10 +74,22 @@ async function matchItems(db: Db, supplierId: string | null, items: NfeItem[]) {
     );
     for (const r of rows) bySupplier.set(r.supplier_code, r);
   }
+  const active = items.some((i) => !i.gtin) ? (await db.query<MatchedProduct>(`SELECT ${cols} FROM products p WHERE p.is_active`)).rows : [];
   return items.map((i) => {
     if (i.gtin && byGtin.get(i.gtin)) return { product: byGtin.get(i.gtin)!, by: 'gtin' as const };
     if (bySupplier.get(i.supplierCode)) return { product: bySupplier.get(i.supplierCode)!, by: 'codigo_fornecedor' as const };
     if (i.gtin && byCodeAsGtin.get(i.gtin.toLowerCase())) return { product: byCodeAsGtin.get(i.gtin.toLowerCase())!, by: 'codigo_interno' as const };
+    // Sem GTIN nem código conhecido (ex.: DANFE em PDF, 1ª nota do fornecedor): pelo nome do cadastro.
+    // Só quando a nota não traz um GTIN que pertença a outro produto (aí é produto novo, com o GTIN da nota).
+    if (!i.gtin) {
+      const key = nameKey(i.description);
+      const exact = active.filter((p) => nameKey(p.name) === key);
+      if (exact.length === 1) return { product: exact[0]!, by: 'nome' as const };
+      if (!exact.length) {
+        const scored = active.map((p) => ({ p, s: nameSimilarity(i.description, p.name) })).filter((x) => x.s >= 0.7).sort((a, b) => b.s - a.s);
+        if (scored[0] && (!scored[1] || scored[0].s - scored[1].s >= 0.1)) return { product: scored[0].p, by: 'nome_semelhante' as const };
+      }
+    }
     return { product: null, by: null };
   });
 }
@@ -141,6 +179,7 @@ export async function previewNfe(actor: Actor, src: NfeSource) {
     const w: string[] = [];
     if (!i.gtin) w.push(i.gtinRaw ? `GTIN "${i.gtinRaw}" inválido na nota.` : 'Item sem GTIN (código de barras) na nota.');
     if (m.product && !m.product.is_active) w.push('Produto do cadastro está inativo.');
+    if (m.by === 'nome_semelhante') w.push(`Reconhecido pelo nome parecido ("${m.product!.name}"): confira se é o mesmo produto.`);
     const factor = defaultFactor(i, m.product);
     const nfUnit = mapUnit(i.unit);
     if (m.product && nfUnit && nfUnit !== m.product.unit_code && factor === 1) w.push(`Nota em ${i.unit}, cadastro em ${m.product.unit_code}: confira a conversão (unidades por embalagem).`);

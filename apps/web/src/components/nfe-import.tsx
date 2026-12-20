@@ -12,7 +12,7 @@ interface Prod { id: string; name: string; internal_code: string; barcode: strin
 interface Line {
   line: number; supplierCode: string; gtin: string | null; gtinRaw: string | null; description: string; unit: string; quantity: string;
   unitPrice: string; total: string; discount: string; net: string; factor: number; action: 'existente' | 'criar' | 'criar_sem_gtin';
-  match: { by: 'gtin' | 'codigo_fornecedor' | 'codigo_interno'; product: Prod } | null; warnings: string[];
+  match: { by: 'gtin' | 'codigo_fornecedor' | 'codigo_interno' | 'nome' | 'nome_semelhante'; product: Prod } | null; warnings: string[];
 }
 interface Preview {
   source?: 'xml' | 'pdf'; protocol?: string | null;
@@ -26,7 +26,7 @@ interface Preview {
 interface Result { duplicate: boolean; receiptNumber: string; orderNumber?: string; productsCreated?: number; withoutGtin?: { id: string; name: string }[]; supplier?: { name: string; created: boolean } }
 interface Decision { mode: 'auto' | 'vincular' | 'novo'; productId: string; factor: string; salePrice: string }
 
-const BY: Record<string, string> = { gtin: 'pelo GTIN', codigo_fornecedor: 'pelo código do fornecedor (nota anterior)', codigo_interno: 'pelo código interno' };
+const BY: Record<string, string> = { gtin: 'pelo GTIN', codigo_fornecedor: 'pelo código do fornecedor (nota anterior)', codigo_interno: 'pelo código interno', nome: 'pelo nome', nome_semelhante: 'pelo nome parecido — confira' };
 const qtyBR = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
 
 /** Lê o arquivo escolhido: XML como texto; PDF (DANFE) em base64. */

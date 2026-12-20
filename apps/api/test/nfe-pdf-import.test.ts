@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { closePool, getPool } from '../src/db/pool.js';
+import { nameKey, nameSimilarity } from '../src/modules/purchases/nfe.import.js';
 import { asRole, setupApp } from './helpers.js';
 
 /** Entrada de mercadoria pelo PDF (DANFE) da NF-e — arquivos FICTÍCIOS gerados por test/fixtures/gerar-danfe-ficticio.cjs. */
@@ -95,5 +96,20 @@ describe('entrada de mercadoria pelo PDF (DANFE) da NF-e', () => {
     const again = await post('/purchases/nfe/commit', { pdf: pdf('classico'), lines: [], payable: { generate: true } });
     expect(again.json()).toMatchObject({ duplicate: true, receiptId: r.receiptId });
     expect((await post('/purchases/nfe/preview', { pdf: pdf('ibs') })).json().alreadyImported).toMatchObject({ receiptNumber: r.receiptNumber });
+  });
+
+  it('reconhece produto já cadastrado pelo nome quando a nota não traz GTIN nem código conhecido', async () => {
+    expect(nameKey('Picolé Fruta Uva UN')).toBe(nameKey('PICOLE FRUTA UVA'));
+    expect(nameSimilarity('POTE SORVETE 2L - TRUFA', 'POTE SORVETE 1L - TRUFA')).toBe(0); // tamanho diferente = outro produto
+    expect(nameSimilarity('POTE SORVETE 2L - CROCANTE', 'Pote Sorvete 2L Brigadeiro')).toBe(0); // sabor diferente = outro produto
+    expect(nameSimilarity('PICOLE MEX. MORANGO C LEITE COND', 'Picolé Mexicano Morango com Leite Condensado')).toBe(1); // abreviações
+    // simula a 1ª nota de outro fornecedor: sem códigos do fornecedor salvos
+    const sup = (await getPool().query(`SELECT id FROM suppliers WHERE document = '11444777000161'`)).rows[0];
+    await getPool().query('DELETE FROM supplier_product_codes WHERE supplier_id = $1', [sup.id]);
+    await getPool().query(`UPDATE products SET name = 'Pote Fictício Sorvete de Chocolate 2L' WHERE name = 'POTE FICTICIO DE CHOCOLATE 2L'`);
+    const p = (await post('/purchases/nfe/preview', { pdf: pdf('fabrica') })).json();
+    expect(p.lines[0]).toMatchObject({ action: 'existente', match: { by: 'nome', product: { name: 'PICOLE FICTICIO DE MORANGO CAIXA COM 24 UNIDADES' } } });
+    expect(p.lines[1]).toMatchObject({ action: 'existente', match: { by: 'nome_semelhante', product: { name: 'Pote Fictício Sorvete de Chocolate 2L' } } });
+    expect(p.lines[1].warnings.join(' ')).toMatch(/nome parecido/);
   });
 });

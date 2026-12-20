@@ -1224,3 +1224,15 @@ com impacto e estratégia de preservação de dados.
   registra o valor bruto e o desconto de cada item (como no XML, `vProd`/`vDesc`) e avisa na prévia. Fora disso, a trava de
   soma divergente continua recusando o PDF.
 - **Testes:** novo DANFE fictício `danfe-ficticio-fabrica.pdf` (2 folhas, `*****` na primeira, à vista, desconto nos itens).
+
+## Entrada por NF-e: reconhece produto já cadastrado pelo nome — sem migração (2026-12-20)
+- **Problema:** no DANFE em PDF da fábrica (sem GTIN) e na 1ª nota de um fornecedor, nenhum item era reconhecido: o sistema
+  só procurava pelo GTIN, pelo código do fornecedor (gravado em notas anteriores) ou pelo código interno.
+- **Agora:** item **sem GTIN** e sem código conhecido é procurado nos produtos ativos **pelo nome**:
+  - **"pelo nome"** — nome igual, sem acento/pontuação/maiúsculas e ignorando a unidade no fim ("PICOLE FRUTA UVA UN");
+  - **"pelo nome parecido — confira"** — todas as palavras do nome mais curto estão no outro (aceita abreviação de 3+
+    letras: MEX = MEXICANO), os números (2L, 1L, 500ML) são iguais e só há um candidato claro; a prévia mostra aviso.
+    Sabor diferente não casa ("POTE 2L CROCANTE" ≠ "POTE 2L BRIGADEIRO").
+- O usuário continua podendo trocar o produto na prévia. Ao confirmar, o código do fornecedor fica gravado para o produto
+  escolhido, e as próximas notas são reconhecidas pelo código.
+- Item com GTIN que não existe no cadastro continua sendo produto novo (o GTIN da nota prevalece sobre o nome).
