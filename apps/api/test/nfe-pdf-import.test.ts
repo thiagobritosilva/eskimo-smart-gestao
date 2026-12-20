@@ -45,6 +45,23 @@ describe('entrada de mercadoria pelo PDF (DANFE) da NF-e', () => {
     ]);
   });
 
+  it('DANFE de várias folhas (totais só na última), código na descrição, NCM com cClassTrib e item impresso já com desconto', async () => {
+    const r = await post('/purchases/nfe/preview', { pdf: pdf('fabrica') });
+    expect(r.statusCode, r.body).toBe(200);
+    const p = r.json();
+    expect(p).toMatchObject({
+      source: 'pdf', protocol: '153260000999999', authorized: true,
+      totals: { products: '286.50', discount: '28.65', freight: '0.00', invoice: '257.85' },
+      payable: { source: 'a_vista', installments: [{ dueDate: '2026-12-10', amount: '257.85' }] },
+    });
+    expect(p.lines.map((l: Record<string, string>) => [l.supplierCode, l.description, l.ncm, l.unit, l.quantity, l.unitPrice, l.total, l.discount])).toEqual([
+      ['F-101', 'PICOLE FICTICIO DE MORANGO CAIXA COM 24 UNIDADES', '21050010', 'CX', '3.000', '48.5000', '145.50', '14.55'],
+      ['F-202', 'POTE FICTICIO DE CHOCOLATE 2L', '21050010', 'UN', '6.000', '23.5000', '141.00', '14.10'],
+    ]);
+    expect(p.warnings.join(' ')).toMatch(/já com o desconto/);
+    expect(p.warnings.join(' ')).not.toMatch(/≠/);
+  });
+
   it('recusa PDF de homologação, soma divergente e arquivo que não é PDF; não aceita XML e PDF juntos', async () => {
     const h = await post('/purchases/nfe/preview', { pdf: pdf('homologacao') });
     expect(h.statusCode, h.body).toBe(200);

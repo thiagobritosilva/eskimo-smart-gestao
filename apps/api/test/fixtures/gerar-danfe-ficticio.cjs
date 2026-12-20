@@ -1,7 +1,7 @@
 /**
  * Gera os DANFEs FICTÍCIOS usados nos testes da importação de NF-e por PDF (dados inventados, nenhum dado real).
  * Uso (precisa do Playwright/Chromium): node test/fixtures/gerar-danfe-ficticio.cjs
- * Saída: test/fixtures/danfe-ficticio-{classico,ibs,homologacao,divergente}.pdf
+ * Saída: test/fixtures/danfe-ficticio-{classico,ibs,homologacao,divergente,fabrica}.pdf
  */
 const { chromium } = require('playwright');
 const path = require('path');
@@ -77,6 +77,34 @@ const itemsIbs = [
   [312, 282, 5, 'ICMS'], [363, 282, 5, '0,00'],
   [18, 158, 6, 'DADOS ADICIONAIS'], [22, 150, 5, 'INFORMAÇÕES COMPLEMENTARES'],
 ];
+// modelo "fábrica": 2 folhas, totais só na última ("*****" nas anteriores), sem fatura (à vista), protocolo com data
+// dd-mm-aaaa, código no começo da descrição ("F-101 - ..."), "[NCM x] [cClassTrib y]" num só texto e valor do item
+// impresso JÁ LÍQUIDO do desconto (soma dos itens = produtos − desconto)
+const headFab = head.filter((t) => t[1] > 605).map((t) => (/^153260000999999/.test(t[3]) ? [t[0], t[1], t[2], '153260000999999 - 10-12-2026 10:15:00'] : t));
+const totalsFab = (v) => [
+  [18, 523, 6, 'TOTAL DOS PRODUTOS E TOTAL DA NOTA'],
+  [18, 512, 5, 'VALOR TOTAL DOS PRODUTOS'], [18, 504, 6, v('286,50')], [131, 512, 5, 'VALOR DO FRETE'], [131, 504, 6, v('0,00')],
+  [244, 512, 5, 'VALOR DO SEGURO'], [244, 504, 6, v('0,00')], [358, 512, 5, 'DESCONTO'], [358, 504, 6, v('28,65')], [471, 512, 5, 'OUTRAS DESPESAS ACESSÓRIAS'], [471, 504, 6, v('0,00')],
+  [18, 493, 5, 'VALOR TOTAL DA NOTA'], [18, 485, 6, v('257,85')],
+];
+const itemsHeadFab = [
+  [18, 343, 6, 'DADOS DOS PRODUTOS / SERVIÇOS'],
+  [18, 332, 5, 'DESCRIÇÃO DO PRODUTO / SERVIÇO'], [151, 332, 5, 'CST /'], [151, 325, 5, 'CFOP'], [185, 332, 5, 'QTD / UN'], [227, 332, 5, 'VLR UNIT'], [270, 332, 5, 'VLR TOTAL'],
+  [328, 332, 5, 'BASES DE'], [328, 325, 5, 'CÁLCULO'], [410, 332, 5, 'ALÍQUOTAS'], [496, 332, 5, 'VALOR DOS TRIBUTOS'],
+];
+const fabPage1 = [...headFab, ...totalsFab(() => '*****'), ...itemsHeadFab,
+  [18, 314, 6, 'F-101 - PICOLE FICTICIO DE MORANGO'], [18, 308, 6, 'CAIXA COM 24 UNIDADES -'], [30, 301, 6, '[NCM 21050010] [cClassTrib 000001]'],
+  [142, 313, 5, 'CST'], [164, 313, 5, '060'], [142, 306, 5, 'CFOP'], [164, 306, 5, '5405'], [189, 314, 6, '3,0000'], [193, 308, 6, '[CX]'], [233, 314, 6, '48,5000'], [280, 314, 6, '130,95'],
+  [312, 313, 5, 'ICMS'], [363, 313, 5, '0,00'], [312, 306, 5, 'IBS / CBS'], [363, 306, 5, '0,00'],
+  [18, 158, 6, 'DADOS ADICIONAIS'], [22, 150, 5, 'INFORMAÇÕES COMPLEMENTARES'], [22, 144, 5, 'Documento fictício gerado para testes automatizados.']];
+const fabPage2 = [...headFab, ...totalsFab((x) => x), ...itemsHeadFab,
+  [18, 314, 6, 'F-202 - POTE FICTICIO DE CHOCOLATE 2L'], [30, 307, 6, '[NCM 21050010] [cClassTrib 000001]'],
+  [142, 313, 5, 'CST'], [164, 313, 5, '060'], [142, 306, 5, 'CFOP'], [164, 306, 5, '5405'], [189, 314, 6, '6,0000'], [193, 308, 6, '[UN]'], [233, 314, 6, '23,5000'], [280, 314, 6, '126,90'],
+  [312, 313, 5, 'ICMS'], [363, 313, 5, '0,00'],
+  [18, 158, 6, 'DADOS ADICIONAIS'], [22, 150, 5, 'INFORMAÇÕES COMPLEMENTARES']];
+const pageDivs = (toks) => toks.map(([x, y, s, t]) => `<div style="left:${x}pt;top:${(841.89 - y - s * 0.8).toFixed(2)}pt;font-size:${s}pt">${t.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</div>`).join('');
+const htmlPages = (pages) => `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:595.28pt 841.89pt;margin:0}body{margin:0;font-family:Arial,sans-serif}section{position:relative;width:595.28pt;height:841.89pt;overflow:hidden;page-break-after:always}section:last-child{page-break-after:auto}div{position:absolute;white-space:nowrap;line-height:1}</style></head><body>${
+  pages.map((t) => `<section>${pageDivs(t)}</section>`).join('')}</body></html>`;
 const html = (toks) => `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:595.28pt 841.89pt;margin:0}body{margin:0;font-family:Arial,sans-serif}div{position:absolute;white-space:nowrap;line-height:1}</style></head><body>${
   toks.map(([x, y, s, t]) => `<div style="left:${x}pt;top:${(841.89 - y - s * 0.8).toFixed(2)}pt;font-size:${s}pt">${t.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</div>`).join('')}</body></html>`;
 (async () => {
@@ -90,9 +118,10 @@ const html = (toks) => `<!doctype html><html><head><meta charset="utf-8"><style>
     ['homologacao', [...classic, [133, 367, 30, 'SEM VALOR FISCAL']]],
     // total dos produtos diferente da soma dos itens: deve ser recusado (leitura insegura)
     ['divergente', classic.map((t) => (t[3] === '286,50' ? [t[0], t[1], t[2], '300,00'] : t))],
+    ['fabrica', [fabPage1, fabPage2]],
   ];
   for (const [name, toks] of variants) {
-    await p.setContent(html(toks));
+    await p.setContent(name === 'fabrica' ? htmlPages(toks) : html(toks));
     await p.pdf({ path: path.join(__dirname, `danfe-ficticio-${name}.pdf`), format: 'A4', printBackground: false, preferCSSPageSize: true });
   }
   await b.close();

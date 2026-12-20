@@ -61,6 +61,28 @@ function rowsOf(toks: Tok[]): Row[] {
   return rows;
 }
 
+/**
+ * Junta palavras da mesma linha que o PDF separou em pedaços ("V." "TOTAL" "DA" "NOTA" → "V. TOTAL DA NOTA"):
+ * une quando o espaço entre elas é do tamanho de um espaço de texto (cerca de um caractere).
+ */
+function phrasesOf(toks: Tok[]): Tok[] {
+  const out: Tok[] = [];
+  for (const r of rowsOf(toks)) {
+    const merged: Tok[] = [];
+    for (const t of r.toks) {
+      const prev = merged[merged.length - 1];
+      if (prev && prev.page === t.page) {
+        const charW = Math.max(prev.w / Math.max(prev.s.length, 1), t.w / Math.max(t.s.length, 1));
+        const gap = t.x - (prev.x + prev.w);
+        if (gap > -1 && gap < charW * 1.3) { merged[merged.length - 1] = { x: prev.x, y: prev.y, page: prev.page, w: t.x + t.w - prev.x, s: `${prev.s} ${t.s}` }; continue; }
+      }
+      merged.push({ ...t });
+    }
+    out.push(...merged);
+  }
+  return out;
+}
+
 /** Valor impresso logo abaixo de um rótulo (campos do DANFE: rótulo pequeno em cima, valor embaixo). */
 function below(toks: Tok[], label: Tok, test: (s: string) => boolean = () => true): Tok | null {
   // a célula do rótulo vai do rótulo até o próximo rótulo à direita na mesma linha (valores costumam vir alinhados à direita)
@@ -117,16 +139,23 @@ export async function parseDanfePdf(data: Uint8Array): Promise<NfeDoc & { danfe:
   const protLabel = findLabel(toks, /PROTOCOLO DE AUTORIZACAO/);
   let protocol: string | null = null;
   let protDate: string | null = null;
-  const protText = protLabel ? (below(toks, protLabel, (s) => /\d{15}/.test(s))?.s ?? '') : (all.match(/PROTOCOLO[^0-9]{0,40}(\d{15}[^0-9]{1,5}\d{2}\/\d{2}\/\d{4}(?: \d{2}:\d{2}(?::\d{2})?)?)/i)?.[1] ?? '');
+  const protText = protLabel ? (below(toks, protLabel, (s) => /\d{15}/.test(s))?.s ?? '') : (all.match(/PROTOCOLO[^0-9]{0,40}(\d{15}[^0-9]{1,5}\d{2}[/-]\d{2}[/-]\d{4}(?: \d{2}:\d{2}(?::\d{2})?)?)/i)?.[1] ?? '');
   const pm = protText.match(/(\d{15})/);
   if (pm) protocol = pm[1]!;
-  const pd = protText.match(/(\d{2})\/(\d{2})\/(\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/);
+  const pd = protText.match(/(\d{2})[/-](\d{2})[/-](\d{4})(?:\s+(\d{2}:\d{2}(?::\d{2})?))?/);
   if (pd) protDate = `${pd[3]}-${pd[2]}-${pd[1]}T${(pd[4] ?? '12:00:00').padEnd(8, ':00')}-03:00`;
 
-  // ---- cabeçalho
+  // ---- cabeçalho (rótulos e valores procurados nas palavras originais e nas frases reconstruídas)
+  const ph = phrasesOf(toks);
   const val = (re: RegExp, test?: (s: string) => boolean, after?: Tok | null) => {
-    const l = findLabel(toks, re, after);
-    return l ? below(toks, l, test)?.s ?? null : null;
+    for (const list of [toks, ph]) {
+      const labels = list.filter((t) => re.test(norm(t.s)) && (!after || t.page > after.page || (t.page === after.page && t.y < after.y)));
+      for (const l of labels) {
+        const v = below(list, l, test)?.s ?? null;
+        if (v) return v;
+      }
+    }
+    return null;
   };
   const destHead = findLabel(toks, /^DESTINATARIO/);
   const issueRaw = val(/^DATA D[AE] EMISSAO/, (s) => DATE.test(s));
@@ -142,16 +171,38 @@ export async function parseDanfePdf(data: Uint8Array): Promise<NfeDoc & { danfe:
   const nameTok = toks.find((t) => t.page === 1 && norm(t.s) === norm(name));
   const danfeTok = findLabel(toks, /^DANFE$/);
   const addrLines = nameTok ? rowsOf(toks.filter((t) => t.page === 1 && t.y < nameTok.y && t.y > nameTok.y - 50 && t.x + t.w < (danfeTok?.x ?? 240) - 5)).map((r) => r.toks.map((t) => t.s).join(' ')) : [];
-  const cityLine = addrLines.find((l) => / - [A-Z]{2}\b/.test(l));
-  const cm = cityLine?.match(/^(.+?) - ([A-Z]{2})\b/);
-  const zip = addrLines.join(' ').match(/\b(\d{2}\.?\d{3}-\d{3})\b/)?.[1]?.replace(/\D/g, '') ?? null;
+  const cityLine = addrLines.find((l) => / - [A-Z]{2}\b|\/[A-Z]{2}$/.test(l));
+  const cm = cityLine?.match(/([^/-]+)\/([A-Z]{2})$/) ?? cityLine?.match(/^(.+?) - ([A-Z]{2})\b/);
+  const addrJoined = addrLines.join(' ');
+  const zip = (addrJoined.match(/\b(\d{2}\.?\d{3}-\d{3})\b/)?.[1] ?? addrJoined.match(/CEP:?\s*(\d{8})\b/)?.[1])?.replace(/\D/g, '') ?? null;
   const phone = addrLines.join(' ').match(/Fone(?:\/Fax)?:?\s*([()\d\s-]{8,})/i)?.[1]?.trim() ?? null;
   const address = addrLines.filter((l) => l !== cityLine && !/Fone/i.test(l)).join(' ').replace(/\s*-\s*\d{2}\.?\d{3}-\d{3}\s*$/, '').trim() || null;
 
   // ---- totais
-  const money = (re: RegExp) => { const v = val(re, (s) => MONEY.test(s.replace(/^R\$\s*/, ''))); return v ? fix(v.replace(/^R\$\s*/, ''), 2) : '0.00'; };
+  const isMoney = (s: string) => MONEY.test(s.replace(/^R\$\s*/, ''));
+  /** valor de um total: abaixo do rótulo (padrão), no mesmo texto do rótulo ("TOTAL DA NOTA 291,50") ou à direita na mesma linha */
+  const moneyOf = (re: RegExp): string | null => {
+    const v = val(re, isMoney);
+    if (v) return fix(v.replace(/^R\$\s*/, ''), 2);
+    for (const list of [toks, ph]) {
+      for (const l of list.filter((t) => re.test(norm(t.s)))) {
+        const inl = l.s.match(/(?:R\$\s*)?(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})\s*$/);
+        if (inl) return fix(inl[1]!, 2);
+        const right = list.filter((t) => t.page === l.page && Math.abs(t.y - l.y) <= 2.5 && t.x > l.x + l.w - 1 && t.x < l.x + l.w + 160).sort((a, b) => a.x - b.x)[0];
+        if (right && isMoney(right.s)) return fix(right.s.replace(/^R\$\s*/, ''), 2);
+      }
+    }
+    return null;
+  };
+  const money = (re: RegExp) => moneyOf(re) ?? '0.00';
+  // nota: "VALOR TOTAL DA NOTA", "V. TOTAL DA NOTA", "VALOR TOTAL DA NF", "VL. TOTAL NF-E", "TOTAL DA NOTA"...
+  const INVOICE = /^(V\.?|VL\.?|VLR\.?|VALOR)?\s*(TOTAL|TOT\.?)\s*(DA\s*)?(NOTA|NF(-?E)?)\b(?!\s*E\b)/;
+  const PRODUCTS = /^(V\.?|VL\.?|VLR\.?|VALOR)?\s*(TOTAL|TOT\.?)\s*(DOS\s*)?PRODUTOS\b(?!\s*E\b)/;
+  let invoice = moneyOf(INVOICE);
+  // canhoto: "... EMISSÃO: 10/12/2026 VALOR TOTAL: R$ 291,50 ..."
+  if (!invoice) { const c = all.match(/VALOR TOTAL:?\s*R\$\s*(\d{1,3}(?:\.\d{3})*,\d{2}|\d+,\d{2})/i); if (c) invoice = fix(c[1]!, 2); }
   const totals = {
-    products: money(/^(V\. TOTAL PRODUTOS|VALOR TOTAL DOS PRODUTOS|V\. TOTAL DOS PRODUTOS)/),
+    products: moneyOf(PRODUCTS) ?? '0.00',
     discount: money(/^DESCONTO$/),
     freight: money(/^VALOR DO FRETE/),
     insurance: money(/^VALOR DO SEGURO/),
@@ -159,9 +210,16 @@ export async function parseDanfePdf(data: Uint8Array): Promise<NfeDoc & { danfe:
     st: money(/^(VALOR DO ICMS SUBST|VALOR DO ICMS ST$)/),
     ipi: money(/^(VALOR TOTAL IPI|VALOR DO IPI)$/),
     ii: money(/^(V\. IMP\. IMPORTACAO|VALOR DO II)/),
-    invoice: money(/^(V\. TOTAL DA NOTA|VALOR TOTAL DA NOTA)/),
+    invoice: invoice ?? '0.00',
   };
-  if (totals.invoice === '0.00') throw new Error('Valor total da nota não encontrado no PDF. Envie o XML da nota.');
+  if (totals.invoice === '0.00') throw new Error('Valor total da nota não encontrado no PDF. Envie o XML da nota (ou mande este PDF para o suporte ajustar a leitura deste modelo de DANFE).');
+  const c = (v: string) => Math.round(Number(v) * 100);
+  // total dos produtos não impresso de forma legível: usa a fórmula da NF-e (vNF = vProd − vDesc + vST + vFrete + vSeg + vOutro + vII + vIPI)
+  let productsDerived = false;
+  if (totals.products === '0.00') {
+    const p = c(totals.invoice) + c(totals.discount) - c(totals.st) - c(totals.freight) - c(totals.insurance) - c(totals.other) - c(totals.ii) - c(totals.ipi);
+    if (p > 0) { totals.products = (p / 100).toFixed(2); productsDerived = true; }
+  }
 
   // ---- duplicatas (quadro FATURA / DUPLICATA)
   const fatHead = findLabel(toks, /^FATURA/);
@@ -183,10 +241,30 @@ export async function parseDanfePdf(data: Uint8Array): Promise<NfeDoc & { danfe:
 
   // ---- itens
   const checks: string[] = [];
+  if (productsDerived) checks.push('O "valor total dos produtos" não foi lido no PDF: foi calculado pelo total da nota, frete, descontos e impostos — confira.');
   const items = readItems(toks, checks);
   if (!items.length) throw new Error('Não foi possível ler os itens da nota no PDF. Envie o XML da nota.');
-  const sumItems = items.reduce((s, i) => s + Math.round(Number(i.total) * 100), 0);
+  let sumItems = items.reduce((s, i) => s + Math.round(Number(i.total) * 100), 0);
   const declared = Math.round(Number(totals.products) * 100);
+  const discCents = Math.round(Number(totals.discount) * 100);
+  const tol = Math.max(2, items.length);
+  // Alguns emissores imprimem o "valor total" do item já líquido do desconto (soma dos itens = produtos − desconto).
+  // Nesse caso o valor bruto é quantidade × unitário e o desconto do item é a diferença.
+  if (declared && discCents > 0 && Math.abs(sumItems - declared) > tol && Math.abs(sumItems - (declared - discCents)) <= tol) {
+    const gross = items.map((i) => Math.round(Number(i.quantity) * Number(i.unitPrice) * 100));
+    const grossSum = gross.reduce((a, b) => a + b, 0);
+    if (items.every((i) => Number(i.unitPrice) > 0) && Math.abs(grossSum - declared) <= tol) {
+      items.forEach((it, k) => {
+        const net = Math.round(Number(it.total) * 100);
+        const g = gross[k] ?? net;
+        it.discount = ((g - net) / 100).toFixed(2);
+        it.total = (g / 100).toFixed(2);
+      });
+      for (let k = checks.length - 1; k >= 0; k--) if (/^Item \d+ .*≠/.test(checks[k] ?? '')) checks.splice(k, 1);
+      checks.push('No DANFE o valor de cada item está impresso já com o desconto: o sistema registrou o valor bruto (quantidade × unitário) e o desconto de cada item, conferindo com o total dos produtos e o desconto da nota.');
+      sumItems = grossSum;
+    }
+  }
   if (declared && Math.abs(sumItems - declared) > Math.max(2, items.length)) {
     throw new Error(`A soma dos itens lidos do PDF (R$ ${(sumItems / 100).toFixed(2).replace('.', ',')}) não bate com o valor total dos produtos da nota (R$ ${totals.products.replace('.', ',')}). O PDF não pôde ser lido com segurança — envie o XML da nota.`);
   }
@@ -257,7 +335,7 @@ function readItems(toks: Tok[], checks: string[]): NfeItem[] {
         const un = row.toks.find((t) => same(unC, t) && /^[A-Za-z][A-Za-z0-9]{0,5}$/.test(t.s))?.s ?? null;
         const disc = row.toks.find((t) => same(discC, t) && MONEY.test(t.s))?.s ?? null;
         cur = {
-          line: items.length + 1, supplierCode: code || String(items.length + 1), gtin: null, gtinRaw: null, description: desc,
+          line: items.length + 1, supplierCode: code || '', gtin: null, gtinRaw: null, description: desc,
           ncm, unit: (un ?? 'UN').toUpperCase(), quantity: fix(qty.s, 3), unitPrice: unitPrice ? fix(unitPrice.s, 4) : '0.0000', total: fix(total.s, 2),
           discount: disc ? fix(disc, 2) : '0.00', tribUnit: null, tribQuantity: null, _ok: true,
         };
@@ -267,7 +345,7 @@ function readItems(toks: Tok[], checks: string[]): NfeItem[] {
       // linhas seguintes do mesmo item: continuação da descrição, GTIN, [NCM ...], [UN], CFOP
       for (const t of row.toks) {
         const col = colOf(t);
-        const ncmTag = t.s.match(/^\[?NCM:?\s*(\d{8})\]?$/i);
+        const ncmTag = t.s.match(/^\[?NCM:?\s*(\d{8})\]?(?:\s*\[[^\]]*\])*$/i);
         const unTag = t.s.match(/^\[([A-Za-z]{1,6})\]$/);
         if (ncmTag) { cur.ncm = ncmTag[1]!; continue; }
         if (unTag) { cur.unit = unTag[1]!.toUpperCase(); continue; }
@@ -283,12 +361,19 @@ function readItems(toks: Tok[], checks: string[]): NfeItem[] {
   }
   // modelo IBS/CBS: o NCM aparece como "[NCM x]" (tratado acima); confere cada item
   return items.map((it, i) => {
-    const split = splitGtinFromDescription(it.description.replace(/\s+/g, ' ').trim());
+    let descText = it.description.replace(/\s+/g, ' ').trim();
+    let supplierCode = it.supplierCode;
+    // DANFE sem coluna "código": o código vem no começo da descrição ("24033 - PICOLÉ ...")
+    const cd = !supplierCode ? descText.match(/^([A-Z0-9][A-Z0-9./-]{0,19}) - (.+)$/i) : null;
+    if (cd?.[1] && cd[2]) { supplierCode = cd[1]; descText = cd[2]; }
+    descText = descText.replace(/\s+-$/, '');
+    if (!supplierCode) supplierCode = String(i + 1);
+    const split = splitGtinFromDescription(descText);
     const gtin = it.gtin ?? split.gtin;
     const q = Number(it.quantity); const u = Number(it.unitPrice); const t = Number(it.total);
     if (u > 0 && Math.abs(q * u - t) > Math.max(0.02, t * 0.005)) checks.push(`Item ${i + 1} (${split.description}): ${it.quantity} × ${it.unitPrice} ≠ ${it.total} — confira no PDF.`);
     const unitPrice = u > 0 ? it.unitPrice : q > 0 ? (t / q).toFixed(4) : '0.0000';
     const { _ok: _o, ...rest } = it as NfeItem & { _ok?: boolean };
-    return { ...rest, line: i + 1, description: split.description || `Item ${i + 1}`, gtin, gtinRaw: it.gtinRaw ?? (gtin && !it.gtin ? gtin : null), unitPrice };
+    return { ...rest, supplierCode, line: i + 1, description: split.description || `Item ${i + 1}`, gtin, gtinRaw: it.gtinRaw ?? (gtin && !it.gtin ? gtin : null), unitPrice };
   });
 }

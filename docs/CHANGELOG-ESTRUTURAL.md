@@ -1211,3 +1211,16 @@ com impacto e estratégia de preservação de dados.
 - **Registro:** observação do recebimento e auditoria `purchase.nfe_imported` com `source: 'pdf'` e o protocolo.
 - **Testes:** DANFEs **fictícios** gerados por `apps/api/test/fixtures/gerar-danfe-ficticio.cjs` (clássico, IBS/CBS,
   homologação e soma divergente). Nenhum PDF real vai para o repositório.
+
+## DANFE em PDF: modelo de várias folhas e item com desconto já abatido — sem migração (2026-12-20)
+- **Problema:** DANFE de NF-e da fábrica (4 folhas) era recusado com "Valor total da nota não encontrado no PDF": as folhas
+  1 a 3 imprimem os totais como `*****` e só a última traz os valores; o leitor olhava apenas a primeira ocorrência.
+- **Correções no `danfe.parser.ts`:** procura o rótulo em **todas as folhas** e só aceita valor monetário; rótulos com
+  palavras separadas são reunidos; protocolo com data `dd-mm-aaaa`; cidade no formato `BAIRRO - CIDADE/UF`; CEP `CEP: 00000000`;
+  código do produto no começo da descrição (`24033 - PICOLÉ ...`) quando não há coluna de código; `[NCM x] [cClassTrib y]`
+  num único texto.
+- **Valor do item líquido do desconto:** alguns emissores imprimem o "VLR TOTAL" do item já com o desconto (soma dos itens =
+  produtos − desconto). Só nesse caso, e só se quantidade × unitário somar exatamente o total dos produtos, o sistema
+  registra o valor bruto e o desconto de cada item (como no XML, `vProd`/`vDesc`) e avisa na prévia. Fora disso, a trava de
+  soma divergente continua recusando o PDF.
+- **Testes:** novo DANFE fictício `danfe-ficticio-fabrica.pdf` (2 folhas, `*****` na primeira, à vista, desconto nos itens).
