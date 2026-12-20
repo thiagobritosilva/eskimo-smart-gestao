@@ -6,6 +6,17 @@ import { fromCents, mulToCents, toCents } from '../../lib/money.js';
 import { insertProduct } from '../products/products.service.js';
 import type { Actor } from '../stock/stock.service.js';
 import { parseNfeXml, type NfeDoc, type NfeItem } from './nfe.parser.js';
+import { parseDanfePdf, type DanfeExtra } from './danfe.parser.js';
+
+/** Arquivo da nota: XML (preferido) ou PDF do DANFE em base64 (quando o fornecedor não mandou o XML). */
+export interface NfeSource { xml?: string | null; pdf?: string | null }
+async function readNfe(src: NfeSource): Promise<NfeDoc & { danfe?: DanfeExtra }> {
+  try {
+    if (src.xml) return parseNfeXml(src.xml);
+    if (src.pdf) return await parseDanfePdf(new Uint8Array(Buffer.from(src.pdf, 'base64')));
+  } catch (e) { throw Errors.badRequest((e as Error).message); }
+  throw Errors.badRequest('Anexe o XML ou o PDF (DANFE) da nota.');
+}
 import { receiveInDb } from './purchases.service.js';
 
 /**
@@ -103,13 +114,17 @@ function payablePlan(doc: NfeDoc) {
   return { source: doc.installments.length ? ('duplicatas_divergentes' as const) : ('a_vista' as const), installments: [{ dueDate: doc.installments[0]?.dueDate ?? issue, amount: doc.totals.invoice }] };
 }
 
-export async function previewNfe(actor: Actor, xml: string) {
+export async function previewNfe(actor: Actor, src: NfeSource) {
   need(actor);
-  let doc: NfeDoc;
-  try { doc = parseNfeXml(xml); } catch (e) { throw Errors.badRequest((e as Error).message); }
+  const doc = await readNfe(src);
   const db = getPool();
   const warnings: string[] = [];
-  if (!doc.authorized) warnings.push(`A nota não tem protocolo de autorização da SEFAZ (status ${doc.protocolStatus ?? 'ausente'}). Só importe nota autorizada — confira a chave no portal da NF-e.`);
+  if (doc.danfe) {
+    warnings.push('Nota lida do PDF (DANFE). O documento fiscal é o XML: confira os itens e valores com o PDF e peça o XML ao fornecedor para guardar (o destinatário deve manter o XML — Ajuste SINIEF 07/05). Confira também a chave no portal da NF-e.');
+    if (doc.danfe.homologation) warnings.push('O PDF é de nota emitida em HOMOLOGAÇÃO (sem valor fiscal): não pode ser importado.');
+    else if (!doc.danfe.protocol) warnings.push('O PDF não traz o protocolo de autorização de uso: não pode ser importado.');
+    warnings.push(...doc.danfe.checks);
+  } else if (!doc.authorized) warnings.push(`A nota não tem protocolo de autorização da SEFAZ (status ${doc.protocolStatus ?? 'ausente'}). Só importe nota autorizada — confira a chave no portal da NF-e.`);
   if (doc.model !== '55') warnings.push(`Documento modelo ${doc.model} (esperado: NF-e modelo 55).`);
   if (doc.type === '0') warnings.push('Nota de ENTRADA emitida pelo próprio fornecedor (tpNF=0): confira se é mesmo uma venda para a loja.');
   const own = await companyDocument(db);
@@ -142,6 +157,7 @@ export async function previewNfe(actor: Actor, xml: string) {
   const t = totalsOf(doc);
   return {
     accessKey: doc.accessKey, number: doc.number, series: doc.series, issuedAt: doc.issuedAt, operation: doc.operation, authorized: doc.authorized,
+    source: doc.danfe ? 'pdf' as const : 'xml' as const, protocol: doc.danfe?.protocol ?? null,
     supplier: { ...doc.supplier, existingId: supplier?.id ?? null, existingName: supplier?.name ?? null },
     alreadyImported: dup ? { receiptNumber: dup.number, receivedAt: dup.received_at } : null,
     totals: { ...doc.totals, otherCosts: fromCents(t.other) },
@@ -156,8 +172,7 @@ export async function previewNfe(actor: Actor, xml: string) {
   };
 }
 
-export interface NfeCommitInput {
-  xml: string;
+export interface NfeCommitInput extends NfeSource {
   /** createNew: cadastra produto novo mesmo que o sistema tenha reconhecido um existente (reconhecimento errado) */
   lines: { line: number; productId?: string | null; factor?: number | null; name?: string | null; salePrice?: string | null; createNew?: boolean | null }[];
   payable: { generate: true } | { generate: false; reason: string };
@@ -166,9 +181,8 @@ export interface NfeCommitInput {
 
 export async function commitNfe(actor: Actor, input: NfeCommitInput) {
   need(actor);
-  let doc: NfeDoc;
-  try { doc = parseNfeXml(input.xml); } catch (e) { throw Errors.badRequest((e as Error).message); }
-  if (!doc.authorized) throw Errors.businessRule('Nota sem autorização da SEFAZ: não pode ser importada.');
+  const doc = await readNfe(input);
+  if (!doc.authorized) throw Errors.businessRule(doc.danfe?.homologation ? 'Nota de homologação (sem valor fiscal): não pode ser importada.' : 'Nota sem autorização da SEFAZ: não pode ser importada.');
   const idemBase = `nfe:${doc.accessKey}`;
   return withTransaction(async (db) => {
     const dup = (await db.query<{ id: string; number: string }>(
@@ -286,14 +300,14 @@ export async function commitNfe(actor: Actor, input: NfeCommitInput) {
       invoiceNumber: doc.number, invoiceSeries: doc.series, invoiceKey: doc.accessKey, invoiceDate: issueDate,
       toLocationId: input.toLocationId ?? null,
       freight: fromCents(t.freight), otherCosts: fromCents(other), discount: fromCents(discount), invoiceAmount: fromCents(t.invoice),
-      notes: `Importado do XML da NF-e${Math.abs(diff) > 100 ? ` · diferença de R$ ${fromCents(Math.abs(diff))} entre itens e total da nota lançada em ${diff > 0 ? 'outros custos' : 'desconto'}` : ''}`,
+      notes: `Importado do ${doc.danfe ? `PDF (DANFE) da NF-e — protocolo ${doc.danfe.protocol}` : 'XML da NF-e'}${Math.abs(diff) > 100 ? ` · diferença de R$ ${fromCents(Math.abs(diff))} entre itens e total da nota lançada em ${diff > 0 ? 'outros custos' : 'desconto'}` : ''}`,
       idempotencyKey: idem,
       lines: finalLines.map((l, i) => ({ orderLineId: olIds[i]!, quantity: l.quantity, unitPrice: l.unitCost })),
       payable: input.payable.generate ? { generate: true, installments: plan.installments } : { generate: false, reason: input.payable.reason },
     });
     await writeAudit(db, actor.audit, {
       action: 'purchase.nfe_imported', entity: 'purchase_receipt', entityId: r.id,
-      metadata: { accessKey: doc.accessKey, number: doc.number, supplier: supplier.name, supplierCreated, items: doc.items.length, productsCreated: created.length, withoutGtin: created.filter((c) => !c.gtin).length, roundingAdjust: fromCents(Math.abs(diff)) },
+      metadata: { source: doc.danfe ? 'pdf' : 'xml', protocol: doc.danfe?.protocol ?? undefined, accessKey: doc.accessKey, number: doc.number, supplier: supplier.name, supplierCreated, items: doc.items.length, productsCreated: created.length, withoutGtin: created.filter((c) => !c.gtin).length, roundingAdjust: fromCents(Math.abs(diff)) },
     });
     return {
       duplicate: false, receiptId: r.id, receiptNumber: r.number, orderNumber: ord[0]!.number, titleId: r.titleId,

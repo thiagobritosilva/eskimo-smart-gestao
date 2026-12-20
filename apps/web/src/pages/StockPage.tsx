@@ -243,7 +243,7 @@ export function StockPage() {
         subtitle="Visão consolidada de todas as localizações. Toda movimentação fica registrada e é corrigida apenas por estorno."
         actions={
           <>
-            {can('purchases.manage') && <Link to="/compras?importar=nfe" className="btn-secondary"><FileCode2 className="h-4 w-4" /> Chegou mercadoria: NF-e (XML)</Link>}
+            {can('purchases.manage') && <Link to="/compras?importar=nfe" className="btn-secondary"><FileCode2 className="h-4 w-4" /> Chegou mercadoria: NF-e (XML ou PDF)</Link>}
             {can('products.manage') && can('stock.adjust') && <button className="btn-secondary" onClick={() => setImporting(true)}><FileText className="h-4 w-4" /> Importar inventário (PDF/planilha)</button>}
             {isOwner && <button className="btn-secondary" onClick={() => setCostOut(true)}><Tag className="h-4 w-4" /> Baixa a preço de custo</button>}
             {canMove && <button className="btn-primary" onClick={() => setCreating(true)}><Plus className="h-4 w-4" /> Nova movimentação</button>}

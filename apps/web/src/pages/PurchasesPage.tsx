@@ -332,7 +332,7 @@ export function PurchasesPage() {
   return (
     <>
       <PageHeader title="Compras e fornecedores" subtitle="O recebimento da nota dá entrada no estoque e gera a conta a pagar numa só operação, sem duplicidade."
-        actions={can('purchases.manage') ? <button className="btn-primary" onClick={() => setNfe(true)}><FileCode2 className="h-4 w-4" /> Entrada por NF-e (XML)</button> : undefined} />
+        actions={can('purchases.manage') ? <button className="btn-primary" onClick={() => setNfe(true)}><FileCode2 className="h-4 w-4" /> Entrada por NF-e (XML ou PDF)</button> : undefined} />
       <Modal open={nfe} size="xl" title="Entrada de mercadoria pela NF-e" onClose={() => setNfe(false)}>{nfe && <NfeImport onClose={() => setNfe(false)} />}</Modal>
       <div className="mb-5 flex gap-1 overflow-x-auto border-b border-slate-200">
         {TABS.map(([k, label]) => (

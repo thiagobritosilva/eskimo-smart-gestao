@@ -411,7 +411,7 @@ export function StockHubPage() {
             <button className="btn-secondary text-orange-700" onClick={() => setTab('reposicao')}><ClipboardList className="h-4 w-4" /> Relatório de reposição</button>
             {can('stock.move') && <button className="btn-secondary text-emerald-700" onClick={() => setDialog({ kind: 'in' })}><Plus className="h-4 w-4" /> Entrada</button>}
             {(can('stock.loss') || can('stock.move')) && <button className="btn-secondary text-red-700" onClick={() => setDialog({ kind: 'out' })}><Minus className="h-4 w-4" /> Saída</button>}
-            {can('purchases.manage') && <Link to="/compras?importar=nfe" className="btn-secondary"><FileCode2 className="h-4 w-4" /> Chegou NF-e (XML)</Link>}
+            {can('purchases.manage') && <Link to="/compras?importar=nfe" className="btn-secondary"><FileCode2 className="h-4 w-4" /> Chegou NF-e (XML ou PDF)</Link>}
             {can('products.manage') && <button className="btn-primary" onClick={() => setDialog({ kind: 'new' })}><Plus className="h-4 w-4" /> Novo produto</button>}
             {menu.some((m) => m[3]) && (
               <div className="relative">
@@ -448,7 +448,7 @@ export function StockHubPage() {
       <Modal open={dialog?.kind === 'in'} title={dialog?.kind === 'in' && dialog.product ? `Entrada — ${dialog.product.name}` : 'Entrada de estoque'} onClose={close} size="lg">
         {dialog?.kind === 'in' && (
           <>
-            <p className="mb-3 text-sm text-slate-500">Compra (com ou sem nota), devolução de cliente ou estoque inicial. Mercadoria com NF-e: prefira <b>Chegou NF-e (XML)</b>. Achou produto a mais na contagem? Use <b>Corrigir</b> na linha do produto.</p>
+            <p className="mb-3 text-sm text-slate-500">Compra (com ou sem nota), devolução de cliente ou estoque inicial. Mercadoria com NF-e: prefira <b>Chegou NF-e (XML ou PDF)</b>. Achou produto a mais na contagem? Use <b>Corrigir</b> na linha do produto.</p>
             <MovementForm key={dialog.product?.id ?? 'x'} allowedTypes={IN_TYPES} defaultProductId={dialog.product?.id} onDone={() => { close(); setMsg('Entrada registrada.'); }} />
           </>
         )}

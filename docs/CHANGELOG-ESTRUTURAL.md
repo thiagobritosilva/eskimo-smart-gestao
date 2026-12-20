@@ -1196,3 +1196,18 @@ com impacto e estratégia de preservação de dados.
 - **Termo de locação:** botão no recibo e em Vendas › "Termo CARR-xx" — mesmo modelo de Vendas a clientes (com 1 sombrite e
   1 base do sombrite), vinculado à venda do caixa, com o pagamento do aluguel descrito.
 - **Cancelamento da venda (Proprietário):** estorna o recebimento do aluguel, cancela a conta e cancela a reserva do carrinho.
+
+## Entrada de NF-e também pelo PDF (DANFE) — sem migração (2026-12-20)
+- **O quê:** a entrada de mercadoria por NF-e aceita, além do XML, o **PDF do DANFE** (`POST /purchases/nfe/preview|commit`
+  com `pdf` em base64 no lugar de `xml`; um dos dois). Leitor novo `danfe.parser.ts` (pdfjs, já usado no inventário em PDF),
+  para o modelo clássico em colunas e o modelo novo com IBS/CBS.
+- **Conferências (nada é inventado):** número, série, modelo e CNPJ do emitente vêm da **chave de acesso** (dígito
+  verificador conferido); exige o **protocolo de autorização** impresso; PDF de **homologação/"sem valor fiscal"** é recusado;
+  cada item confere quantidade × valor unitário; a **soma dos itens tem de bater com o valor total dos produtos** — se não
+  bater, o PDF é recusado e o sistema pede o XML. Mesma trava de nota já importada (pela chave), com o XML ou com o PDF.
+- **Limites do PDF:** o DANFE costuma não trazer o GTIN de todos os itens; esses itens são reconhecidos pelo código do
+  fornecedor (notas anteriores) ou cadastrados com aviso de "sem GTIN". A tela avisa que o documento fiscal é o XML e que o
+  destinatário deve guardá-lo (Ajuste SINIEF 07/05), e marca a nota como "lida do PDF (DANFE)" com o protocolo.
+- **Registro:** observação do recebimento e auditoria `purchase.nfe_imported` com `source: 'pdf'` e o protocolo.
+- **Testes:** DANFEs **fictícios** gerados por `apps/api/test/fixtures/gerar-danfe-ficticio.cjs` (clássico, IBS/CBS,
+  homologação e soma divergente). Nenhum PDF real vai para o repositório.

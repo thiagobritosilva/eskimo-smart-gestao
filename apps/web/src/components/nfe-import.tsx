@@ -15,6 +15,7 @@ interface Line {
   match: { by: 'gtin' | 'codigo_fornecedor' | 'codigo_interno'; product: Prod } | null; warnings: string[];
 }
 interface Preview {
+  source?: 'xml' | 'pdf'; protocol?: string | null;
   accessKey: string; number: string; series: string | null; issuedAt: string; operation: string | null; authorized: boolean;
   supplier: { document: string; name: string; tradeName: string | null; city: string | null; state: string | null; existingId: string | null; existingName: string | null };
   alreadyImported: { receiptNumber: string; receivedAt: string } | null;
@@ -28,11 +29,23 @@ interface Decision { mode: 'auto' | 'vincular' | 'novo'; productId: string; fact
 const BY: Record<string, string> = { gtin: 'pelo GTIN', codigo_fornecedor: 'pelo código do fornecedor (nota anterior)', codigo_interno: 'pelo código interno' };
 const qtyBR = (v: number) => v.toLocaleString('pt-BR', { maximumFractionDigits: 3 });
 
-/** Entrada de mercadoria: anexar o XML da NF-e do fornecedor. */
+/** Lê o arquivo escolhido: XML como texto; PDF (DANFE) em base64. */
+async function readNoteFile(f: File): Promise<{ xml: string } | { pdf: string }> {
+  const head = new Uint8Array(await f.slice(0, 5).arrayBuffer());
+  const isPdf = head[0] === 0x25 && head[1] === 0x50 && head[2] === 0x44 && head[3] === 0x46; // %PDF
+  if (!isPdf) return { xml: await f.text() };
+  if (f.size > 10 * 1024 * 1024) throw new Error('PDF muito grande (máx. 10 MB).');
+  const bytes = new Uint8Array(await f.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return { pdf: btoa(bin) };
+}
+
+/** Entrada de mercadoria: anexar o XML (ou, na falta dele, o PDF/DANFE) da NF-e do fornecedor. */
 export function NfeImport({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const products = useActiveProducts();
-  const [xml, setXml] = useState<string | null>(null);
+  const [file, setFile] = useState<{ xml: string } | { pdf: string } | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [dec, setDec] = useState<Record<number, Decision>>({});
   const [payable, setPayable] = useState(true);
@@ -48,18 +61,18 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
 
   const load = useMutation({
     mutationFn: async (f: File) => {
-      const text = await f.text();
-      const p = await api.post<Preview>('/purchases/nfe/preview', { xml: text });
-      return { text, p };
+      const src = await readNoteFile(f);
+      const p = await api.post<Preview>('/purchases/nfe/preview', src);
+      return { src, p };
     },
-    onSuccess: ({ text, p }) => {
-      setXml(text); setPreview(p);
+    onSuccess: ({ src, p }) => {
+      setFile(src); setPreview(p);
       setDec(Object.fromEntries(p.lines.map((l) => [l.line, { mode: 'auto', productId: '', factor: String(l.factor), salePrice: '' }])));
     },
   });
   const commit = useMutation({
     mutationFn: () => api.post<Result>('/purchases/nfe/commit', {
-      xml,
+      ...file,
       lines: preview!.lines.map((l) => {
         const d = dec[l.line]!;
         return {
@@ -103,13 +116,14 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
   if (!preview) {
     return (
       <div className="space-y-4">
-        <p className="text-sm text-slate-600">Anexe o <strong>arquivo XML da NF-e</strong> que o fornecedor enviou (normalmente por e-mail, junto com o PDF). O sistema lê a nota, reconhece os produtos pelo código de barras (GTIN), cadastra os que faltam e lança a entrada no estoque e a conta a pagar.</p>
-        <Alert kind="info">O <strong>PDF (DANFE)</strong> não serve para importar: ele é só a representação impressa. Se o fornecedor não mandou o XML, peça a ele — é obrigação dele enviar ao destinatário.</Alert>
+        <p className="text-sm text-slate-600">Anexe o <strong>XML</strong> ou o <strong>PDF (DANFE)</strong> da NF-e que o fornecedor enviou. O sistema lê a nota, reconhece os produtos (código de barras ou código do fornecedor), cadastra os que faltam e lança a entrada no estoque e a conta a pagar.</p>
+        <Alert kind="info">Prefira o <strong>XML</strong>: é o documento fiscal e traz todos os dados. O <strong>PDF</strong> também é aceito — o sistema confere a chave de acesso, o protocolo de autorização e se a soma dos itens bate com o total da nota (se não bater, recusa). Mesmo assim, peça o XML ao fornecedor para guardar.</Alert>
         {load.error && <Alert>{errorMessage(load.error)}</Alert>}
         <label className={clsx('flex cursor-pointer flex-col items-center gap-2 rounded-xl border-2 border-dashed border-slate-300 p-8 text-slate-500 hover:border-brand-400', load.isPending && 'opacity-50')}>
           {load.isPending ? <Spinner /> : <Upload className="h-8 w-8" />}
-          <span className="font-medium">Escolher o XML da nota</span>
-          <input type="file" accept=".xml,text/xml,application/xml" className="hidden" onChange={(e) => e.target.files?.[0] && load.mutate(e.target.files[0])} />
+"          <span className="font-medium">Escolher o XML ou o PDF da nota</span>
+          <span className="text-xs">.xml ou .pdf (DANFE)</span>
+          <input type="file" accept=".xml,text/xml,application/xml,.pdf,application/pdf" className="hidden" onChange={(e) => e.target.files?.[0] && load.mutate(e.target.files[0])} />
         </label>
       </div>
     );
@@ -121,7 +135,8 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-3">
-        <div><div className="text-xs text-slate-500">Nota</div><div className="font-semibold"><FileCode2 className="mr-1 inline h-4 w-4" />NF-e {p.number}{p.series ? `/${p.series}` : ''} · {formatDate(p.issuedAt.slice(0, 10))}</div><div className="text-xs text-slate-500">{p.operation}</div></div>
+        <div><div className="text-xs text-slate-500">Nota</div><div className="font-semibold"><FileCode2 className="mr-1 inline h-4 w-4" />NF-e {p.number}{p.series ? `/${p.series}` : ''} · {formatDate(p.issuedAt.slice(0, 10))}</div>
+          {p.source === 'pdf' && <div className="mt-0.5 inline-block rounded bg-amber-100 px-1.5 text-[11px] font-semibold text-amber-900">lida do PDF (DANFE){p.protocol ? ` · protocolo ${p.protocol}` : ''}</div>}<div className="text-xs text-slate-500">{p.operation}</div></div>
         <div><div className="text-xs text-slate-500">Fornecedor</div><div className="font-semibold">{p.supplier.tradeName || p.supplier.name}</div>
           <div className="text-xs text-slate-500">{p.supplier.document} · {p.supplier.existingId ? 'já cadastrado' : <span className="text-amber-700">será cadastrado</span>}</div></div>
         <div><div className="text-xs text-slate-500">Total da nota</div><div className="text-lg font-bold">{formatMoney(p.totals.invoice)}</div>
@@ -226,7 +241,7 @@ export function NfeImport({ onClose }: { onClose: () => void }) {
 
       {commit.error && <Alert>{errorMessage(commit.error)}</Alert>}
       <div className="flex justify-end gap-2">
-        <button className="btn-secondary" onClick={() => { setPreview(null); setXml(null); }}>Escolher outro arquivo</button>
+        <button className="btn-secondary" onClick={() => { setPreview(null); setFile(null); }}>Escolher outro arquivo</button>
         <button className="btn-primary" disabled={blocked || commit.isPending || missingLink || !toLocationId || (!payable && reason.trim().length < 3)} onClick={() => commit.mutate()}>
           {commit.isPending ? 'Lançando…' : 'Confirmar entrada'}
         </button>

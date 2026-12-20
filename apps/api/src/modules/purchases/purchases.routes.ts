@@ -159,13 +159,16 @@ export async function purchasesRoutes(app: FastifyInstance) {
   // ----- Apoio à decisão -----
   // entrada de mercadoria pelo XML da NF-e do fornecedor
   const nfeMan = requirePermission('purchases.manage');
-  app.post('/purchases/nfe/preview', { preHandler: nfeMan, bodyLimit: 10 * 1024 * 1024 }, async (req) => {
-    const b = parse(z.object({ xml: z.string().min(50, 'Arquivo vazio.') }), req.body);
-    return previewNfe(actorOf(req), b.xml);
+  // XML (preferido) ou PDF do DANFE em base64
+  const nfeFile = { xml: z.string().min(50, 'Arquivo vazio.').nullable().optional(), pdf: z.string().min(100, 'Arquivo vazio.').max(14_000_000, 'PDF muito grande (máx. 10 MB).').nullable().optional() };
+  const oneFile = (b: { xml?: string | null; pdf?: string | null }) => !!b.xml !== !!b.pdf;
+  app.post('/purchases/nfe/preview', { preHandler: nfeMan, bodyLimit: 15 * 1024 * 1024 }, async (req) => {
+    const b = parse(z.object(nfeFile).refine(oneFile, 'Anexe o XML ou o PDF da nota.'), req.body);
+    return previewNfe(actorOf(req), b);
   });
-  app.post('/purchases/nfe/commit', { preHandler: nfeMan, bodyLimit: 10 * 1024 * 1024 }, async (req, reply) => {
+  app.post('/purchases/nfe/commit', { preHandler: nfeMan, bodyLimit: 15 * 1024 * 1024 }, async (req, reply) => {
     const b = parse(z.object({
-      xml: z.string().min(50),
+      ...nfeFile,
       toLocationId: uuidSchema.nullable().optional(),
       lines: z.array(z.object({
         line: z.number().int().positive(), productId: uuidSchema.nullable().optional(),
@@ -174,7 +177,7 @@ export async function purchasesRoutes(app: FastifyInstance) {
         createNew: z.boolean().nullable().optional(),
       })).max(2000).default([]),
       payable: z.union([z.object({ generate: z.literal(true) }), z.object({ generate: z.literal(false), reason: z.string().trim().min(3, 'Informe o motivo.') })]),
-    }), req.body);
+    }).refine(oneFile, 'Anexe o XML ou o PDF da nota.'), req.body);
     const r = await commitNfe(actorOf(req), b);
     reply.code(r.duplicate ? 200 : 201);
     return r;
