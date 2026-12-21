@@ -168,7 +168,7 @@ function ProductStockTable() {
               {data.map((r) => (
                 <tr key={r.product_id} className={clsx(r.below_min && 'bg-red-50/50')}>
                   <td className="td"><div className="font-medium">{r.product_name}</div><div className="text-xs text-slate-500"><span className="font-mono">{r.internal_code}</span>{r.category_name && ` · ${r.category_name}`}</div></td>
-                  <td className="td text-right font-semibold tabular-nums">{formatQty(r.quantity, r.unit_code)}</td>
+                  <td className={clsx('td text-right font-semibold tabular-nums', Number(r.quantity) < 0 && 'text-red-700')}>{formatQty(r.quantity, r.unit_code)}</td>
                   <td className={clsx('td text-right tabular-nums', r.below_min && 'font-semibold text-red-700')}>{r.min_stock ? formatQty(r.min_stock) : '—'}</td>
                   <td className="td text-right">{r.locations_count}</td>
                   <td className="td whitespace-nowrap">
@@ -216,7 +216,7 @@ export function ExpiringTable() {
                   <td className="td whitespace-nowrap"><div className="font-medium">{formatDate(r.expiry_date)}</div><div className={clsx('text-xs', r.days_to_expiry < 0 ? 'text-red-700' : 'text-amber-700')}>{r.days_to_expiry < 0 ? `vencido há ${-r.days_to_expiry} dia(s)` : r.days_to_expiry === 0 ? 'vence hoje' : `em ${r.days_to_expiry} dia(s)`}</div></td>
                   <td className="td">{r.product_name}<div className="text-xs text-slate-500">{r.internal_code}{r.lot_code && ` · lote ${r.lot_code}`}</div></td>
                   <td className="td">{r.location_name}</td>
-                  <td className="td text-right tabular-nums">{formatQty(r.quantity)}</td>
+                  <td className={clsx('td text-right tabular-nums', Number(r.quantity) < 0 && 'text-red-700')}>{formatQty(r.quantity)}</td>
                 </tr>
               ))}
             </tbody>

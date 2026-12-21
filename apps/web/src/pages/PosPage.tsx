@@ -537,7 +537,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
     if (order) return setMsg({ kind: 'error', text: `Pedido nº ${order.number} carregado: os itens são os do pedido aprovado. Para mudar, cancele o pedido e faça outro (ou limpe a venda).` });
     if (!p.is_active) return setMsg({ kind: 'error', text: `"${p.name}" está inativo.` });
     if (!p.sale_price || Number(p.sale_price) <= 0) return setMsg({ kind: 'error', text: `"${p.name}" está sem preço de venda. Cadastre o preço em Produtos.` });
-    setMsg(Number(p.stock) < qty ? { kind: 'warning', text: `Atenção: o sistema mostra ${formatQty(p.stock)} de "${p.name}" em estoque.` } : null);
+    setMsg(Number(p.stock) < qty ? { kind: 'warning', text: `Atenção: o sistema mostra ${formatQty(p.stock)} de "${p.name}" em estoque. A venda passa normalmente e o estoque fica negativo até a entrada da nota.` } : null);
     if (ownerDisc && !(p.id in ownerDisc.costs)) {
       void api.post<Record<string, string | null>>(`/pos/terminals/${terminalId}/owner-discount/${ownerDisc.authorizationId}/costs`, { productIds: [p.id] })
         .then((c) => setOwnerDisc((o) => (o ? { ...o, costs: { ...o.costs, ...c } } : o)))

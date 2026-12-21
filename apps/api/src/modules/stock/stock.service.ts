@@ -7,7 +7,9 @@ import { Errors } from '../../lib/errors.js';
  *
  * Garantias:
  *  - movimentos e linhas são imutáveis (trigger no banco); correção = estorno;
- *  - saldo nunca negativo (CHECK no banco + validação com mensagem amigável);
+ *  - saldo nunca negativo (CHECK no banco + validação com mensagem amigável) — exceção única: venda do caixa sem saldo
+ *    (a NF-e de entrada ainda não foi lançada) baixa mesmo assim e deixa o saldo SEM LOTE negativo; a entrada seguinte
+ *    o regulariza. Transferência, perda, ajuste e lançamento manual continuam bloqueados sem saldo;
  *  - idempotência por `idempotencyKey` (repetir a mesma operação não duplica);
  *  - produtos com validade: entradas exigem data; saídas consomem primeiro o que vence antes (FEFO);
  *  - custo médio ponderado recalculado em entradas com custo e em seus estornos, com histórico;
@@ -68,6 +70,8 @@ export interface LineInput {
   lotCode?: string | null;
   /** Saídas: lote específico (senão FEFO). */
   lotId?: string | null;
+  /** Só venda do caixa, lançada pelo sistema: o que faltar de saldo sai assim mesmo (saldo negativo). */
+  allowNegative?: boolean;
 }
 
 export interface MovementInput {
@@ -114,6 +118,8 @@ interface ResolvedLine {
   quantity: string;
   unitCost: string | null;
   costEntry: boolean;
+  /** parte da saída sem saldo (deixa o saldo negativo) */
+  negative?: boolean;
 }
 
 type Db = pg.PoolClient;
@@ -162,7 +168,11 @@ async function getOrCreateLot(db: Db, productId: string, expiryDate: string, lot
   return rows[0]!.id;
 }
 
-/** Distribui uma saída entre lotes (FEFO) ou usa o saldo sem lote. Trava as linhas de saldo. */
+/**
+ * Distribui uma saída entre lotes (FEFO) ou usa o saldo sem lote. Trava as linhas de saldo.
+ * O disponível é o saldo LÍQUIDO do local (um saldo negativo sem lote desconta dos lotes positivos).
+ * `allowNegative` (venda do caixa): o que faltar sai do saldo sem lote, que fica negativo.
+ */
 async function allocateOut(
   db: Db,
   product: ProductRow,
@@ -170,42 +180,42 @@ async function allocateOut(
   locationName: string,
   quantity: string,
   lotId?: string | null,
-): Promise<{ lotId: string | null; quantity: string }[]> {
+  allowNegative = false,
+): Promise<{ lotId: string | null; quantity: string; negative?: boolean }[]> {
   const { rows } = await db.query<{ lot_id: string | null; available: string }>(
     `SELECT b.lot_id, (b.quantity - b.reserved_qty)::text AS available
      FROM stock_balances b LEFT JOIN lots l ON l.id = b.lot_id
-     WHERE b.product_id = $1 AND b.location_id = $2 AND b.quantity > b.reserved_qty
+     WHERE b.product_id = $1 AND b.location_id = $2
        AND ($3::uuid IS NULL OR b.lot_id = $3)
      ORDER BY l.expiry_date NULLS LAST, l.created_at
      FOR UPDATE OF b`,
     [product.id, locationId, lotId ?? null],
   );
-  const { rows: tot } = await db.query<{ total: string; need_more: boolean }>(
-    `SELECT coalesce(sum(x), 0)::text AS total, coalesce(sum(x), 0) < $2::numeric AS need_more
-     FROM unnest($1::numeric[]) x`,
-    [rows.map((r) => r.available), quantity],
-  );
-  if (tot[0]!.need_more) {
+  const milli = (v: string) => Math.round(Number(v) * 1000);
+  const fmt = (m: number) => (m / 1000).toFixed(3);
+  const need = milli(quantity);
+  const net = rows.reduce((t, r) => t + milli(r.available), 0);
+  if (net < need && !allowNegative) {
     throw Errors.businessRule(
-      `Saldo insuficiente de "${product.name}" em ${locationName}: disponível ${Number(tot[0]!.total).toLocaleString('pt-BR')}, solicitado ${Number(quantity).toLocaleString('pt-BR')}.`,
+      `Saldo insuficiente de "${product.name}" em ${locationName}: disponível ${(Math.max(net, 0) / 1000).toLocaleString('pt-BR')}, solicitado ${Number(quantity).toLocaleString('pt-BR')}.`,
     );
   }
-  const result: { lotId: string | null; quantity: string }[] = [];
-  let remaining = quantity;
+  const result: { lotId: string | null; quantity: string; negative?: boolean }[] = [];
+  let remaining = Math.min(need, Math.max(net, 0));
   for (const r of rows) {
-    if ((await numCmp(db, remaining, '0')) <= 0) break;
-    const { rows: take } = await db.query<{ take: string; rest: string }>(
-      `SELECT least($1::numeric, $2::numeric)::text AS take, ($1::numeric - least($1::numeric, $2::numeric))::text AS rest`,
-      [remaining, r.available],
-    );
-    result.push({ lotId: r.lot_id, quantity: take[0]!.take });
-    remaining = take[0]!.rest;
+    if (remaining <= 0) break;
+    const take = Math.min(remaining, milli(r.available));
+    if (take <= 0) continue;
+    result.push({ lotId: r.lot_id, quantity: fmt(take) });
+    remaining -= take;
   }
+  const short = need - result.reduce((t, x) => t + milli(x.quantity), 0);
+  if (short > 0) result.push({ lotId: null, quantity: fmt(short), negative: true });
   return result;
 }
 
-async function applyBalance(db: Db, productId: string, locationId: string, lotId: string | null, delta: string) {
-  if (delta.startsWith('-')) {
+async function applyBalance(db: Db, productId: string, locationId: string, lotId: string | null, delta: string, allowNegative = false) {
+  if (delta.startsWith('-') && !allowNegative) {
     // Baixa: UPDATE (o CHECK do banco ainda impede saldo negativo como última barreira).
     const res = await db.query(
       `UPDATE stock_balances SET quantity = quantity - $4::numeric, updated_at = now()
@@ -216,6 +226,7 @@ async function applyBalance(db: Db, productId: string, locationId: string, lotId
     if (res.rowCount !== 1) throw Errors.businessRule('Saldo insuficiente para concluir a movimentação.');
     return;
   }
+  // entrada (ou baixa sem saldo da venda do caixa, com delta negativo): soma no saldo, criando a linha se preciso
   await db.query(
     `INSERT INTO stock_balances (product_id, location_id, lot_id, quantity)
      VALUES ($1, $2, $3, $4::numeric)
@@ -373,9 +384,11 @@ export async function createMovement(
 
     if (l.fromLocationId) {
       const loc = locations.get(l.fromLocationId)!;
-      const parts = await allocateOut(db, p, l.fromLocationId, loc.name, l.quantity, l.lotId);
+      const negOk = !!l.allowNegative && !!opts.skipPermission && input.type === 'saida_venda' && !l.toLocationId;
+      const parts = await allocateOut(db, p, l.fromLocationId, loc.name, l.quantity, l.lotId, negOk);
       for (const part of parts) {
         resolved.push({
+          negative: part.negative,
           productId: p.id,
           lotId: part.lotId,
           from: l.fromLocationId,
@@ -406,7 +419,7 @@ export async function createMovement(
   for (const r of resolved) {
     const p = products.get(r.productId)!;
     if (r.costEntry) await updateAvgCost(db, p, header.id, r.quantity, r.unitCost!, 1);
-    if (r.from) await applyBalance(db, r.productId, r.from, r.lotId, `-${r.quantity}`);
+    if (r.from) await applyBalance(db, r.productId, r.from, r.lotId, `-${r.quantity}`, r.negative);
     if (r.to) await applyBalance(db, r.productId, r.to, r.lotId, r.quantity);
     await db.query(
       `INSERT INTO stock_movement_lines (movement_id, product_id, lot_id, from_location_id, to_location_id, quantity, unit_cost)

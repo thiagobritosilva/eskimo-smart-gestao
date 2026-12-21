@@ -75,7 +75,7 @@ export async function getCount(id: string, showSystemQty: boolean, db: pg.Pool |
     `SELECT p.id AS product_id, p.internal_code, p.name AS product_name, p.unit_code, p.tracks_expiry,
             sum(b.quantity)::text AS system_qty
      FROM stock_balances b JOIN products p ON p.id = b.product_id
-     WHERE b.location_id = $1 AND b.quantity > 0 GROUP BY p.id ORDER BY p.name`,
+     WHERE b.location_id = $1 AND b.quantity <> 0 GROUP BY p.id HAVING sum(b.quantity) <> 0 ORDER BY p.name`,
     [count.location_id],
   );
   const hideOpen = (r: Record<string, unknown>) => {
@@ -168,8 +168,8 @@ export async function finalizeCount(actor: Actor, id: string, zeroMissing: boole
       await db.query(
         `INSERT INTO inventory_count_lines (count_id, product_id, counted_qty, counted_by)
          SELECT $1, b.product_id, 0, $3 FROM stock_balances b
-         WHERE b.location_id = $2 AND b.quantity > 0
-         GROUP BY b.product_id
+         WHERE b.location_id = $2 AND b.quantity <> 0
+         GROUP BY b.product_id HAVING sum(b.quantity) <> 0
          ON CONFLICT (count_id, product_id) DO NOTHING`,
         [id, c.location_id, actor.userId],
       );

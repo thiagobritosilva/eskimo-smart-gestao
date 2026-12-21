@@ -283,7 +283,8 @@ export async function allocateSale(db: Db, actor: Actor, saleId: string): Promis
   }
 
   // Distribui pela ordem de prioridade das localizações da regra
-  const lines: { productId: string; quantity: string; fromLocationId: string }[] = [];
+  const lines: { productId: string; quantity: string; fromLocationId: string; allowNegative?: boolean }[] = [];
+  const negatives: string[] = [];
   for (const [productId, n] of needByProduct) {
     // "estoque central" = total dos freezers: sai dos freezers e, por último, do saldo antigo do central
     n.locations = await expandCentral(db, n.locations);
@@ -302,6 +303,17 @@ export async function allocateSale(db: Db, actor: Actor, saleId: string): Promis
         remaining -= take;
       }
     }
+    // Venda do caixa: o cliente já levou o produto — a baixa acontece mesmo sem saldo (a NF-e de entrada ainda não foi
+    // lançada) e o saldo fica NEGATIVO no estoque central (ou, sem ele na regra, no 1º local); a entrada da nota regulariza.
+    if (remaining > 0 && sale.document_model === 'CAIXA' && n.locations[0]) {
+      const centralIds = (await db.query<{ id: string }>(`SELECT id FROM locations WHERE kind = 'central'`)).rows.map((r) => r.id);
+      const loc = n.locations.find((l) => centralIds.includes(l)) ?? n.locations[0];
+      const same = lines.find((l) => l.productId === productId && l.fromLocationId === loc);
+      if (same) { same.quantity = ((Math.round(Number(same.quantity) * 1000) + remaining) / 1000).toFixed(3); same.allowNegative = true; }
+      else lines.push({ productId, quantity: (remaining / 1000).toFixed(3), fromLocationId: loc, allowNegative: true });
+      negatives.push(`${n.name}: ${(remaining / 1000).toLocaleString('pt-BR')}`);
+      remaining = 0;
+    }
     if (remaining > 0) {
       await openIssue(db, sale.connector_id, saleId, 'estoque_insuficiente', `${docLabel}: saldo insuficiente de "${n.name}" nas localizações da regra (faltam ${(remaining / 1000).toLocaleString('pt-BR')}).`, `estoque:${saleId}`);
       await setPending(db, saleId, `Saldo insuficiente de "${n.name}" nas localizações da regra.`);
@@ -315,7 +327,7 @@ export async function allocateSale(db: Db, actor: Actor, saleId: string): Promis
     {
       type: 'saida_venda',
       occurredAt: new Date(sale.sold_at).toISOString(),
-      reason: sale.document_model === 'CAIXA' ? 'Venda no caixa da loja' : sale.document_model === 'NFE' ? 'Venda a cliente (NF-e)' : sale.document_model === 'CUSTO' ? 'Venda a preço de custo' : 'Venda importada do PDV',
+      reason: sale.document_model === 'CAIXA' ? `Venda no caixa da loja${negatives.length ? ` — vendido sem saldo (estoque negativo até a entrada da nota): ${negatives.join('; ')}` : ''}` : sale.document_model === 'NFE' ? 'Venda a cliente (NF-e)' : sale.document_model === 'CUSTO' ? 'Venda a preço de custo' : 'Venda importada do PDV',
       referenceDoc: sale.document_model === 'CAIXA' ? `Caixa ${sale.document_series} nº ${sale.document_number}` : sale.document_model === 'NFE' || sale.document_model === 'CUSTO' ? docLabel : `NFC-e ${sale.document_number}/${sale.document_series}`,
       sourceType: 'pdv',
       sourceId: saleId,

@@ -76,7 +76,7 @@ describe('Rentabilidade', () => {
     expect(Number(d2.summary.idle_value)).toBeGreaterThanOrEqual(30);
   });
 
-  it('venda feita sem saldo (sem custo na baixa): custo estimado pelo custo médio atual, sinalizado', async () => {
+  it('venda do caixa feita sem saldo: baixa assim mesmo (estoque negativo) com o custo médio vigente gravado', async () => {
     const r = await call(owner.cookie, 'POST', '/products', { internalCode: `RT${tag}C`, name: `Rentab C ${tag}`, unitCode: 'UN', costPrice: '3.77', salePrice: '7.00' });
     expect(r.statusCode, r.body).toBe(201);
     const pid = r.json().id;
@@ -84,9 +84,8 @@ describe('Rentabilidade', () => {
     expect(s.statusCode, s.body).toBe(201);
     const d = (await call(owner.cookie, 'GET', '/profitability')).json();
     const p = d.products.find((x: { productId: string }) => x.productId === pid);
-    expect(p).toMatchObject({ revenue: '14.00', cmv: '7.54', profit: '6.46', without_cost: false, estimated_qty: '2', estimated_cost: '7.54' });
+    expect(p).toMatchObject({ revenue: '14.00', cmv: '7.54', profit: '6.46', without_cost: false, estimated_qty: null, estimated_cost: null });
     expect(p.margin_pct).toBeCloseTo(46.14, 1);
-    expect(d.caveats.some((c: string) => c.includes('estimado pelo custo médio atual'))).toBe(true);
   });
 
   it('exige permissão de ver custo; período inválido é recusado', async () => {

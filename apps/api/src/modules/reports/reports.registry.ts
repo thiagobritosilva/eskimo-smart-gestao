@@ -284,8 +284,8 @@ const stock: ReportDef[] = [
                 round(sum(b.quantity) * p.sale_price, 2)::text AS valor_venda
          FROM stock_balances b JOIN products p ON p.id = b.product_id JOIN locations loc ON loc.id = b.location_id
          LEFT JOIN lots l ON l.id = b.lot_id
-         WHERE b.quantity > 0 ${p.locationId ? 'AND b.location_id = $1' : ''}
-         GROUP BY loc.id, p.id ORDER BY loc.sort_order, p.name`,
+         WHERE b.quantity <> 0 ${p.locationId ? 'AND b.location_id = $1' : ''}
+         GROUP BY loc.id, p.id HAVING sum(b.quantity) <> 0 ORDER BY loc.sort_order, p.name`,
         p.locationId ? [p.locationId] : [],
       );
       const cols: ReportColumn[] = [

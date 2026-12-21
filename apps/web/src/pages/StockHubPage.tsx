@@ -291,9 +291,10 @@ function ProductRows({ p, canCost, can, open, onToggle, setDialog }: {
             </div>
           </div>
         </td>
-        <td className="td whitespace-nowrap text-right font-semibold tabular-nums">
+        <td className={clsx('td whitespace-nowrap text-right font-semibold tabular-nums', Number(p.stock_qty) < 0 && 'text-red-700')}>
           {formatQty(p.stock_qty, p.unit_code)}
-          {low && <div><span className="badge bg-red-100 text-red-700">abaixo do mínimo</span></div>}
+          {Number(p.stock_qty) < 0 && <div><span className="badge bg-red-100 text-red-700" title="Vendido no caixa antes da entrada da nota: dê entrada da NF-e para regularizar">negativo · falta entrada da nota</span></div>}
+          {low && Number(p.stock_qty) >= 0 && <div><span className="badge bg-red-100 text-red-700">abaixo do mínimo</span></div>}
         </td>
         <td className="td text-right tabular-nums">{formatMoneyOrDash(p.sale_price)}</td>
         {canCost && <td className="td text-right tabular-nums">{formatMoneyOrDash(p.avg_cost)}</td>}

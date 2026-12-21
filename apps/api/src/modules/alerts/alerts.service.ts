@@ -134,8 +134,20 @@ async function stockAlerts(db: Queryable, p: AlertParams): Promise<AlertGroup[]>
     [p.fragileStockPercent],
   );
 
+  // Estoque negativo: vendido no caixa antes da entrada da NF-e
+  const negative = rows.filter((r) => Number(r.qty) < 0);
+  if (negative.length) {
+    groups.push({
+      key: 'stock_negative', title: 'Estoque negativo (vendido antes da entrada da nota)', severity: 'critico',
+      description: 'O caixa vendeu sem saldo no sistema. Dê entrada da NF-e de compra (ou faça a contagem) para regularizar.',
+      count: negative.length, link: '/estoque',
+      rows: negative.slice(0, LIMIT).map((r) => ({
+        id: r.id, label: `${r.internal_code} · ${r.name}`, detail: `${fmtQty(r.qty)} ${r.unit_code}`, link: '/estoque', severity: 'critico' as Severity,
+      })),
+    });
+  }
   // Estoque frágil: estoque total ≤ X% do estoque de referência (máximo).
-  const fragile = rows.filter((r) => r.max_stock && Number(r.max_stock) > 0 && Number(r.qty) <= Number(r.limit_qty));
+  const fragile = rows.filter((r) => Number(r.qty) >= 0 && r.max_stock && Number(r.max_stock) > 0 && Number(r.qty) <= Number(r.limit_qty));
   const withoutRef = rows.filter((r) => !r.max_stock || Number(r.max_stock) === 0);
   if (fragile.length) {
     groups.push({
@@ -152,7 +164,7 @@ async function stockAlerts(db: Queryable, p: AlertParams): Promise<AlertGroup[]>
       }),
     });
   }
-  const belowMin = rows.filter((r) => r.min_stock != null && Number(r.qty) < Number(r.min_stock) && !fragile.includes(r));
+  const belowMin = rows.filter((r) => Number(r.qty) >= 0 && r.min_stock != null && Number(r.qty) < Number(r.min_stock) && !fragile.includes(r));
   if (belowMin.length) {
     groups.push({
       key: 'stock_below_min', title: 'Abaixo do estoque mínimo', severity: 'atencao',

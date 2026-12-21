@@ -1236,3 +1236,22 @@ com impacto e estratégia de preservação de dados.
 - O usuário continua podendo trocar o produto na prévia. Ao confirmar, o código do fornecedor fica gravado para o produto
   escolhido, e as próximas notas são reconhecidas pelo código.
 - Item com GTIN que não existe no cadastro continua sendo produto novo (o GTIN da nota prevalece sobre o nome).
+
+## 0074 — Venda do caixa sem saldo deixa o estoque negativo (2026-12-21)
+- **Antes:** venda do caixa com saldo insuficiente passava, mas a baixa da venda inteira ficava "pendente" (nada saía do
+  estoque) até alguém dar entrada e reprocessar.
+- **Agora:** o cliente já levou o produto, então a venda do caixa **baixa sempre**: o que houver de saldo sai normalmente e o
+  que faltar sai do **estoque central**, cujo saldo fica **negativo** até a entrada da NF-e (a entrada soma no mesmo saldo e
+  o regulariza). A movimentação de venda registra tudo o que saiu e o motivo informa os itens vendidos sem saldo.
+- **Banco (migration 0074):** `stock_balances.quantity` pode ser negativo **só no saldo sem lote**; saldo com lote (validade)
+  continua nunca negativo; reserva só sobre saldo positivo.
+- **Continua bloqueado sem saldo:** transferência, perda/avaria/vencido, ajuste, lançamento manual, venda a cliente, iFood e
+  importação do PDV — só a venda do caixa (lançada pelo sistema, tipo `saida_venda`) aceita negativo.
+- **Disponível líquido:** a checagem de saldo passou a usar o saldo líquido do local (um negativo sem lote desconta dos lotes).
+- **Visibilidade:** saldo negativo em vermelho com "negativo · falta entrada da nota" no estoque; notificação crítica
+  "Estoque negativo (vendido antes da entrada da nota)"; no caixa, o aviso diz que a venda passa e o estoque fica negativo.
+  Listas de saldo, relatório de posição e inventário passaram a considerar saldos negativos (antes só `> 0`).
+- **Custo:** a baixa grava o custo médio vigente (CMV real, não estimado); a entrada seguinte, com estoque negativo, passa a
+  ser o novo custo médio.
+- **Testes:** `pos-estoque-negativo.test.ts` (venda sem saldo, integridade, alerta, bloqueio das outras saídas, entrada
+  regulariza, cancelamento, correção pela contagem); rentabilidade ajustada (CMV gravado em vez de estimado).
