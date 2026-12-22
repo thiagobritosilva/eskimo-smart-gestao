@@ -125,7 +125,11 @@ export async function buildNfePayload(db: Queryable, saleId: string, env: Fiscal
   // venda com aluguel de carrinho cobrado nos mesmos boletos: a NF-e sai sem fatura/duplicatas (grupo opcional),
   // porque os boletos (venda + locação) não podem constar como duplicatas da nota; o pagamento segue informado como a prazo.
   const withRental = !!(await db.query(`SELECT 1 FROM cart_rentals WHERE sale_id = $1 AND cancelled_at IS NULL AND NOT billed_in_sale`, [saleId])).rowCount;
-  if (aPrazo && !withRental) {
+  // Rejeição 853 (SEFAZ): parcela que vence no dia da emissão (ou antes) é tratada como pagamento à vista e não pode
+  // constar como duplicata. Nesse caso a nota sai sem o grupo de cobrança (opcional); o boleto segue no financeiro.
+  const emitDay = local.slice(0, 10);
+  const dupsOk = dups.every((d) => d.due_date > emitDay);
+  if (aPrazo && !withRental && dupsOk) {
     const total = dups.reduce((t, d) => t + toCents(d.amount), 0);
     payload.numero_fatura = '1';
     payload.valor_original_fatura = fromCents(total);

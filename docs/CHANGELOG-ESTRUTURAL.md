@@ -1287,3 +1287,12 @@ com impacto e estratégia de preservação de dados.
   recibo), mesmo com a impressão automática desligada. Em Pedidos › Emitir nota, a NFC-e autorizada sai impressa.
 - **Testes:** `zz-caixa-carrinho` (busca, PJ cadastrado e ligado, sem duplicar, sem nome/inválido não cadastra,
   pedido cadastra); CPF fictício do `zz-wholesale` trocado (o `pos.test` agora cadastra a cliente fictícia dele).
+
+## NF-e: boleto vencendo no dia da emissão sem duplicata — Rejeição 853 (2026-12-22, sem migration)
+- Venda a clientes a prazo com parcela (boleto) que vence no dia da emissão — ou antes, numa nota reenviada depois —
+  era recusada pela SEFAZ: "Rejeição 853: Dados de cobrança não devem ser informados para pagamento à vista".
+- Agora, se alguma parcela vence até a data de emissão, a NF-e sai **sem o grupo de cobrança** (fatura/duplicatas,
+  grupo opcional); o pagamento segue informado como a prazo (indicador 1, boleto) e o título continua em aberto no
+  financeiro. Parcelas futuras continuam saindo como duplicatas.
+- O payload é remontado a cada tentativa: nota já rejeitada passa com **Reenviar** (Configurações › Nota fiscal).
+- Teste `zz-wholesale` (vencendo hoje: sem duplicata/fatura, indicador 1).

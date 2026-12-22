@@ -180,14 +180,16 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     const ontem = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, idempotencyKey: randomUUID(), payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: addDays(-1), amount: '10.00' }] } });
     expect(ontem.statusCode).toBe(400);
     expect(ontem.json().error.message).toMatch(/anterior a hoje/);
-    // boleto vencendo hoje: permitido, continua "a prazo" (título em aberto, duplicata e indicador 1 na NF-e)
+    // boleto vencendo hoje: permitido, continua "a prazo" (título em aberto, indicador 1 na NF-e), mas SEM duplicata: parcela que vence
+    // no dia da emissão a SEFAZ trata como à vista (Rejeição 853 — dados de cobrança não devem ser informados para pagamento à vista)
     calls.length = 0;
     const hoje = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, idempotencyKey: randomUUID(), payment: { mode: 'prazo', methodCode: 'boleto', installments: [{ dueDate: addDays(0), amount: '10.00' }] } });
     expect(hoje.statusCode, hoje.body).toBe(200);
     expect(hoje.json()).toMatchObject({ payment_term: 'prazo' });
     expect(hoje.json().installments.map((i: { settled: string }) => i.settled)).toEqual(['0.00']);
     const nf = calls.find((c) => c.method === 'POST')!;
-    expect(nf.body.duplicatas).toEqual([{ numero: '001', data_vencimento: addDays(0), valor: '10.00' }]);
+    expect(nf.body.duplicatas).toBeUndefined();
+    expect(nf.body.numero_fatura).toBeUndefined();
     expect(nf.body.formas_pagamento[0]).toMatchObject({ indicador_pagamento: '1' });
     expect((await call(owner.cookie, 'GET', '/wholesale/sales')).json().find((x: { id: string }) => x.id === hoje.json().id)).toMatchObject({ a_prazo: true });
     await call(owner.cookie, 'POST', `/wholesale/sales/${hoje.json().id}/cancel`, { reason: 'Teste de vencimento hoje' });
