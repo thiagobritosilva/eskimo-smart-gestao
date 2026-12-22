@@ -44,8 +44,11 @@ interface PosRental {
   rental_number: string; cart_code: string; cart_name: string | null; cart_number: number | null; started_on: string; expected_return: string | null; amount: string;
   renter_name: string; renter_document: string | null; renter_phone: string | null; renter_address: string | null; cancelled: boolean;
   method_code: string | null; method_name: string | null; title_status: string | null;
+  freight_amount?: string | null; delivered?: boolean | null;
 }
-interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; methodCode: string; phone: string; address: string }
+/** aluguel em montagem no caixa: o pagamento sai do mesmo pagamento da venda (total = produtos + aluguel + frete) */
+interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; delivered: boolean; freight: string; phone: string; address: string }
+const rentalCents = (r: RentalDraft | null) => (r ? cents(toDecimal(r.amount)) + (r.delivered ? cents(toDecimal(r.freight) || '0') : 0) : 0);
 /** Troca depois do pagamento: itens devolvidos de uma venda anterior viram crédito na nova venda */
 interface Exchange { saleId: string; saleNumber: string; returns: { productId: string; name: string; quantity: string; amountCents: number }[]; reason: string; credit: number }
 interface Returnable {
@@ -572,7 +575,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       customerName: customer?.name.trim() || null, customerDocument: customer?.document.replace(/\D/g, '') || null,
       orderId: order?.id ?? null, fiscalDeferred: order?.deferred ? true : null,
       cartRental: rental ? { cartId: rental.cartId, startedOn: rental.startedOn, expectedReturn: rental.expectedReturn || null, amount: toDecimal(rental.amount),
-        methodCode: rental.methodCode, renterPhone: rental.phone.trim() || null, renterAddress: rental.address.trim() || null } : null,
+        delivered: rental.delivered, freight: rental.delivered && cents(toDecimal(rental.freight) || '0') > 0 ? toDecimal(rental.freight) : null,
+        renterPhone: rental.phone.trim() || null, renterAddress: rental.address.trim() || null } : null,
       exchange: exch ? { originalSaleId: exch.saleId, returns: exch.returns.map((r) => ({ productId: r.productId, quantity: r.quantity })), reason: exch.reason } : null,
     }),
     onSuccess: (r) => {
@@ -588,6 +592,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       setOrder(null); setExch(null); setRental(null);
       setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
       if (autoPrint) printReceipt(r);
+      // aluguel de carrinho: o termo de locação sai na hora para a assinatura do locatário
+      if (r.cartRental) setTimeout(() => printPosRentalTerm(r), autoPrint ? 1200 : 0);
       void qc.invalidateQueries({ queryKey: ['pos'] });
     },
   });
@@ -728,13 +734,14 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
               </div>
             )}
             {exch && <div className="mt-2 flex justify-between text-sm text-slate-500"><span>Total da nova venda</span><span>{brl(total)}</span></div>}
-            <div className="mt-2 text-xs uppercase text-slate-500">{exch ? 'A pagar (diferença)' : 'Total'}</div>
-            <div className="text-5xl font-extrabold tabular-nums text-ink-900">{brl(exch ? due : total)}</div>
+            <div className="mt-2 text-xs uppercase text-slate-500">{exch ? 'A pagar (diferença)' : rental ? 'Total a pagar (produtos + aluguel' + (rental.delivered ? ' + frete)' : ')') : 'Total'}</div>
+            <div className="text-5xl font-extrabold tabular-nums text-ink-900" data-total>{brl(exch ? due : total + rentalCents(rental))}</div>
             {rental && (
               <div className="mt-2 rounded-lg border border-sky-300 bg-sky-50 p-2 text-xs text-sky-900" data-rental>
+                <div className="flex justify-between"><span>Produtos (nota fiscal)</span><span>{brl(total)}</span></div>
                 <div className="flex justify-between font-semibold"><span>Aluguel do carrinho {rental.cartCode}</span><span>{brl(cents(toDecimal(rental.amount)))}</span></div>
-                <div>{rental.startedOn.split('-').reverse().join('/')}{rental.expectedReturn && rental.expectedReturn !== rental.startedOn ? ` a ${rental.expectedReturn.split('-').reverse().join('/')}` : ''} · {METHODS.find((m) => m.code === rental.methodCode)?.label ?? rental.methodCode} · cobrado à parte (fora da nota fiscal)</div>
-                <div className="mt-1 flex justify-between text-sm font-bold"><span>Total ao cliente</span><span>{brl(total + cents(toDecimal(rental.amount)))}</span></div>
+                <div className="flex justify-between"><span>{rental.delivered ? 'Frete (a loja entrega e busca o carrinho)' : 'Sem frete (retirada na loja)'}</span><span>{rental.delivered ? brl(cents(toDecimal(rental.freight) || '0')) : '—'}</span></div>
+                <div className="mt-1">{rental.startedOn.split('-').reverse().join('/')}{rental.expectedReturn && rental.expectedReturn !== rental.startedOn ? ` a ${rental.expectedReturn.split('-').reverse().join('/')}` : ''} · aluguel e frete fora da nota fiscal · termo sai ao finalizar</div>
                 <button className="mt-1 underline" onClick={() => setDialog('rental')}>Alterar</button> · <button className="underline" onClick={() => setRental(null)}>Tirar o aluguel</button>
               </div>
             )}
@@ -771,7 +778,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         {dialog === 'cpf' && <CpfPrompt onDone={(document) => { if (document) setCustomer({ name: customer?.name ?? '', document }); setDialog('pay'); }} />}
       </Modal>
       <Modal open={dialog === 'pay'} size="lg" title="Pagamento" onClose={() => setDialog(null)}>
-        {dialog === 'pay' && <PaymentDialog total={exch ? due : total} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
+        {dialog === 'pay' && <PaymentDialog total={exch ? due : total + rentalCents(rental)} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
       </Modal>
       <Modal open={dialog === 'rental'} size="lg" title="Alugar carrinho com esta venda" onClose={() => setDialog(null)}>
         {dialog === 'rental' && <RentalForm initial={rental} customer={customer} onDone={(d, c) => { if (d && c) { setRental(d); setCustomer(c); } setDialog(null); }} />}
@@ -1137,10 +1144,10 @@ export function printPosRentalTerm(r: ReceiptData) {
   if (!k) return;
   const s: MirrorSale = {
     number: `${r.terminal} nº ${r.number}`, sold_at: r.sold_at, gross_amount: r.gross_amount, discount_amount: r.discount_amount, net_amount: r.net_amount, status: r.status,
-    delivered: null, operator_name: r.operator_name, client_name: k.renter_name, legal_name: null, client_document: k.renter_document, client_ie: null, client_ie_indicator: null,
+    delivered: k.delivered ?? null, operator_name: r.operator_name, client_name: k.renter_name, legal_name: null, client_document: k.renter_document, client_ie: null, client_ie_indicator: null,
     client_street: null, client_number: null, client_complement: null, client_district: null, client_city: null, client_uf: null, client_cep: null,
     client_phone: k.renter_phone, client_email: null, notes: null,
-    cart_rental: { cart_code: k.cart_code, cart_name: k.cart_name, cart_number: k.cart_number, rental_number: k.rental_number, started_on: k.started_on, expected_return: k.expected_return, amount: k.amount, cancelled: k.cancelled },
+    cart_rental: { cart_code: k.cart_code, cart_name: k.cart_name, cart_number: k.cart_number, rental_number: k.rental_number, started_on: k.started_on, expected_return: k.expected_return, amount: k.amount, cancelled: k.cancelled, freight: k.freight_amount ?? null },
     items: r.items.map((i) => ({ ...i, unit: i.unit ?? 'UN' })), installments: [], fiscal: null,
     company: { name: r.company.name, tradeName: r.company.tradeName, document: r.company.document, stateRegistration: r.company.stateRegistration, address: r.company.address, city: r.company.city, phone: r.company.phone },
   };
@@ -1148,8 +1155,8 @@ export function printPosRentalTerm(r: ReceiptData) {
   printCartRentalTerm(s, {
     docLabel: 'venda do caixa', address: k.renter_address,
     payText: k.title_status === 'quitado'
-      ? `Pagamento à vista, em ${method.toLowerCase()}, recebido no ato, no caixa da loja (cobrado à parte da nota fiscal dos produtos).`
-      : `Pagamento à vista, em ${method.toLowerCase()}, na data da entrega do carrinho (cobrado à parte da nota fiscal dos produtos).`,
+      ? `Pagamento à vista${Number(k.freight_amount ?? 0) > 0 ? ' (locação + frete)' : ''}, em ${method.toLowerCase()}, recebido no ato, no caixa da loja (cobrado à parte da nota fiscal dos produtos).`
+      : `Pagamento à vista${Number(k.freight_amount ?? 0) > 0 ? ' (locação + frete)' : ''}, em ${method.toLowerCase()}, no caixa da loja, a confirmar no recebimento (cobrado à parte da nota fiscal dos produtos).`,
   });
 }
 
@@ -1163,7 +1170,8 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
   const [to, setTo] = useState(initial?.expectedReturn ?? initial?.startedOn ?? todayYMD());
   const [cartId, setCartId] = useState(initial?.cartId ?? '');
   const [amount, setAmount] = useState(initial?.amount ?? '');
-  const [methodCode, setMethodCode] = useState(initial?.methodCode ?? 'dinheiro');
+  const [delivered, setDelivered] = useState(initial?.delivered ?? false);
+  const [freight, setFreight] = useState(initial?.freight ?? '');
   const [err, setErr] = useState<string | null>(null);
   const valid = from && to && from <= to;
   const carts = useQuery({
@@ -1181,7 +1189,9 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
     const cart = free.find((c) => c.id === cartId);
     if (!cart) return setErr('Escolha um carrinho livre nessas datas.');
     if (!(cents(toDecimal(amount)) > 0)) return setErr('Informe o valor do aluguel.');
-    onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, methodCode, phone, address }, { name: name.trim(), document: doc });
+    if (delivered && toDecimal(freight) === '' && freight.trim()) return setErr('Valor do frete inválido.');
+    if (delivered && !address.trim()) return setErr('Com frete, informe o endereço de entrega do carrinho.');
+    onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, delivered, freight: delivered ? freight : '', phone, address }, { name: name.trim(), document: doc });
   };
   return (
     <form className="space-y-3" onSubmit={submit}>
@@ -1208,15 +1218,19 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Valor do aluguel (R$)"><input className="input" value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0,00" /></Field>
-        <Field label="Pagamento do aluguel">
-          <select className="input" value={methodCode} onChange={(e) => setMethodCode(e.target.value)}>
-            {METHODS.map((m) => <option key={m.code} value={m.code}>{m.label}</option>)}
-          </select>
-        </Field>
+        <div className="space-y-1">
+          <div className="text-sm font-medium text-slate-700">Frete</div>
+          <div className="flex gap-2" role="group" aria-label="Frete">
+            <button type="button" data-frete="nao" className={clsx('flex-1 rounded-lg border px-3 py-2 text-sm', !delivered ? 'border-sky-500 bg-sky-50 font-semibold text-sky-800' : 'border-slate-200')} onClick={() => setDelivered(false)}>Sem frete (retira na loja)</button>
+            <button type="button" data-frete="sim" className={clsx('flex-1 rounded-lg border px-3 py-2 text-sm', delivered ? 'border-sky-500 bg-sky-50 font-semibold text-sky-800' : 'border-slate-200')} onClick={() => setDelivered(true)}>Com frete (a loja entrega)</button>
+          </div>
+          {delivered && <input className="input" aria-label="Valor do frete" value={freight} onChange={(e) => setFreight(e.target.value)} inputMode="decimal" placeholder="Valor do frete (R$) — 0,00 se for grátis" />}
+        </div>
       </div>
       <div className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
-        O aluguel é cobrado <b>à parte</b> e não entra na nota fiscal dos produtos (locação não é venda de mercadoria). Em dinheiro, entra na gaveta deste caixa;
-        em Pix/cartão, fica em Contas a receber (categoria Aluguel de carrinhos) até cair no banco. Depois de finalizar, imprima o termo de locação.
+        O cliente paga <b>tudo junto</b> no pagamento da venda: produtos + aluguel{delivered ? ' + frete' : ''}. Aluguel e frete <b>não entram na nota fiscal</b> dos produtos
+        (locação não é venda de mercadoria) e viram uma conta própria em Contas a receber (Aluguel de carrinhos). O locatário é <b>cadastrado em Clientes</b> automaticamente
+        pelo CPF/CNPJ, e o <b>termo de locação é impresso</b> ao finalizar a venda.
       </div>
       {err && <Alert>{err}</Alert>}
       <div className="flex justify-end gap-2">
@@ -1240,7 +1254,7 @@ function ReceiptView({ r, onClose }: { r: ReceiptData; onClose: () => void }) {
       <div className="text-4xl font-extrabold">{formatMoney(r.net_amount)}</div>
       {change > 0 && <div className="rounded-lg bg-emerald-50 p-3 text-2xl font-bold text-emerald-700">Troco: {brl(change)}</div>}
       {r.exchange && <div className="rounded-lg bg-violet-50 p-2 text-sm text-violet-900">Troca nº {r.exchange.number} da venda nº {r.exchange.original_number}: crédito de {formatMoney(r.exchange.credit_amount)} usado. Produto devolvido voltou ao estoque.</div>}
-      {r.cartRental && <div className="rounded-lg bg-sky-50 p-2 text-sm text-sky-900">Carrinho <b>{r.cartRental.cart_code}</b> alugado para {r.cartRental.renter_name} ({formatMoney(r.cartRental.amount)}, {r.cartRental.method_name ?? r.cartRental.method_code}{r.cartRental.title_status === 'quitado' ? ', recebido' : ', a receber'}). Imprima o termo e colha a assinatura.</div>}
+      {r.cartRental && <div className="rounded-lg bg-sky-50 p-2 text-sm text-sky-900">Carrinho <b>{r.cartRental.cart_code}</b> alugado para {r.cartRental.renter_name}: aluguel {formatMoney(r.cartRental.amount)}{Number(r.cartRental.freight_amount ?? 0) > 0 ? ` + frete ${formatMoney(r.cartRental.freight_amount!)}` : r.cartRental.delivered ? ' (frete grátis)' : ' (sem frete)'} em {(r.cartRental.method_name ?? r.cartRental.method_code ?? '').toLowerCase()}{r.cartRental.title_status === 'quitado' ? ', recebido' : ', a receber'}. Total pago pelo cliente: <b>{formatMoney(((cents(r.net_amount) + cents(r.cartRental.amount) + cents(r.cartRental.freight_amount ?? '0')) / 100).toFixed(2))}</b>. Colha a assinatura no termo (reimprima pelo botão abaixo, se preciso).</div>}
       {r.stock_status === 'pendente' && <Alert kind="warning">Estoque não baixado automaticamente: {r.stock_pending_reason} (aparece nas Notificações).</Alert>}
       {r.fiscal?.status === 'autorizada' && <Alert kind="success">NFC-e nº {r.fiscal.number} autorizada{r.fiscal.environment === 'homologacao' ? ' (homologação — sem valor fiscal)' : ''}.</Alert>}
       {r.fiscal?.status === 'pendente' && <Alert kind="warning">NFC-e pendente: sem comunicação com a SEFAZ agora. O sistema reenvia sozinho; a venda já está registrada.</Alert>}

@@ -11,7 +11,7 @@ export interface MirrorSale {
   client_street: string | null; client_number: string | null; client_complement: string | null; client_district: string | null; client_city: string | null;
   client_uf: string | null; client_cep: string | null; client_phone: string | null; client_email: string | null; notes: string | null;
   freight_amount?: string | null;
-  cart_rental?: { cart_code: string; cart_name?: string | null; cart_number?: number | null; rental_number?: string | number | null; started_on: string; expected_return: string | null; amount: string; cancelled: boolean; in_nfe?: boolean; installments?: { due_date: string; amount: string }[] | null } | null;
+  cart_rental?: { cart_code: string; cart_name?: string | null; cart_number?: number | null; rental_number?: string | number | null; started_on: string; expected_return: string | null; amount: string; cancelled: boolean; in_nfe?: boolean; freight?: string | null; installments?: { due_date: string; amount: string }[] | null } | null;
   items: {
     line_no: number; external_code: string; description: string; unit: string; quantity: string; unit_price: string; gross_amount?: string; discount_amount?: string; net_amount: string;
     ncm?: string | null; cest?: string | null; cfop?: string | null; tax_code?: string | null; tax_origin?: number | null;

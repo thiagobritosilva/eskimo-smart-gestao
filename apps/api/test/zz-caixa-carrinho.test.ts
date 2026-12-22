@@ -54,40 +54,64 @@ describe('caixa: venda com aluguel de carrinho', () => {
   });
 
   let saleId: string;
-  it('vende os produtos e aluga o carrinho: aluguel em dinheiro entra no caixa, fora da NFC-e', async () => {
+  it('valor final = produtos + aluguel + frete num só pagamento; aluguel e frete fora da NFC-e; cliente cadastrado sozinho', async () => {
     const before = Number(await balance());
-    const r = await sale({
-      customerName: 'Fulano Ficticio', customerDocument: '529.982.247-25',
-      cartRental: { cartId: cart.id, startedOn: DAY, expectedReturn: '2032-05-11', amount: '50.00', methodCode: 'dinheiro', renterPhone: '(61) 90000-0000', renterAddress: 'Rua Ficticia, 10 — Brasília/DF' },
-    });
+    const rent = { cartId: cart.id, startedOn: DAY, expectedReturn: '2032-05-11', amount: '50.00', freight: '10.00', delivered: true, renterPhone: '(61) 90000-0000', renterAddress: 'Rua Ficticia, 10 — Brasília/DF' };
+    // só o valor dos produtos não basta: falta o aluguel com o frete
+    const short = await sale({ customerName: 'Fulano Ficticio', customerDocument: '731.806.452-53', cartRental: rent });
+    expect(short.statusCode).toBe(422);
+    expect(short.json().error.message).toMatch(/Falta receber R\$ 60,00 \(produtos R\$ 120,00 \+ aluguel\/frete R\$ 60,00\)/);
+    const r = await sale({ customerName: 'Fulano Ficticio', customerDocument: '731.806.452-53', cartRental: rent, payments: [{ methodCode: 'dinheiro', amount: '200.00' }] });
     expect(r.statusCode, r.body).toBe(201);
     saleId = r.json().id;
-    // venda (NFC-e) só com os produtos
+    // venda (NFC-e) só com os produtos; troco calculado sobre o total (120 + 50 + 10 = 180 → troco 20)
     expect(r.json().net_amount).toBe('120.00');
-    expect(r.json().cartRental).toMatchObject({ cart_code: cart.code, started_on: DAY, expected_return: '2032-05-11', amount: '50.00', renter_name: 'Fulano Ficticio', renter_document: '52998224725', renter_phone: '(61) 90000-0000', renter_address: 'Rua Ficticia, 10 — Brasília/DF', method_code: 'dinheiro', title_status: 'quitado', cancelled: false });
-    // gaveta: venda 120 + aluguel 50
-    expect(Number(await balance()) - before).toBe(170);
+    expect(r.json().payments).toEqual([expect.objectContaining({ method_code: 'dinheiro', amount: '120.00', change_amount: '20.00' })]);
+    expect(r.json().cartRental).toMatchObject({ cart_code: cart.code, started_on: DAY, expected_return: '2032-05-11', amount: '50.00', freight_amount: '10.00', delivered: true, renter_name: 'Fulano Ficticio', renter_document: '73180645253', renter_phone: '(61) 90000-0000', renter_address: 'Rua Ficticia, 10 — Brasília/DF', method_code: 'dinheiro', title_status: 'quitado', cancelled: false });
+    // gaveta: produtos 120 + aluguel 50 + frete 10
+    expect(Number(await balance()) - before).toBe(180);
     const t = (await getPool().query(`SELECT t.total_amount::text, c.name FROM cart_rentals r JOIN financial_titles t ON t.id = r.title_id JOIN financial_categories c ON c.id = t.category_id WHERE r.sale_id = $1`, [saleId])).rows[0];
-    expect(t).toEqual({ total_amount: '50.00', name: expect.stringMatching(/aluguel de carrinhos/i) });
+    expect(t).toEqual({ total_amount: '60.00', name: expect.stringMatching(/aluguel de carrinhos/i) });
+    // cliente cadastrado automaticamente e ligado ao aluguel e à venda
+    const cl = (await getPool().query(`SELECT c.id, c.name, c.document, c.person_type, c.phone, c.address, s.client_id = c.id AS on_sale
+      FROM cart_rentals r JOIN ext_clients c ON c.id = r.client_id JOIN sales s ON s.id = r.sale_id WHERE r.sale_id = $1`, [saleId])).rows[0];
+    expect(cl).toMatchObject({ name: 'Fulano Ficticio', document: '73180645253', person_type: 'PF', phone: '(61) 90000-0000', address: 'Rua Ficticia, 10 — Brasília/DF', on_sale: true });
+    expect((await getPool().query(`SELECT 1 FROM audit_log WHERE action = 'wholesale.client_created' AND entity_id = $1`, [cl.id])).rowCount).toBe(1);
     const a = (await getPool().query(`SELECT metadata FROM audit_log WHERE action = 'pos.sale' AND entity_id = $1`, [saleId])).rows[0];
-    expect(a.metadata.cartRental).toMatchObject({ cart: cart.code, amount: '50.00' });
+    expect(a.metadata.cartRental).toMatchObject({ cart: cart.code, amount: '50.00', freight: '10.00' });
   });
 
-  it('não aluga o mesmo carrinho em dias sobrepostos; pix fica a receber', async () => {
-    const clash = await sale({ customerName: 'Beltrano Ficticio', customerDocument: '11144477735', cartRental: { cartId: cart.id, startedOn: '2032-05-11', amount: '40.00', methodCode: 'pix' } });
+  it('não aluga o mesmo carrinho em dias sobrepostos; pix fica a receber; cliente já cadastrado não duplica', async () => {
+    const pay = [{ methodCode: 'pix', amount: '160.00' }];
+    const clash = await sale({ customerName: 'Beltrano Ficticio', customerDocument: '26471983573', payments: pay, cartRental: { cartId: cart.id, startedOn: '2032-05-11', amount: '40.00' } });
     expect(clash.statusCode).toBe(422);
     expect(clash.json().error.message).toMatch(/já está reservado/);
-    const ok = await sale({ customerName: 'Beltrano Ficticio', customerDocument: '11144477735', cartRental: { cartId: cart.id, startedOn: '2032-05-12', amount: '40.00', methodCode: 'pix' } });
+    const ok = await sale({ customerName: 'Beltrano Ficticio', customerDocument: '26471983573', payments: pay, cartRental: { cartId: cart.id, startedOn: '2032-05-12', amount: '40.00' } });
     expect(ok.statusCode, ok.body).toBe(201);
-    expect(ok.json().cartRental).toMatchObject({ method_code: 'pix', expected_return: '2032-05-12' });
+    expect(ok.json().cartRental).toMatchObject({ method_code: 'pix', expected_return: '2032-05-12', freight_amount: '0.00', delivered: false });
     expect(ok.json().cartRental.title_status).not.toBe('quitado');
+    expect(ok.json().payments).toEqual([expect.objectContaining({ method_code: 'pix', amount: '120.00' })]);
+    const again = await sale({ customerName: 'Beltrano F.', customerDocument: '264.719.835-73', payments: pay, cartRental: { cartId: cart.id, startedOn: '2032-05-20', amount: '40.00' } });
+    expect(again.statusCode, again.body).toBe(201);
+    expect((await getPool().query(`SELECT count(*)::int AS n FROM ext_clients WHERE document = '26471983573'`)).rows[0].n).toBe(1);
+  });
+
+  it('pagamento dividido: uma forma cobre o aluguel inteiro; se nenhuma cobre, recusa', async () => {
+    const ok = await sale({ customerName: 'Ciclano Ficticio', customerDocument: '91827364564', cartRental: { cartId: cart.id, startedOn: '2032-06-01', amount: '50.00' },
+      payments: [{ methodCode: 'pix', amount: '100.00' }, { methodCode: 'dinheiro', amount: '70.00' }] });
+    expect(ok.statusCode, ok.body).toBe(201);
+    expect(ok.json().cartRental).toMatchObject({ method_code: 'dinheiro', title_status: 'quitado' });
+    const no = await sale({ customerName: 'Ciclano Ficticio', customerDocument: '91827364564', cartRental: { cartId: cart.id, startedOn: '2032-06-10', amount: '50.00' },
+      payments: [{ methodCode: 'pix', amount: '45.00' }, { methodCode: 'debito', amount: '45.00' }, { methodCode: 'credito', amount: '35.00' }, { methodCode: 'dinheiro', amount: '45.00' }] });
+    expect(no.statusCode).toBe(422);
+    expect(no.json().error.message).toMatch(/uma das formas precisa cobrir o aluguel/);
   });
 
   it('cancelar a venda (Proprietário) estorna o aluguel e libera o carrinho', async () => {
     const before = Number(await balance());
     const c = await call(owner.cookie, 'POST', `/pos/sales/${saleId}/cancel`, { reason: 'Cliente desistiu (teste)' });
     expect(c.statusCode, c.body).toBeLessThan(300);
-    expect(Number(await balance()) - before).toBe(-170);
+    expect(Number(await balance()) - before).toBe(-180);
     const r = (await getPool().query(`SELECT r.cancelled_at IS NOT NULL AS cancelled, t.status FROM cart_rentals r JOIN financial_titles t ON t.id = r.title_id WHERE r.sale_id = $1`, [saleId])).rows[0];
     expect(r).toEqual({ cancelled: true, status: 'cancelado' });
     const free = await call(operador.cookie, 'GET', `/pos/carts/availability?from=${DAY}&to=${DAY}`);

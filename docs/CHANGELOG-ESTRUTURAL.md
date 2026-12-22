@@ -1255,3 +1255,21 @@ com impacto e estratégia de preservação de dados.
   ser o novo custo médio.
 - **Testes:** `pos-estoque-negativo.test.ts` (venda sem saldo, integridade, alerta, bloqueio das outras saídas, entrada
   regulariza, cancelamento, correção pela contagem); rentabilidade ajustada (CMV gravado em vez de estimado).
+
+## 0075 — Aluguel de carrinho no caixa: pagamento único, frete, cliente automático e termo impresso (2026-12-22)
+- **Valor final:** com aluguel, o total a pagar no caixa = **produtos + aluguel + frete**, num só pagamento (a tela mostra a
+  composição). A parte do aluguel com frete sai de **um** dos pagamentos (o último que a cobre inteira) e vira a conta
+  própria do aluguel; o resto paga os produtos (NFC-e). Troco calculado sobre o total. Pagamento dividido em que nenhuma
+  forma cubra o aluguel inteiro é recusado com mensagem. A escolha separada "pagamento do aluguel" saiu do formulário.
+- **Frete:** "Sem frete (retira na loja)" ou "Com frete (a loja entrega)" com valor (0 = grátis; com frete exige endereço).
+  Cobrado junto com a locação, **fora da NFC-e** (a NFC-e não admite frete cobrado do consumidor), na mesma conta a
+  receber "Aluguel de carrinhos" (descrição e observação discriminam aluguel e frete). Colunas `cart_rentals.freight_amount`
+  e `cart_rentals.delivered` (migration 0075).
+- **Cliente automático:** o locatário é cadastrado em Clientes pelo CPF/CNPJ (nome, documento, tipo PF/PJ, telefone,
+  endereço, observação de origem, auditoria `wholesale.client_created`). Já cadastrado: só completa telefone/endereço vazios,
+  sem sobrescrever. Homônimo com outro documento recebe o final do documento no nome. `cart_rentals.client_id` e
+  `sales.client_id` ligam o cliente ao aluguel e à venda.
+- **Termo:** impresso automaticamente ao finalizar a venda (botão para reimprimir continua no recibo e em Vendas); mostra o
+  frete (entrega e retirada), o total locação + frete e "entregue pela locadora no endereço do(a) locatário(a)".
+- **Testes:** `zz-caixa-carrinho.test.ts` reescrito (total único com troco, falta de pagamento, frete, cliente criado/sem
+  duplicar, pix a receber, pagamento dividido, cancelamento estorna 180).

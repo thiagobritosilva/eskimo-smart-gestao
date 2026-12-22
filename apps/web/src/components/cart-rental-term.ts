@@ -118,6 +118,7 @@ export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
       ${row('Entrega do carrinho', `<b>${ymdBR(rent.started_on)}</b>${s.delivered ? ' — entregue pela locadora no endereço do(a) locatário(a)' : ' — retirado pelo(a) locatário(a) na loja'}`)}
       ${row('Devolução', `<b>${ymdBR(until)}</b> (${days} ${days === 1 ? 'dia' : 'dias'} de locação)`)}
       ${row('Valor da locação', `<b>R$ ${money(rent.amount)}</b> (${esc(reaisPorExtenso(rent.amount))})`)}
+      ${Number(rent.freight ?? 0) > 0 ? row('Frete (entrega e retirada)', `<b>R$ ${money(rent.freight!)}</b> (${esc(reaisPorExtenso(rent.freight!))}) — total locação + frete: <b>R$ ${money((Math.round(Number(rent.amount) * 100 + Number(rent.freight) * 100) / 100).toFixed(2))}</b>`) : ''}
     </div>
     <div style="margin-top:3px">${payText}</div>
 
