@@ -192,7 +192,7 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     expect((await call(owner.cookie, 'GET', '/wholesale/sales')).json().find((x: { id: string }) => x.id === hoje.json().id)).toMatchObject({ a_prazo: true });
     await call(owner.cookie, 'POST', `/wholesale/sales/${hoje.json().id}/cancel`, { reason: 'Teste de vencimento hoje' });
     // pessoa física sem endereço: a venda vale, a nota fica rejeitada localmente (não é enviada)
-    const pf = await call(owner.cookie, 'POST', '/wholesale/clients', { name: 'Pessoa Ficticia', document: '529.982.247-25' });
+    const pf = await call(owner.cookie, 'POST', '/wholesale/clients', { name: 'Pessoa Ficticia', document: '583.027.164-80' });
     expect(pf.json()).toMatchObject({ person_type: 'PF', ie_indicator: '9', fiscal_ok: false });
     calls.length = 0;
     const v = await call(owner.cookie, 'POST', '/wholesale/sales', { ...base, clientId: pf.json().id, idempotencyKey: randomUUID(), payment: { mode: 'avista', methodCode: 'dinheiro', accountId } });
@@ -205,7 +205,7 @@ describe('Vendas a clientes (NF-e modelo 55)', () => {
     const r = await call(owner.cookie, 'POST', `/fiscal/documents/${v.json().fiscal.id}/retry`);
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json().status).toBe('autorizada');
-    expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ cpf_destinatario: '52998224725', consumidor_final: '1', indicador_inscricao_estadual_destinatario: '9' });
+    expect(calls.find((c) => c.method === 'POST')!.body).toMatchObject({ cpf_destinatario: '58302716480', consumidor_final: '1', indicador_inscricao_estadual_destinatario: '9' });
   });
 
   it('cancelamento: só Proprietário, motivo 15+; devolve estoque, estorna recebível e cancela a NF-e', async () => {

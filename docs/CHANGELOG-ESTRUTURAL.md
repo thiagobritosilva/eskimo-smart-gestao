@@ -1273,3 +1273,17 @@ com impacto e estratégia de preservação de dados.
   frete (entrega e retirada), o total locação + frete e "entregue pela locadora no endereço do(a) locatário(a)".
 - **Testes:** `zz-caixa-carrinho.test.ts` reescrito (total único com troco, falta de pagamento, frete, cliente criado/sem
   duplicar, pix a receber, pagamento dividido, cancelamento estorna 180).
+
+## Caixa: busca de cliente cadastrado, cadastro automático e nota impressa (2026-12-22, sem migration)
+- **Busca:** `GET /pos/clients?q=` (permissão do caixa, sem precisar de Vendas a clientes) procura em Clientes por nome,
+  razão social ou CPF/CNPJ (mín. 2 letras; documento com 3+ dígitos), só ativos, até 15. Componente `ClientPicker`
+  em: aluguel de carrinho (preenche nome, documento, telefone, endereço), F10 Cliente, pergunta "CPF na nota?" e
+  Gerar pedido pago. Para PJ, o nome que vai para a nota/termo é a razão social.
+- **Cadastro automático** (`pos/clients.ts › upsertPosClient`, usado na venda, no pedido e no aluguel): com nome +
+  CPF/CNPJ **válido** (dígitos verificadores), cadastra em Clientes (PF/PJ, auditoria `wholesale.client_created`);
+  já cadastrado, só completa telefone/endereço vazios. Só o documento (sem nome) ou documento inválido: a venda vale e
+  não cadastra. A venda fica ligada ao cliente (`sales.client_id`). Venda aceita `customerPhone`.
+- **Nota impressa:** venda com CPF/CNPJ do cliente imprime a nota na hora (NFC-e autorizada; sem emissão ligada, o
+  recibo), mesmo com a impressão automática desligada. Em Pedidos › Emitir nota, a NFC-e autorizada sai impressa.
+- **Testes:** `zz-caixa-carrinho` (busca, PJ cadastrado e ligado, sem duplicar, sem nome/inválido não cadastra,
+  pedido cadastra); CPF fictício do `zz-wholesale` trocado (o `pos.test` agora cadastra a cliente fictícia dele).

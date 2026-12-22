@@ -1,3 +1,4 @@
+import { upsertPosClient } from './clients.js';
 import { randomUUID } from 'node:crypto';
 import { getPool, withTransaction } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
@@ -101,6 +102,7 @@ export async function createOrder(actor: Actor, input: OrderInput) {
     for (const l of lines) {
       await db.query('INSERT INTO pos_order_items (order_id, line_no, product_id, quantity, unit_price) VALUES ($1, $2, $3, $4, $5)', [id, l.no, l.p.id, l.quantity, l.unitPrice]);
     }
+    await upsertPosClient(db, actor, input.customerName, input.customerDocument, input.customerPhone, null, `pedido nº ${number} do caixa ${t.code}`);
     await writeAudit(db, actor.audit, { action: 'pos.order_created', entity: 'pos_order', entityId: id, metadata: { number, terminal: t.code, total: fromCents(total), customer: input.customerName ?? null } });
     return { ...(await getOrderTx(db, id)), duplicate: false };
   });

@@ -107,6 +107,34 @@ describe('caixa: venda com aluguel de carrinho', () => {
     expect(no.json().error.message).toMatch(/uma das formas precisa cobrir o aluguel/);
   });
 
+  it('busca de cliente cadastrado no caixa (operador, por nome ou CPF/CNPJ) e cadastro automático na venda e no pedido', async () => {
+    // o locatário do aluguel acima já aparece na busca
+    const byName = await call(operador.cookie, 'GET', '/pos/clients?q=fulano%20fict');
+    expect(byName.statusCode, byName.body).toBe(200);
+    expect(byName.json()[0]).toMatchObject({ name: 'Fulano Ficticio', document: '73180645253', person_type: 'PF', phone: '(61) 90000-0000' });
+    expect((await call(operador.cookie, 'GET', '/pos/clients?q=731.806')).json().map((c: { document: string }) => c.document)).toContain('73180645253');
+    expect((await call(operador.cookie, 'GET', '/pos/clients?q=a')).json()).toEqual([]);
+    // venda comum com cliente PJ identificado (CNPJ na nota): cadastra e liga a venda
+    const v = await sale({ customerName: 'Sorveteria Ficticia Ltda', customerDocument: '11.222.333/0001-81', customerPhone: '(61) 3000-0000' });
+    expect(v.statusCode, v.body).toBe(201);
+    const c = (await getPool().query(`SELECT c.name, c.person_type, c.phone, s.client_id = c.id AS linked FROM sales s JOIN ext_clients c ON c.id = s.client_id WHERE s.id = $1`, [v.json().id])).rows[0];
+    expect(c).toEqual({ name: 'Sorveteria Ficticia Ltda', person_type: 'PJ', phone: '(61) 3000-0000', linked: true });
+    // cliente já cadastrado escolhido na busca: não duplica
+    const again = await sale({ customerName: 'Sorveteria Ficticia Ltda', customerDocument: '11222333000181' });
+    expect(again.statusCode).toBe(201);
+    expect((await getPool().query(`SELECT count(*)::int AS n FROM ext_clients WHERE document = '11222333000181'`)).rows[0].n).toBe(1);
+    // só o CPF na nota (sem nome) ou documento inválido: a venda vale, mas não cadastra
+    expect((await sale({ customerDocument: '91827364564' })).statusCode).toBe(201);
+    expect((await sale({ customerName: 'Fulano Invalido', customerDocument: '12345678900' })).statusCode).toBe(201);
+    expect((await getPool().query(`SELECT count(*)::int AS n FROM ext_clients WHERE document IN ('12345678900') OR name = 'Fulano Invalido'`)).rows[0].n).toBe(0);
+    // pedido pago com cliente identificado também cadastra
+    const central = (await getPool().query(`SELECT id FROM locations WHERE kind = 'central'`)).rows[0].id;
+    await call(owner.cookie, 'POST', '/stock/movements', { idempotencyKey: randomUUID(), type: 'entrada_inicial', lines: [{ productId: prod, quantity: '200', toLocationId: central, unitCost: '2.00' }] });
+    const o = await call(operador.cookie, 'POST', '/pos/orders', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '2' }], customerName: 'Pedido Ficticio Silva', customerDocument: '264.719.835-73', customerPhone: '(61) 98888-0000' });
+    expect(o.statusCode, o.body).toBe(201);
+    expect((await getPool().query(`SELECT count(*)::int AS n FROM ext_clients WHERE document = '26471983573'`)).rows[0].n).toBe(1);
+  });
+
   it('cancelar a venda (Proprietário) estorna o aluguel e libera o carrinho', async () => {
     const before = Number(await balance());
     const c = await call(owner.cookie, 'POST', `/pos/sales/${saleId}/cancel`, { reason: 'Cliente desistiu (teste)' });

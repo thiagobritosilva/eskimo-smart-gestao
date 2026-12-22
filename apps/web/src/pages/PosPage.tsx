@@ -15,6 +15,7 @@ import { NewOrderForm, OrdersList, printOrder, type PosOrder } from '../componen
 import { printNfce, type FiscalDoc } from '../components/nfce-danfe';
 import { printHtml } from '../lib/print';
 import { printCartRentalTerm } from '../components/cart-rental-term';
+import { ClientPicker, clientNoteName } from '../components/pos-client-picker';
 import type { MirrorSale } from '../components/sale-mirror';
 
 // ------------------------------------------------------------------ tipos
@@ -591,9 +592,10 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       }
       setOrder(null); setExch(null); setRental(null);
       setReceipt(r); setDialog('receipt'); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setMsg(null); setSaleKey(crypto.randomUUID());
-      if (autoPrint) printReceipt(r);
+      // cliente identificado (CPF/CNPJ na nota): a nota fiscal (NFC-e) sai impressa na hora, mesmo sem a impressão automática ligada
+      if (autoPrint || r.customer_document) printReceipt(r);
       // aluguel de carrinho: o termo de locação sai na hora para a assinatura do locatário
-      if (r.cartRental) setTimeout(() => printPosRentalTerm(r), autoPrint ? 1200 : 0);
+      if (r.cartRental) setTimeout(() => printPosRentalTerm(r), autoPrint || r.customer_document ? 1200 : 0);
       void qc.invalidateQueries({ queryKey: ['pos'] });
     },
   });
@@ -775,7 +777,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       </div>
 
       <Modal open={dialog === 'cpf'} title="CPF na nota?" onClose={() => setDialog(null)}>
-        {dialog === 'cpf' && <CpfPrompt onDone={(document) => { if (document) setCustomer({ name: customer?.name ?? '', document }); setDialog('pay'); }} />}
+        {dialog === 'cpf' && <CpfPrompt onDone={(document, name) => { if (document) setCustomer({ name: name ?? customer?.name ?? '', document }); setDialog('pay'); }} />}
       </Modal>
       <Modal open={dialog === 'pay'} size="lg" title="Pagamento" onClose={() => setDialog(null)}>
         {dialog === 'pay' && <PaymentDialog total={exch ? due : total + rentalCents(rental)} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
@@ -1058,8 +1060,9 @@ function CustomerForm({ initial, onSave }: { initial: { name: string; document: 
   const invalid = digits.length > 0 && digits.length !== 11 && digits.length !== 14;
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); onSave(name.trim() || digits ? { name: name.trim(), document: digits } : null); }}>
-      <p className="text-sm text-slate-600">Preencha só se o cliente pedir identificação no recibo. É dado pessoal: registre o mínimo necessário.</p>
-      <Field label="Nome"><input autoFocus className="input" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+      <ClientPicker autoFocus onPick={(c) => { setName(clientNoteName(c)); setDocument(c.document ?? ''); }} />
+      <p className="text-sm text-slate-600">Cliente novo: preencha nome e CPF/CNPJ — ele é cadastrado em Clientes ao finalizar e sai na nota fiscal. É dado pessoal: registre o mínimo necessário.</p>
+      <Field label="Nome / razão social"><input className="input" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <Field label="CPF ou CNPJ"><input className="input" inputMode="numeric" value={document} onChange={(e) => setDocument(e.target.value)} /></Field>
       {invalid && <Alert kind="warning">CPF tem 11 dígitos e CNPJ tem 14.</Alert>}
       <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => onSave(null)}>Consumidor não identificado</button><button className="btn-primary" disabled={invalid || (!!name.trim() && name.trim().length < 2)}>Salvar</button></div>
@@ -1068,13 +1071,14 @@ function CustomerForm({ initial, onSave }: { initial: { name: string; document: 
 }
 
 /** Pergunta do CPF/CNPJ na nota antes de gerar a NFC-e (Enter sem digitar = sem CPF). */
-function CpfPrompt({ onDone }: { onDone: (document: string | null) => void }) {
+function CpfPrompt({ onDone }: { onDone: (document: string | null, name?: string) => void }) {
   const [doc, setDoc] = useState('');
   const digits = doc.replace(/\D/g, '');
   const valid = digits.length === 11 || digits.length === 14;
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (!digits) onDone(null); else if (valid) onDone(digits); }}>
       <p className="text-sm text-slate-600">O cliente quer o CPF (ou CNPJ) na nota fiscal?</p>
+      <ClientPicker onPick={(c) => { if (c.document) onDone(c.document, clientNoteName(c)); }} />
       <Field label="CPF ou CNPJ"><input autoFocus className="input h-12 text-lg" inputMode="numeric" placeholder="Só números" value={doc} onChange={(e) => setDoc(e.target.value)} /></Field>
       {digits && !valid && <p className="text-xs text-red-700">CPF tem 11 dígitos e CNPJ tem 14.</p>}
       <div className="flex justify-end gap-2">
@@ -1195,8 +1199,9 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
   };
   return (
     <form className="space-y-3" onSubmit={submit}>
+      <ClientPicker autoFocus onPick={(c) => { setName(clientNoteName(c)); setDocument(c.document ?? ''); if (c.phone) setPhone(c.phone); if (c.address) setAddress(c.address); }} />
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Locatário (nome completo)"><input className="input" value={name} onChange={(e) => setName(e.target.value)} autoFocus maxLength={120} /></Field>
+        <Field label="Locatário (nome completo)"><input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></Field>
         <Field label="CPF / CNPJ"><input className="input" value={document} onChange={(e) => setDocument(e.target.value)} inputMode="numeric" maxLength={18} /></Field>
         <Field label="Telefone"><input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} /></Field>
         <Field label="Endereço (sai no termo)"><input className="input" value={address} onChange={(e) => setAddress(e.target.value)} maxLength={300} placeholder="Rua, número, bairro, cidade/UF" /></Field>

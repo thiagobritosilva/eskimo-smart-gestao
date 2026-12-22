@@ -15,6 +15,7 @@ import { createCostOut } from '../costout/costout.service.js';
 import { cancelDocumentInDb, documentForSale, emitForSale } from '../fiscal/nfce.service.js';
 import { reverseMovement, type Actor } from '../stock/stock.service.js';
 import { lockOrderForSale } from './orders.service.js';
+import { upsertPosClient } from './clients.js';
 
 /**
  * Frente de caixa (PDV próprio).
@@ -387,6 +388,7 @@ export interface SaleInput {
   payments: { methodCode: string; amount: string }[];
   /** opcional: só quando o cliente pede identificação no recibo */
   customerName?: string | null;
+  customerPhone?: string | null;
   customerDocument?: string | null;
   /** desconto sócios: autorização (senha do sócio) — itens a preço de custo */
   ownerAuthorizationId?: string | null;
@@ -708,6 +710,12 @@ export async function createSale(actor: Actor, input: SaleInput) {
       );
     }
     const rental = input.cartRental ? await rentCartAtPos(db, actor, saleId, number, terminal, input, rentalPay!.methodCode) : null;
+    // cliente identificado (nome + CPF/CNPJ): cadastro automático em Clientes e venda ligada a ele (nota com o destinatário)
+    const finalName = input.customerName ?? null; const finalDoc = input.customerDocument ?? null;
+    if (!rental && finalDoc) {
+      const clientId = await upsertPosClient(db, actor, finalName, finalDoc, input.customerPhone ?? null, null, `venda do caixa ${terminal.code} nº ${number}`);
+      if (clientId) await db.query('UPDATE sales SET client_id = $2 WHERE id = $1 AND client_id IS NULL', [saleId, clientId]);
+    }
     if (order) {
       await db.query('UPDATE sales SET stock_location_id = $2, pos_order_id = $3, fiscal_deferred = $4 WHERE id = $1', [saleId, order.sep, order.id, !!input.fiscalDeferred]);
       await db.query(`UPDATE pos_orders SET status = 'vendido', sale_id = $2, sold_at = now() WHERE id = $1`, [order.id, saleId]);
@@ -769,7 +777,7 @@ async function rentCartAtPos(
   const cat = (await db.query<{ id: string }>(`SELECT id FROM financial_categories WHERE kind = 'receita' AND lower(name) = 'aluguel de carrinhos'`)).rows[0];
   if (!cat) throw Errors.businessRule('Categoria "Aluguel de carrinhos" não encontrada no financeiro.');
   const name = input.customerName!.trim();
-  const clientId = await upsertRenterClient(db, actor, name, input.customerDocument ?? null, r.renterPhone ?? null, r.renterAddress ?? null, `aluguel do carrinho ${cart.code} no caixa ${terminal.code} nº ${number}`);
+  const clientId = await upsertPosClient(db, actor, name, input.customerDocument ?? null, r.renterPhone ?? null, r.renterAddress ?? null, `aluguel do carrinho ${cart.code} no caixa ${terminal.code} nº ${number}`);
   const base = {
     direction: 'receber' as const, description: `Aluguel ${cart.code}${freight ? ' + frete' : ''} — ${name} (caixa ${terminal.code} nº ${number})`.slice(0, 200), categoryId: cat.id,
     counterparty: name.slice(0, 120), document: input.customerDocument ?? null, paymentMethodCode: r.methodCode,
@@ -793,35 +801,6 @@ async function rentCartAtPos(
   return { rental: row.number, cart: cart.code, startedOn: r.startedOn, until, amount: fromCents(amount), freight: fromCents(freight), delivered, method: r.methodCode, clientId };
 }
 
-/**
- * Cadastro automático do locatário em Clientes (pelo CPF/CNPJ). Já cadastrado: só completa telefone/endereço que estejam
- * vazios (não sobrescreve o cadastro). Novo: cria com nome, documento, telefone e endereço, com auditoria da origem.
- */
-async function upsertRenterClient(
-  db: Parameters<Parameters<typeof withTransaction>[0]>[0], actor: Actor, name: string, document: string | null, phone: string | null, address: string | null, origin: string,
-): Promise<string | null> {
-  const doc = (document ?? '').replace(/\D/g, '');
-  if (doc.length !== 11 && doc.length !== 14) return null;
-  const ph = phone?.trim() || null; const ad = address?.trim() || null;
-  const found = (await db.query<{ id: string; phone: string | null; address: string | null }>('SELECT id, phone, address FROM ext_clients WHERE document = $1 FOR UPDATE', [doc])).rows[0];
-  if (found) {
-    if ((!found.phone && ph) || (!found.address && ad)) {
-      await db.query('UPDATE ext_clients SET phone = coalesce(phone, $2), address = coalesce(address, $3) WHERE id = $1', [found.id, ph, ad]);
-      await writeAudit(db, actor.audit, { action: 'wholesale.client_updated', entity: 'ext_client', entityId: found.id, before: found, after: { phone: found.phone ?? ph, address: found.address ?? ad }, metadata: { origem: origin } });
-    }
-    return found.id;
-  }
-  // nome é único no cadastro (com o bairro): homônimo com outro documento recebe o final do documento no nome
-  const taken = (await db.query(`SELECT 1 FROM ext_clients WHERE lower(name) = lower($1) AND district IS NULL`, [name])).rowCount;
-  const finalName = (taken ? `${name} (${doc.length === 11 ? 'CPF' : 'CNPJ'} final ${doc.slice(-4)})` : name).slice(0, 200);
-  const row = (await db.query<{ id: string }>(
-    `INSERT INTO ext_clients (name, document, person_type, ie_indicator, phone, address, notes, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-    [finalName, doc, doc.length === 14 ? 'PJ' : 'PF', doc.length === 14 ? null : '9', ph, ad, `Cadastrado automaticamente: ${origin}.`, actor.userId],
-  )).rows[0]!;
-  await writeAudit(db, actor.audit, { action: 'wholesale.client_created', entity: 'ext_client', entityId: row.id, after: { name: finalName, document: doc, phone: ph, address: ad }, metadata: { origem: origin } });
-  return row.id;
-}
 
 export async function getSaleReceipt(saleId: string) {
   const db = getPool();

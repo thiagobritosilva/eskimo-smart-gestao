@@ -6,6 +6,7 @@ import { getPool } from '../../db/pool.js';
 import { Errors } from '../../lib/errors.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './pos.service.js';
+import { searchPosClients } from './clients.js';
 import * as orders from './orders.service.js';
 import * as exchange from './exchange.service.js';
 import { availableCarts } from '../stock/carts.service.js';
@@ -146,6 +147,8 @@ export async function posRoutes(app: FastifyInstance) {
   });
 
   // carrinhos livres no período (o caixa aluga o carrinho junto com a venda)
+  // clientes já cadastrados (PF/PJ) para o operador do caixa escolher: venda, pedido e aluguel de carrinho
+  app.get('/pos/clients', { preHandler: operate }, async (req) => searchPosClients(parse(z.object({ q: z.string().max(80).default('') }), req.query).q));
   app.get('/pos/carts/availability', { preHandler: operate }, async (req) => {
     const q = parse(z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).refine((x) => x.from <= x.to, 'Período inválido.'), req.query);
     return availableCarts(q.from, q.to);
@@ -161,6 +164,7 @@ export async function posRoutes(app: FastifyInstance) {
       // pagamento interno "troca" não vem da tela: o crédito é calculado pelo sistema a partir da devolução
       payments: z.array(z.object({ methodCode: z.string().regex(/^[a-z_]+$/).refine((v) => v !== 'troca', 'Forma de pagamento inválida.'), amount: money })).max(10),
       customerName: z.string().trim().min(2).max(120).nullable().optional(),
+      customerPhone: z.string().trim().max(30).nullable().optional(),
       customerDocument: z.string().transform((v) => v.replace(/\D/g, '')).refine((v) => v === '' || /^(\d{11}|\d{14})$/.test(v), 'CPF (11) ou CNPJ (14 dígitos).').transform((v) => v || null).nullable().optional(),
       ownerAuthorizationId: uuidSchema.nullable().optional(),
       orderId: uuidSchema.nullable().optional(),

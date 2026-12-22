@@ -6,6 +6,8 @@ import { useIsOwner } from '../lib/auth';
 import { formatDate, formatDateTime, formatMoney, todayYMD } from '../lib/format';
 import { printHtml } from '../lib/print';
 import { Alert, Field, Spinner } from './ui';
+import { ClientPicker, clientNoteName } from './pos-client-picker';
+import { printNfce } from './nfce-danfe';
 
 /** Pedido (pré-venda) do caixa: mercadoria separada, sem pagamento e sem nota; vira venda quando o cliente aprovar. */
 export interface PosOrder {
@@ -83,8 +85,9 @@ export function NewOrderForm({ terminalId, items, initialCustomer, onDone }: {
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(paid); }}>
       <p className="text-sm text-slate-600">O pedido <b>dá baixa no estoque na hora</b> (mercadoria separada) e o <b>pagamento é recebido agora</b>, entrando no caixa do dia. O cliente leva o comprovante do pedido. A <b>nota fiscal sai na entrega</b>: Pedidos › Emitir nota — a mercadoria não sai sem ela.</p>
+      <ClientPicker autoFocus onPick={(c) => setF((v) => ({ ...v, name: clientNoteName(c), document: c.document ?? '', phone: c.phone ?? v.phone }))} />
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Cliente"><input className="input" autoFocus maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Nome (opcional)" /></Field>
+        <Field label="Cliente"><input className="input" maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Nome (opcional)" /></Field>
         <Field label="Telefone / WhatsApp"><input className="input" maxLength={30} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></Field>
         <Field label="CPF / CNPJ (opcional)"><input className="input" inputMode="numeric" value={f.document} onChange={(e) => setF({ ...f, document: e.target.value })} /></Field>
         <Field label="Observação"><input className="input" maxLength={500} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></Field>
@@ -110,7 +113,12 @@ export function OrdersList({ onCharge }: { onCharge: (o: PosOrder) => void }) {
   const load = async (id: string) => api.get<PosOrder>(`/pos/orders/${id}`);
   const emit = useMutation({
     mutationFn: (saleId: string) => api.post<{ status: string; sefaz_message?: string | null; last_error?: string | null }>(`/pos/sales/${saleId}/emit-nfce`),
-    onSuccess: (d) => { setErr(d.status === 'autorizada' ? null : `Nota não autorizada: ${d.sefaz_message ?? d.last_error ?? d.status}`); void qc.invalidateQueries({ queryKey: ['pos'] }); },
+    onSuccess: (d, saleId) => {
+      setErr(d.status === 'autorizada' ? null : `Nota não autorizada: ${d.sefaz_message ?? d.last_error ?? d.status}`);
+      // nota da entrega autorizada: a NFC-e (com o CPF/CNPJ do cliente) sai impressa na hora
+      if (d.status === 'autorizada') void api.get<Parameters<typeof printNfce>[0]>(`/pos/sales/${saleId}`).then((r) => (r.fiscal ? printNfce(r) : null)).catch(() => null);
+      void qc.invalidateQueries({ queryKey: ['pos'] });
+    },
     onError: (e) => setErr(errorMessage(e)),
   });
   const cancel = useMutation({
