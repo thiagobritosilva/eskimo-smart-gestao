@@ -1296,3 +1296,23 @@ com impacto e estratégia de preservação de dados.
   financeiro. Parcelas futuras continuam saindo como duplicatas.
 - O payload é remontado a cada tentativa: nota já rejeitada passa com **Reenviar** (Configurações › Nota fiscal).
 - Teste `zz-wholesale` (vencendo hoje: sem duplicata/fatura, indicador 1).
+
+## 0076_assistente_ia — Fase 6: Assistente IA (2026-12-23)
+- **O quê:** tabelas `ai_secrets` (chave da API cifrada com `APP_ENCRYPTION_KEY`, como `fiscal_secrets`),
+  `ai_conversations`, `ai_messages` e `ai_tool_calls`; configuração `ai.config` em `app_settings`
+  (desligado por padrão, modelo `claude-opus-5-6`, limite de 40 perguntas/dia por Proprietário).
+  Módulo `apps/api/src/modules/ai` (rotas `/api/ai/*`) e tela `/assistente` (substitui o aviso "previsto para a Fase 6").
+- **Decisões do Proprietário:** provedor único Anthropic (Claude, SDK oficial `@anthropic-ai/sdk`); acesso só do perfil
+  Proprietário (Gerente e demais recebem 403 e não veem o menu); **nenhum dado pessoal vai ao provedor**.
+- **Somente leitura:** 6 ferramentas que chamam os mesmos serviços das telas (Análise de vendas, ranking mensal, DRE por grupos,
+  painel financeiro, Rentabilidade, Reposição de estoque). Nenhuma escreve, lança, cancela ou emite nada.
+- **Proteção de dados (LGPD):** as ferramentas devolvem só agregados de negócio; ficam de fora nomes de clientes,
+  fornecedores e funcionários, CPF/CNPJ, telefone, endereço, o detalhe da DRE por categoria e as ressalvas com nomes de despesas.
+  CPF, CNPJ, telefone e e-mail digitados na pergunta são mascarados antes do envio. O provedor também não recebe IDs internos.
+- **Controle:** conversas, mensagens (inclusive os blocos trocados com o provedor) e cada chamada de ferramenta são imutáveis
+  (trigger `forbid_mutation`); "sem dados" é registrado como tal e o modelo é instruído a dizer que não há dados, citando fonte e período;
+  limite diário configurável + 5 perguntas/minuto + uma por vez; troca/remoção da chave auditada sem o valor (`ai.key_updated`/`ai.key_removed`).
+  Cada Proprietário só vê as próprias conversas. Recusa do provedor tem fallback automático do servidor (`fallbacks: "default"`).
+- **Diferença do plano original (docs/02):** sem `ai_clients`/tokens de acesso externo — o uso é só pela tela, por Proprietário autenticado.
+- **Impacto:** somente tabelas novas; nada existente alterado. Sem perda de dados.
+- **Testes:** `zz-assistente-ia.test.ts` (8 testes, provedor simulado — nenhum teste chama a Anthropic).

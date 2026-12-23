@@ -10,6 +10,8 @@ export interface NavItem {
   permission?: string;
   /** Esconde o item de quem TEM esta permissão (ex.: "Início" some para quem vê o Dashboard). */
   hideWhen?: string;
+  /** Só aparece para o perfil Proprietário. */
+  ownerOnly?: boolean;
   /** Fase em que o módulo será entregue; ausente = disponível. */
   phase?: number;
   section: 'Visão geral' | 'Operação' | 'Gestão' | 'Sistema';
@@ -33,7 +35,7 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/relatorios', label: 'Relatórios', icon: FileText, permission: 'reports.view', section: 'Gestão' },
   { to: '/analise-vendas', label: 'Análise de vendas', icon: ChartColumnIncreasing, permission: 'sales.view', section: 'Gestão' },
   { to: '/indicadores', label: 'Rentabilidade', icon: BarChart3, permission: 'products.view_cost', section: 'Gestão' },
-  { to: '/assistente', label: 'Assistente IA', icon: Bot, permission: 'ai.chat', phase: 6, section: 'Gestão' },
+  { to: '/assistente', label: 'Assistente IA', icon: Bot, permission: 'ai.chat', ownerOnly: true, section: 'Gestão' },
   { to: '/pdv', label: 'PDV Connector', icon: Plug, permission: 'sales.view', section: 'Sistema' },
   { to: '/usuarios', label: 'Usuários', icon: Users, permission: 'users.view', section: 'Sistema' },
   { to: '/auditoria', label: 'Auditoria', icon: ShieldCheck, permission: 'audit.view', section: 'Sistema' },

@@ -11,8 +11,9 @@ import { GlobalSearch } from '../components/global-search';
 import { ReminderNotifier } from '../components/reminders';
 
 function useVisibleNav(): NavItem[] {
-  const { can } = useAuth();
-  return NAV_ITEMS.filter((i) => (!i.permission || can(i.permission)) && !(i.hideWhen && can(i.hideWhen)));
+  const { can, user } = useAuth();
+  const owner = user?.roleCode === 'PROPRIETARIO';
+  return NAV_ITEMS.filter((i) => (!i.permission || can(i.permission)) && !(i.hideWhen && can(i.hideWhen)) && (!i.ownerOnly || owner));
 }
 
 function Sidebar({ onNavigate }: { onNavigate?: () => void }) {

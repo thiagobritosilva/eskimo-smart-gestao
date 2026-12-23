@@ -23,7 +23,7 @@ import { UsersPage } from './pages/UsersPage';
 import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { ProfilePage } from './pages/ProfilePage';
-import { ComingSoonPage } from './pages/ComingSoonPage';
+import { AssistantPage } from './pages/AssistantPage';
 import { FreezersPage } from './pages/FreezersPage';
 import { LocationDetailPage } from './pages/LocationDetailPage';
 import { CartsPage } from './pages/CartsPage';
@@ -62,10 +62,6 @@ function Home() {
   return can('dashboard.view') ? <DashboardPage /> : <QuickStartPage />;
 }
 
-const FUTURE = [
-  { path: 'assistente', title: 'Assistente IA', phase: 6, perm: 'ai.chat', desc: 'Consultas em linguagem natural via Claude e ChatGPT, somente leitura, sobre os dados reais da loja.' },
-];
-
 export function App() {
   return (
     <Routes>
@@ -102,9 +98,7 @@ export function App() {
         <Route path="estoque" element={<RequirePermission permission="stock.view"><StockHubPage /></RequirePermission>} />
         <Route path="inventario" element={<Navigate to="/estoque?aba=contagens" replace />} />
         <Route path="inventario/:id" element={<RequirePermission permission="stock.view"><InventoryCountPage /></RequirePermission>} />
-        {FUTURE.map((f) => (
-          <Route key={f.path} path={f.path} element={<RequirePermission permission={f.perm}><ComingSoonPage title={f.title} phase={f.phase} description={f.desc} /></RequirePermission>} />
-        ))}
+        <Route path="assistente" element={<RequirePermission permission="ai.chat"><AssistantPage /></RequirePermission>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
