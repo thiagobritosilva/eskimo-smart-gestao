@@ -113,7 +113,7 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
       const doc = f.renterDocument.replace(/\D/g, '');
       if (f.renterName.trim().length < 2) throw new Error(pj ? 'Informe a razão social.' : 'Informe o nome completo do locatário.');
       if (doc.length !== (pj ? 14 : 11)) throw new Error(`Para lançar o pedido com NF-e, informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos)'}.`);
-      if (!(Number(toDecimal(f.amount) || 0) > 0)) throw new Error('Informe o valor do aluguel.');
+      if (!f.amount.trim() || !(Number(toDecimal(f.amount)) >= 0)) throw new Error('Informe o valor do aluguel (0 = cortesia).');
       if (f.expectedReturn && f.expectedReturn < f.startedOn) throw new Error('A devolução prevista não pode ser anterior à retirada.');
       return api.post<{ clientId: string }>('/carts/clients/register', {
         renterName: f.renterName, renterDocument: f.renterDocument, renterPhone: f.renterPhone || null, clientId, cartCode: cart.code,
@@ -137,7 +137,7 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
     const doc = f.renterDocument.replace(/\D/g, '');
     if (f.renterName.trim().length < 2) return setHandoffErr(pj ? 'Informe a razão social.' : 'Informe o nome completo do locatário.');
     if (doc.length !== (pj ? 14 : 11)) return setHandoffErr(`Para lançar no caixa (nota fiscal e termo), informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos)'}.`);
-    if (!(Number(toDecimal(f.amount) || 0) > 0)) return setHandoffErr('Informe o valor do aluguel.');
+    if (!f.amount.trim() || !(Number(toDecimal(f.amount)) >= 0)) return setHandoffErr('Informe o valor do aluguel (0 = cortesia).');
     if (f.expectedReturn && f.expectedReturn < f.startedOn) return setHandoffErr('A devolução prevista não pode ser anterior à retirada.');
     if (delivered && freight.trim() && toDecimal(freight) === '') return setHandoffErr('Valor do frete inválido.');
     const address = [[f.street, f.number].filter((x) => x.trim()).join(', '), f.complement, f.district, [f.city, f.uf].filter((x) => x.trim()).join('/'),
@@ -217,7 +217,7 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
         <Field label="Devolução prevista"><input className="input" type="date" min={f.startedOn} value={f.expectedReturn} onChange={set('expectedReturn')} /></Field>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Valor do aluguel (R$)" hint="Em branco = não informado."><input className="input" inputMode="decimal" value={f.amount} onChange={set('amount')} /></Field>
+        <Field label="Valor do aluguel (R$)" hint="0 = cortesia (brinde), sem conta a receber. Em branco = não informado."><input className="input" inputMode="decimal" value={f.amount} onChange={set('amount')} /></Field>
         <Field label="Cobrança">
           <select className="input" value={f.billingPeriod} onChange={set('billingPeriod')}>
             <option value="">Não informada</option>

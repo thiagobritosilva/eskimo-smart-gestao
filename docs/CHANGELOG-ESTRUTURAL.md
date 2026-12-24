@@ -1394,3 +1394,11 @@ com impacto e estratégia de preservação de dados.
   substituído como já era). Aluguel lançado no **caixa**: orienta cancelar a venda e lançar de novo.
 - Formulários de aluguel: ao mudar a retirada, a devolução acompanha (mesma quantidade de dias).
 - **Testes:** `zz-alterar-aluguel.test.ts`.
+
+## Aluguel de carrinho de cortesia — valor 0 (2026-12-24, migração 0079)
+- Antes, valor 0 batia na regra do banco (`amount > 0`) e a tela mostrava "Não foi possível concluir a operação".
+- **0079:** `cart_rentals.amount >= 0` (0 = cortesia/brinde; NULL continua "não informado").
+- Avulso (Carrinhos), no caixa e no pedido (Vendas a clientes): valor 0 é aceito. Com total zero (aluguel + frete) **não se
+  lança conta a receber**; fica a reserva (e o termo, no caixa), com observação "aluguel de cortesia". Com frete cobrado, a conta
+  a receber é só o frete. Valor negativo continua recusado.
+- **Testes:** `zz-aluguel-pedido.test.ts` (os três caminhos).

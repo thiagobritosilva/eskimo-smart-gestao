@@ -385,7 +385,7 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
   });
   if (opts.isLoading || clients.isLoading || !o) return <Spinner />;
   const prazoOk = mode === 'avista' || (partsSum === toReceive && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()));
-  const rentOk = !rentOn || (!!rent.cartId && rentAll > 0);
+  const rentOk = !rentOn || (!!rent.cartId && rent.amount.trim() !== '' && rentAll >= 0); // 0 = cortesia
   const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (

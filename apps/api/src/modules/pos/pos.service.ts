@@ -757,7 +757,7 @@ async function rentCartAtPos(
 ) {
   const r = { ...input.cartRental!, methodCode };
   const amount = toCents(r.amount, 'valor do aluguel');
-  if (!(amount > 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho.');
+  if (!(amount >= 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho (0 = cortesia).');
   const freight = r.freight ? toCents(r.freight, 'frete') : 0;
   if (freight < 0) throw Errors.badRequest('Frete inválido.');
   const delivered = !!r.delivered || freight > 0;
@@ -789,7 +789,8 @@ async function rentCartAtPos(
     plan: { count: 1, firstDueDate: todaySP() },
   };
   const fin = elevate(actor, 'finance.manage');
-  const t = r.methodCode === 'dinheiro'
+  // cortesia (aluguel 0 e sem frete): sem conta a receber — fica a reserva e o termo
+  const t = amount + freight === 0 ? null : r.methodCode === 'dinheiro'
     ? await createTitleInDb(db, fin, { ...base, settleNow: { accountId: terminal.cash_account_id } })
     : await createTitleInDb(db, fin, base);
   const row = (await db.query<{ id: string; number: string }>(
@@ -797,7 +798,7 @@ async function rentCartAtPos(
                                title_id, notes, idempotency_key, created_by, sale_id, freight_amount, delivered, client_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'avulso', $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, number::text`,
     [r.cartId, name, input.customerDocument ?? null, r.renterPhone?.trim() || null, r.renterAddress?.trim() || null, r.startedOn, until, fromCents(amount),
-      t.id, `Venda do caixa ${terminal.code} nº ${number}`, `venda:${saleId}`, actor.userId, saleId, fromCents(freight), delivered, clientId],
+      t?.id ?? null, `Venda do caixa ${terminal.code} nº ${number}${amount + freight === 0 ? ' — aluguel de cortesia' : ''}`, `venda:${saleId}`, actor.userId, saleId, fromCents(freight), delivered, clientId],
   )).rows[0]!;
   if (clientId) await db.query('UPDATE sales SET client_id = $2 WHERE id = $1 AND client_id IS NULL', [saleId, clientId]);
   return { rental: row.number, cart: cart.code, startedOn: r.startedOn, until, amount: fromCents(amount), freight: fromCents(freight), delivered, method: r.methodCode, clientId };

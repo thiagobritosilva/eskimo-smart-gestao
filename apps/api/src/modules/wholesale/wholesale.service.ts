@@ -251,7 +251,7 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
 async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: string, client: { id: string; name: string; legal_name: string | null; document: string | null }, input: WholesaleInput, rentInst: { dueDate: string; amount: string }[] | null) {
   const r = input.cartRental!;
   const amount = toCents(r.amount);
-  if (!(amount > 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho.');
+  if (!(amount >= 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho (0 = cortesia).');
   const until = r.expectedReturn || r.startedOn;
   if (until < r.startedOn) throw Errors.badRequest('A devolução do carrinho não pode ser antes da retirada.');
   const cart = (await db.query<{ code: string; status: string }>(
@@ -270,6 +270,15 @@ async function rentCartWithSale(db: Tx, actor: Actor, saleId: string, number: st
       `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, started_on, expected_return, amount, billing_period, title_id, notes, idempotency_key, created_by, sale_id, billed_in_sale)
        VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11, true)`,
       [r.cartId, client.name, client.document, r.startedOn, until, fromCents(amount), r.billingPeriod ?? 'diaria', `Venda a cliente nº ${number} (na NF-e como outras despesas)`, `venda:${saleId}`, actor.userId, saleId],
+    );
+    return;
+  }
+  if (amount === 0) {
+    // cortesia (brinde): só a reserva do carrinho, sem conta a receber
+    await db.query(
+      `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, started_on, expected_return, amount, billing_period, title_id, notes, idempotency_key, created_by, sale_id)
+       VALUES ($1, $2, $3, $4, $5, 0, $6, NULL, $7, $8, $9, $10)`,
+      [r.cartId, client.name, client.document, r.startedOn, until, r.billingPeriod ?? 'diaria', `Venda a cliente nº ${number} — aluguel de cortesia`, `venda:${saleId}`, actor.userId, saleId],
     );
     return;
   }

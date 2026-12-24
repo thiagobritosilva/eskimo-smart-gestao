@@ -1202,7 +1202,7 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
     if (!valid) return setErr('A devolução não pode ser antes da retirada.');
     const cart = free.find((c) => c.id === cartId);
     if (!cart) return setErr('Escolha um carrinho livre nessas datas.');
-    if (!(cents(toDecimal(amount)) > 0)) return setErr('Informe o valor do aluguel.');
+    if (!amount.trim() || !(cents(toDecimal(amount)) >= 0)) return setErr('Informe o valor do aluguel (0 = cortesia).');
     if (delivered && toDecimal(freight) === '' && freight.trim()) return setErr('Valor do frete inválido.');
     if (delivered && !address.trim()) return setErr('Com frete, informe o endereço de entrega do carrinho.');
     onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, delivered, freight: delivered ? freight : '', phone, address, details: doc === (customer?.document ?? '').replace(/\D/g, '') ? initial?.details ?? null : null }, { name: name.trim(), document: doc });

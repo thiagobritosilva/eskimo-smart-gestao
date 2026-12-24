@@ -102,4 +102,41 @@ describe('aluguel da tela Carrinhos com frete e pedido no caixa', () => {
     const rent = (await getPool().query('SELECT renter_name, amount::text, sale_id FROM cart_rentals WHERE sale_id = $1', [v.json().id])).rows[0];
     expect(rent).toMatchObject({ renter_name: 'Pedro Ficticio Pedido', amount: '70.00' });
   });
+
+  it('aluguel de cortesia (valor 0): reserva registrada sem conta a receber — avulso, no caixa e no pedido', async () => {
+    // avulso, com "lançar conta a receber" marcado: não há o que receber
+    const r = await call(owner.cookie, 'POST', `/carts/${carts[0]}/rentals`, {
+      idempotencyKey: randomUUID(), startedOn: '2033-04-10', renterName: 'Brinde Ficticio', amount: '0', createReceivable: true,
+    });
+    expect(r.statusCode, r.body).toBe(201);
+    expect(r.json().titleId).toBeNull();
+    expect((await getPool().query('SELECT amount::text, title_id FROM cart_rentals WHERE id = $1', [r.json().id])).rows[0]).toEqual({ amount: '0.00', title_id: null });
+    // cortesia do aluguel, mas com frete cobrado: a conta a receber é só o frete
+    const f = await call(owner.cookie, 'POST', `/carts/${carts[0]}/rentals`, {
+      idempotencyKey: randomUUID(), startedOn: '2033-04-12', renterName: 'Brinde Frete Ficticio', amount: '0', delivered: true, freight: '25.00', createReceivable: true,
+    });
+    expect(f.statusCode, f.body).toBe(201);
+    expect((await getPool().query('SELECT total_amount::text FROM financial_titles WHERE id = $1', [f.json().titleId])).rows[0].total_amount).toBe('25.00');
+    // valor negativo continua recusado
+    expect((await call(owner.cookie, 'POST', `/carts/${carts[0]}/rentals`, { idempotencyKey: randomUUID(), startedOn: '2033-04-14', renterName: 'X Ficticio', amount: '-1' })).statusCode).toBe(400);
+
+    // no caixa: cliente paga só os produtos; aluguel de cortesia fica registrado com o termo
+    const pos = await call(operador.cookie, 'POST', '/pos/sales', {
+      terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '2' }], payments: [{ methodCode: 'pix', amount: '10.00' }],
+      customerName: 'Cliente Brinde Caixa Ficticio', customerDocument: '13579246828', cartRental: { cartId: carts[1], startedOn: '2033-04-20', amount: '0' },
+    });
+    expect(pos.statusCode, pos.body).toBe(201);
+    const pr = (await getPool().query('SELECT amount::text, title_id, notes FROM cart_rentals WHERE sale_id = $1', [pos.json().id])).rows[0];
+    expect(pr).toMatchObject({ amount: '0.00', title_id: null, notes: expect.stringMatching(/cortesia/) });
+
+    // no pedido (Vendas a clientes), fora da NF-e
+    const acc = (await getPool().query(`SELECT id FROM financial_accounts WHERE is_active ORDER BY created_at LIMIT 1`)).rows[0].id;
+    const clientId = (await getPool().query('SELECT id FROM ext_clients WHERE document = $1', ['97531864282'])).rows[0].id;
+    const v = await call(owner.cookie, 'POST', '/wholesale/sales', {
+      idempotencyKey: randomUUID(), clientId, items: [{ productId: prod, quantity: '4' }], delivered: false, emitNfe: false,
+      cartRental: { cartId: carts[2], startedOn: '2033-04-25', amount: '0', inNfe: false }, payment: { mode: 'avista', methodCode: 'pix', accountId: acc },
+    });
+    expect(v.statusCode, v.body).toBe(200);
+    expect((await getPool().query('SELECT amount::text, title_id FROM cart_rentals WHERE sale_id = $1', [v.json().id])).rows[0]).toEqual({ amount: '0.00', title_id: null });
+  });
 });

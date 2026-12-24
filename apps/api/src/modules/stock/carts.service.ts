@@ -242,7 +242,7 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
   need(actor, 'carts.rent');
   if (input.createReceivable) {
     need(actor, 'finance.manage');
-    if (!input.amount) throw Errors.badRequest('Informe o valor do aluguel para lançar a conta a receber.');
+    if (input.amount == null || input.amount === '') throw Errors.badRequest('Informe o valor do aluguel (0 = cortesia) para lançar a conta a receber.');
   }
   // aluguel por dia: sem data de devolução, vale só o dia da retirada
   input = { ...input, expectedReturn: input.expectedReturn || input.startedOn };
@@ -280,10 +280,11 @@ async function startRentalInDb(db: PoolClient, actor: Actor, cartId: string, inp
     const origin = `aluguel do ${cart.code} em ${input.startedOn.split('-').reverse().join('/')}`;
     const clientId = await linkRenterClient(db, actor, input, doc, details, origin);
 
-    const amount = input.amount ? fromCents(toCents(input.amount)) : null;
+    const amount = input.amount != null && input.amount !== '' ? fromCents(toCents(input.amount)) : null;
     const freight = input.delivered && input.freight ? fromCents(toCents(input.freight, 'frete')) : null;
     let titleId: string | null = null;
-    if (input.createReceivable && (amount || freight)) {
+    // cortesia (aluguel 0 e sem frete): não há o que receber — fica só a reserva
+    if (input.createReceivable && toCents(amount ?? '0') + toCents(freight ?? '0') > 0) {
       const cat = (await db.query<{ id: string }>(
         `SELECT id FROM financial_categories WHERE kind = 'receita' AND lower(name) = 'aluguel de carrinhos'`,
       )).rows[0];
@@ -390,7 +391,7 @@ export async function replaceRental(actor: Actor, rentalId: string, input: Renta
   if (reason.length < 5) throw Errors.badRequest('Informe o motivo da alteração (mínimo 5 caracteres).');
   if (input.createReceivable) {
     need(actor, 'finance.manage');
-    if (!input.amount) throw Errors.badRequest('Informe o valor do aluguel para lançar a conta a receber.');
+    if (input.amount == null || input.amount === '') throw Errors.badRequest('Informe o valor do aluguel (0 = cortesia) para lançar a conta a receber.');
   }
   if ((input.expectedReturn || input.startedOn) < input.startedOn) throw Errors.badRequest('A devolução prevista não pode ser anterior à retirada.');
   input = { ...input, expectedReturn: input.expectedReturn || input.startedOn };
