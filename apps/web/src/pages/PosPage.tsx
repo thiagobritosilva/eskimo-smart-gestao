@@ -468,6 +468,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const qc = useQueryClient();
   const { user, can } = useAuth();
   const owner = useIsOwner();
+  const [, setOwnerTick] = useState(0);
   const state = useQuery({ queryKey: ['pos', 'state', terminalId], queryFn: () => api.get<State>(`/pos/terminals/${terminalId}/state`), refetchInterval: 30_000 });
   const [cart, setCart] = useState<CartLine[]>([]);
   const [code, setCode] = useState('');
@@ -659,7 +660,11 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
 
   if (closed) return <ClosedScreen result={closed.result} terminalName={st.terminal.name} other={closed.other} onOk={() => { setClosed(null); setDialog(null); void state.refetch(); }} />;
   if (!st.session) return <OpenRegister state={st} onChangeTerminal={onChangeTerminal} onPick={onPick} />;
-  if (user && st.session.opened_by !== user.id) return <BusyRegister state={st} onChangeTerminal={onChangeTerminal} onPick={onPick} onClosed={(r) => setClosed({ result: r, other: true })} />;
+  const ownerHere = !!user && st.session.opened_by !== user.id && owner && sessionStorage.getItem(`esg:owner-sells:${st.session.id}`) === '1';
+  if (user && st.session.opened_by !== user.id && !ownerHere) {
+    return <BusyRegister state={st} onChangeTerminal={onChangeTerminal} onPick={onPick} onClosed={(r) => setClosed({ result: r, other: true })}
+      onOwnerSell={() => { sessionStorage.setItem(`esg:owner-sells:${st.session!.id}`, '1'); setOwnerTick((n) => n + 1); }} />;
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-100 lg:h-screen">
@@ -668,6 +673,12 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         <Logo compact dark />
         <div className="font-semibold">{st.terminal.name}</div>
         <div className="flex items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-sm"><UserRound className="h-4 w-4" /> Operador: <strong>{user?.name}</strong></div>
+        {ownerHere && (
+          <div className="flex items-center gap-2 rounded-md bg-amber-300 px-2 py-0.5 text-sm font-semibold text-amber-950" title="Venda lançada pelo proprietário no caixa aberto por outro operador">
+            No caixa de {st.session.opened_by_name ?? 'outro operador'} (proprietário)
+            <button type="button" className="rounded bg-amber-950/10 px-1.5 text-xs underline" onClick={() => { sessionStorage.removeItem(`esg:owner-sells:${st.session!.id}`); setOwnerTick((n) => n + 1); }}>sair</button>
+          </div>
+        )}
         <div className="text-xs text-red-100">Sessão nº {st.session.number} · aberta {formatDateTime(st.session.opened_at)}</div>
         <div className="ml-auto flex items-center gap-1 text-sm">
           <button className="rounded-md px-3 py-1.5 hover:bg-white/10" onClick={() => setDialog('price')}><Tag className="mr-1 inline h-4 w-4" /> Consultar preço (F3)</button>
@@ -951,7 +962,7 @@ function OpenRegistersList({ currentId, onPick }: { currentId: string; onPick: (
   );
 }
 
-function BusyRegister({ state, onChangeTerminal, onClosed, onPick }: { state: State; onChangeTerminal: () => void; onClosed: (r: CloseResult) => void; onPick: (id: string) => void }) {
+function BusyRegister({ state, onChangeTerminal, onClosed, onPick, onOwnerSell }: { state: State; onChangeTerminal: () => void; onClosed: (r: CloseResult) => void; onPick: (id: string) => void; onOwnerSell: () => void }) {
   const { can, logout } = useAuth();
   const owner = useIsOwner();
   const [closing, setClosing] = useState(false);
@@ -965,6 +976,12 @@ function BusyRegister({ state, onChangeTerminal, onClosed, onPick }: { state: St
       <div className="card space-y-3 p-6">
         <h1 className="text-xl font-bold text-ink-900">{state.terminal.name}</h1>
         <Alert kind="warning">Este caixa está aberto por <strong>{who}</strong> desde {formatDateTime(s.opened_at)}. Cada operador trabalha no próprio caixa: <strong>{who}</strong> precisa entrar, fechar e conferir o caixa antes de você abrir o seu.</Alert>
+        {owner && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+            <button className="btn-primary mb-2 w-full" onClick={onOwnerSell}><ShoppingCart className="h-4 w-4" /> Lançar venda neste caixa (proprietário)</button>
+            A venda entra no turno de <strong>{who}</strong>, com você como vendedor (fica na auditoria). Dinheiro recebido vai para a gaveta deste caixa e é conferido no fechamento de {who}.
+          </div>
+        )}
         <button className="btn-primary w-full" onClick={() => void logout()}><LogOut className="h-4 w-4" /> Sair e entrar como {who}</button>
         {can('pos.manage') && <button className="btn-secondary w-full" onClick={() => setClosing(true)}>Fechar o caixa de {who} (gerência)</button>}
         {owner && !state.summary?.sales && !state.summary?.cancelled && <button className="btn-ghost w-full text-red-600" onClick={() => setCancelling(true)}>Cancelar abertura feita por engano</button>}

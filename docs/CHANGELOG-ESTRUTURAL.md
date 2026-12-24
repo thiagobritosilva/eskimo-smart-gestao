@@ -1419,3 +1419,12 @@ com impacto e estratégia de preservação de dados.
 - Caso relatado: aluguel com RG sem CPF + "Adicionar produtos e faturar (NF-e)". A mensagem agora explica que a NF-e exige CPF
   e indica "Lançar no caixa" (NFC-e sem CPF, termo com RG) ou "Só registrar o aluguel".
 - Também passam a aparecer: "PDF muito grande" (importação de NF-e), falha ao gerar Excel (Relatórios) e importação parcial (PDV).
+
+## Proprietário lança venda no caixa aberto por outro operador (2026-12-27)
+- Antes: "Este caixa está aberto por X. Para vender, ele precisa fechar o caixa e você abrir o seu" valia também para o proprietário.
+- Agora o **proprietário** (só ele; gerente e funcionários continuam barrados) pode vender no caixa aberto: na tela do caixa
+  ocupado, botão **"Lançar venda neste caixa (proprietário)"**. O cabeçalho mostra "No caixa de X (proprietário)" com "sair".
+- A venda entra **no turno do operador** (mesma sessão, mesmo fechamento); o vendedor registrado é o proprietário e a auditoria
+  `pos.sale` leva `ownerInOtherSession` (sessão e quem abriu). Dinheiro recebido vai para a gaveta desse caixa e é conferido no
+  fechamento do operador.
+- **Testes:** `zz-proprietario-no-caixa.test.ts`.

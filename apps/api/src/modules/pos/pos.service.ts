@@ -571,7 +571,11 @@ export async function createSale(actor: Actor, input: SaleInput) {
     } else {
       if (!terminal.is_active) throw Errors.businessRule('Caixa inativo.');
       if (!session) throw Errors.businessRule('Abra o caixa antes de vender.');
-      if (session.opened_by !== actor.userId) throw Errors.businessRule(`Este caixa está aberto por ${session.opened_by_name ?? 'outro operador'}. Para vender, ele precisa fechar o caixa e você abrir o seu.`);
+      // o proprietário pode lançar venda no caixa aberto por outro operador (fica registrado como vendedor e na auditoria);
+      // o dinheiro recebido entra na gaveta desse caixa e é conferido no fechamento dele.
+      if (session.opened_by !== actor.userId && actor.roleCode !== OWNER_ROLE) {
+        throw Errors.businessRule(`Este caixa está aberto por ${session.opened_by_name ?? 'outro operador'}. Para vender, ele precisa fechar o caixa e você abrir o seu.`);
+      }
     }
     if (!session) throw Errors.businessRule('Caixa sem sessão.');
 
@@ -737,7 +741,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
     const stock = await allocateSale(db, elevate(actor, 'stock.move'), saleId);
     await writeAudit(db, actor.audit, {
       action: input.late ? 'pos.sale_late' : 'pos.sale', entity: 'sale', entityId: saleId,
-      metadata: { exchange: exchange ? { number: exchange.number, originalSale: exch!.original.document_number, credit: fromCents(credit), returned: exch!.items.map((i) => ({ product: i.name, quantity: i.quantity, amount: fromCents(i.amountCents) })), reason: input.exchange!.reason.trim() } : undefined, order: order ? order.number : undefined, fiscalDeferred: input.fiscalDeferred ? true : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, cartRental: rental ?? undefined, terminal: terminal.code, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
+      metadata: { exchange: exchange ? { number: exchange.number, originalSale: exch!.original.document_number, credit: fromCents(credit), returned: exch!.items.map((i) => ({ product: i.name, quantity: i.quantity, amount: fromCents(i.amountCents) })), reason: input.exchange!.reason.trim() } : undefined, order: order ? order.number : undefined, fiscalDeferred: input.fiscalDeferred ? true : undefined, late: input.late ? { sessionNumber: session.number, soldAt, reason: input.late.reason.trim() } : undefined, cartRental: rental ?? undefined, terminal: terminal.code, ownerInOtherSession: session.opened_by !== actor.userId && !input.late ? { session: session.number, openedBy: session.opened_by_name } : undefined, number, total: fromCents(net), discount: fromCents(discount), discountReason: ownerAuth ? `Desconto sócios — preço de custo (autorizado por ${ownerAuth.owner_name})` : input.discountReason ?? null, ownerDiscountBy: ownerAuth?.owner_name ?? null, payments: input.payments, change: fromCents(change), stock },
     });
     return { saleId, duplicate: false };
   });
