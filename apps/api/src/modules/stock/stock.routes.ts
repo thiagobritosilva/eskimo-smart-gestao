@@ -165,6 +165,7 @@ export async function stockRoutes(app: FastifyInstance) {
         renterName: z.string().trim().min(2).max(120),
         renterDocument: z.string().trim().max(30).nullable().optional(),
         renterPhone: z.string().trim().max(30).nullable().optional(),
+        renterRg: z.string().trim().max(30).nullable().optional(),
         // cadastro do locatário (mesmos campos de Clientes); escolhido da busca → clientId
         clientId: z.string().uuid().nullable().optional(),
         renterLegalName: z.string().trim().max(120).nullable().optional(),
@@ -199,6 +200,7 @@ export async function stockRoutes(app: FastifyInstance) {
         renterName: z.string().trim().min(2).max(120),
         renterDocument: z.string().trim().max(30).nullable().optional(),
         renterPhone: z.string().trim().max(30).nullable().optional(),
+        renterRg: z.string().trim().max(30).nullable().optional(),
         // cadastro do locatário (mesmos campos de Clientes); escolhido da busca → clientId
         clientId: z.string().uuid().nullable().optional(),
         renterLegalName: z.string().trim().max(120).nullable().optional(),

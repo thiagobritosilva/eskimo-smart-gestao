@@ -3,6 +3,7 @@ import { getPool } from '../../db/pool.js';
 import { writeAudit } from '../../lib/audit.js';
 import { isValidCnpj, isValidCpf } from '../../lib/document.js';
 import type { Actor } from '../stock/stock.service.js';
+import { Errors } from '../../lib/errors.js';
 
 /**
  * Clientes no caixa e nos carrinhos (cadastro único de Clientes — ext_clients):
@@ -12,7 +13,7 @@ import type { Actor } from '../stock/stock.service.js';
  * (só completa campos vazios).
  */
 export interface PosClient {
-  id: string; name: string; legal_name: string | null; person_type: string | null; document: string | null; phone: string | null; address: string | null;
+  id: string; name: string; legal_name: string | null; person_type: string | null; document: string | null; rg?: string | null; phone: string | null; address: string | null;
   email: string | null; street: string | null; street_number: string | null; complement: string | null; district: string | null;
   city: string | null; uf: string | null; cep: string | null; ie: string | null; ie_indicator: string | null;
 }
@@ -60,11 +61,11 @@ export async function searchPosClients(q: string): Promise<PosClient[]> {
   if (term.length < 2) return [];
   const doc = onlyDigits(term);
   const { rows } = await getPool().query<PosClient>(
-    `SELECT id, name, legal_name, person_type, document, phone, email, street, street_number, complement, district, city, uf, cep, ie, ie_indicator,
+    `SELECT id, name, legal_name, person_type, document, rg, phone, email, street, street_number, complement, district, city, uf, cep, ie, ie_indicator,
             coalesce(address, nullif(concat_ws(', ', nullif(concat_ws(' ', street, street_number), ''), complement, district,
                      nullif(concat_ws('/', city, uf), '')), '')) AS address
      FROM ext_clients
-     WHERE is_active AND (lower(name) LIKE $1 OR lower(coalesce(legal_name, '')) LIKE $1 OR ($2 <> '' AND length($2) >= 3 AND document LIKE '%' || $2 || '%'))
+     WHERE is_active AND (lower(name) LIKE $1 OR lower(coalesce(legal_name, '')) LIKE $1 OR ($2 <> '' AND length($2) >= 3 AND (document LIKE '%' || $2 || '%' OR regexp_replace(coalesce(rg, ''), '\D', '', 'g') LIKE '%' || $2 || '%')))
      ORDER BY (document = $2) DESC, (lower(name) LIKE $3) DESC, name LIMIT 15`,
     [`%${term.toLowerCase()}%`, doc, `${term.toLowerCase()}%`],
   );
@@ -93,6 +94,14 @@ export async function fillClientBlanks(db: PoolClient, actor: Actor, clientId: s
  * Procura o cliente pelo CPF/CNPJ; já cadastrado: só completa os campos vazios. Novo: cadastra (com auditoria).
  * Sem nome ou com documento inválido, não cadastra (a venda segue normalmente) e devolve null.
  */
+/** RG do locatário (pessoa física): maiúsculas, só letras/números/ponto/hífen/barra; precisa ter ao menos 3 dígitos. Vazio = null. */
+export function normRg(raw: string | null | undefined): string | null {
+  const v = (raw ?? '').toUpperCase().replace(/[^0-9A-Z./\- ]/g, '').replace(/\s+/g, ' ').trim();
+  if (!v) return null;
+  if ((v.match(/\d/g) ?? []).length < 3 || v.length > 20) throw Errors.badRequest('RG inválido: informe o número do RG (com o órgão emissor, se quiser, ex.: 1234567 SSP/DF).');
+  return v;
+}
+
 export async function upsertPosClient(
   db: PoolClient, actor: Actor, name: string | null | undefined, document: string | null | undefined, phone: string | null | undefined, address: string | null | undefined, origin: string,
   details?: ClientDetails | null,

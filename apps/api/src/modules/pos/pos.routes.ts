@@ -183,6 +183,7 @@ export async function posRoutes(app: FastifyInstance) {
         delivered: z.boolean().nullable().optional(),
         methodCode: z.string().regex(/^[a-z_]+$/).nullable().optional(),
         renterPhone: z.string().trim().max(30).nullable().optional(),
+        renterRg: z.string().trim().max(30).nullable().optional(),
         renterAddress: z.string().trim().max(300).nullable().optional(),
         // cadastro completo do locatário vindo da tela Carrinhos (completa só campos vazios em Clientes)
         clientDetails: z.object({

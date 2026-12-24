@@ -15,7 +15,7 @@ import { createCostOut } from '../costout/costout.service.js';
 import { cancelDocumentInDb, documentForSale, emitForSale } from '../fiscal/nfce.service.js';
 import { reverseMovement, type Actor } from '../stock/stock.service.js';
 import { lockOrderForSale } from './orders.service.js';
-import { upsertPosClient, type ClientDetails } from './clients.js';
+import { normRg, upsertPosClient, type ClientDetails } from './clients.js';
 
 /**
  * Frente de caixa (PDV próprio).
@@ -415,6 +415,8 @@ export interface PosCartRental {
   /** legado: a forma do aluguel agora sai dos pagamentos da própria venda (pagamento único) */
   methodCode?: string | null;
   renterPhone?: string | null;
+  /** pessoa física sem CPF: RG para o termo (a NFC-e sai sem CPF) */
+  renterRg?: string | null;
   renterAddress?: string | null;
   /** cadastro completo vindo da tela Carrinhos */
   clientDetails?: (ClientDetails & { tradeName?: string | null }) | null;
@@ -538,7 +540,9 @@ export async function createSale(actor: Actor, input: SaleInput) {
   if (!input.payments.length && !input.exchange) throw Errors.badRequest('Informe a forma de pagamento.');
   if (input.cartRental) {
     if (input.late || input.exchange || input.orderId) throw Errors.businessRule('Aluguel de carrinho não se combina com troca, pedido ou venda depois do fechamento.');
-    if (!input.customerName?.trim() || !input.customerDocument) throw Errors.badRequest('Para alugar o carrinho, informe o nome e o CPF/CNPJ do locatário.');
+    if (!input.customerName?.trim() || (!input.customerDocument && !normRg(input.cartRental.renterRg))) {
+      throw Errors.badRequest('Para alugar o carrinho, informe o nome e o CPF/CNPJ do locatário (pessoa física pode informar o RG).');
+    }
   }
   const result = await withTransaction(async (db) => {
     const conn = await connectorId(db as never);
@@ -780,6 +784,8 @@ async function rentCartAtPos(
   if (!cat) throw Errors.businessRule('Categoria "Aluguel de carrinhos" não encontrada no financeiro.');
   const name = input.customerName!.trim();
   const clientId = await upsertPosClient(db, actor, r.clientDetails?.tradeName?.trim() || name, input.customerDocument ?? null, r.renterPhone ?? null, r.renterAddress ?? null, `aluguel do carrinho ${cart.code} no caixa ${terminal.code} nº ${number}`, r.clientDetails ?? null);
+  const rentRg = (input.customerDocument ?? '').replace(/\D/g, '').length === 14 ? null : normRg(r.renterRg);
+  if (clientId && rentRg) await db.query('UPDATE ext_clients SET rg = $2 WHERE id = $1 AND rg IS NULL', [clientId, rentRg]);
   const base = {
     direction: 'receber' as const, description: `Aluguel ${cart.code}${freight ? ' + frete' : ''} — ${name} (caixa ${terminal.code} nº ${number})`.slice(0, 200), categoryId: cat.id,
     counterparty: name.slice(0, 120), document: input.customerDocument ?? null, paymentMethodCode: r.methodCode,
@@ -795,10 +801,10 @@ async function rentCartAtPos(
     : await createTitleInDb(db, fin, base);
   const row = (await db.query<{ id: string; number: string }>(
     `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, renter_address, started_on, expected_return, amount, billing_period,
-                               title_id, notes, idempotency_key, created_by, sale_id, freight_amount, delivered, client_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'avulso', $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, number::text`,
+                               title_id, notes, idempotency_key, created_by, sale_id, freight_amount, delivered, client_id, renter_rg)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'avulso', $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id, number::text`,
     [r.cartId, name, input.customerDocument ?? null, r.renterPhone?.trim() || null, r.renterAddress?.trim() || null, r.startedOn, until, fromCents(amount),
-      t?.id ?? null, `Venda do caixa ${terminal.code} nº ${number}${amount + freight === 0 ? ' — aluguel de cortesia' : ''}`, `venda:${saleId}`, actor.userId, saleId, fromCents(freight), delivered, clientId],
+      t?.id ?? null, `Venda do caixa ${terminal.code} nº ${number}${amount + freight === 0 ? ' — aluguel de cortesia' : ''}`, `venda:${saleId}`, actor.userId, saleId, fromCents(freight), delivered, clientId, rentRg],
   )).rows[0]!;
   if (clientId) await db.query('UPDATE sales SET client_id = $2 WHERE id = $1 AND client_id IS NULL', [saleId, clientId]);
   return { rental: row.number, cart: cart.code, startedOn: r.startedOn, until, amount: fromCents(amount), freight: fromCents(freight), delivered, method: r.methodCode, clientId };
@@ -834,7 +840,7 @@ export async function getSaleReceipt(saleId: string) {
   // aluguel de carrinho feito junto com a venda (para o termo de locação)
   const cartRental = (await db.query(
     `SELECT r.id, r.number AS rental_number, l.code AS cart_code, l.name AS cart_name, k.number AS cart_number, r.started_on::text, r.expected_return::text,
-            r.amount::text, r.freight_amount::text, r.delivered, r.client_id, r.renter_name, r.renter_document, r.renter_phone, r.renter_address, r.cancelled_at IS NOT NULL AS cancelled,
+            r.amount::text, r.freight_amount::text, r.delivered, r.client_id, r.renter_name, r.renter_document, r.renter_rg, r.renter_phone, r.renter_address, r.cancelled_at IS NOT NULL AS cancelled,
             t.payment_method_code AS method_code, pm.name AS method_name, t.status AS title_status
      FROM cart_rentals r JOIN locations l ON l.id = r.cart_id LEFT JOIN carts k ON k.location_id = r.cart_id
      LEFT JOIN financial_titles t ON t.id = r.title_id LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code

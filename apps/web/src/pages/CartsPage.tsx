@@ -40,7 +40,7 @@ function rentalOn(c: Cart, day: string, today: string): { renter_name: string; s
 const addDaysYMD = (d: string, n: number) => { const x = new Date(`${d}T12:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 const WD = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 interface RentalRow {
-  id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null; started_on: string;
+  id: string; number: number; renter_name: string; renter_document: string | null; renter_rg?: string | null; renter_phone: string | null; started_on: string;
   expected_return: string | null; returned_on: string | null; amount: string | null; billing_period: string | null; notes: string | null;
   return_notes: string | null; title_number: string | null; title_status: string | null; created_by_name: string | null; returned_by_name: string | null;
 }
@@ -66,7 +66,7 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
   const canFinance = can('finance.manage');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [f, setF] = useState({
-    renterName: '', renterDocument: '', renterPhone: '', startedOn: date ?? todayYMD(), expectedReturn: '', amount: '', billingPeriod: 'diaria', notes: '',
+    renterName: '', renterDocument: '', renterRg: '', renterPhone: '', startedOn: date ?? todayYMD(), expectedReturn: '', amount: '', billingPeriod: 'diaria', notes: '',
     tradeName: '', ieIndicator: '', ie: '', email: '', cep: '', street: '', number: '', complement: '', district: '', city: 'Brasília', uf: 'DF',
   });
   const [kind, setKind] = useState<'PF' | 'PJ'>('PF');
@@ -87,14 +87,14 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
       ...o,
       // PJ: o locatário (contrato/termo) é a razão social; o nome fantasia fica no cadastro
       renterName: c.legal_name || c.name, tradeName: isPj ? c.name : '', ieIndicator: c.ie_indicator ?? '', ie: c.ie ?? '',
-      renterDocument: formatDoc(c.document), renterPhone: c.phone ?? '', email: c.email ?? '',
+      renterDocument: formatDoc(c.document), renterRg: isPj ? '' : c.rg ?? '', renterPhone: c.phone ?? '', email: c.email ?? '',
       cep: c.cep ?? '', street: c.street ?? '', number: c.street_number ?? '', complement: c.complement ?? '', district: c.district ?? '',
       city: c.city ?? (c.uf ? '' : 'Brasília'), uf: c.uf ?? 'DF',
     }));
   };
   const m = useMutation({
     mutationFn: () => api.post(`/carts/${cart.id}/rentals`, {
-      idempotencyKey, renterName: f.renterName, renterDocument: f.renterDocument || null, renterPhone: f.renterPhone || null,
+      idempotencyKey, renterName: f.renterName, renterDocument: f.renterDocument || null, renterRg: pj ? null : f.renterRg || null, renterPhone: f.renterPhone || null,
       clientId,
       // no cadastro de Clientes: "nome" = como é conhecido (fantasia, se PJ); "razão social / nome completo" = legal_name
       renterLegalName: f.renterName || null, renterTradeName: pj ? f.tradeName || null : null,
@@ -112,7 +112,7 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
     mutationFn: () => {
       const doc = f.renterDocument.replace(/\D/g, '');
       if (f.renterName.trim().length < 2) throw new Error(pj ? 'Informe a razão social.' : 'Informe o nome completo do locatário.');
-      if (doc.length !== (pj ? 14 : 11)) throw new Error(`Para lançar o pedido com NF-e, informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos)'}.`);
+      if (doc.length !== (pj ? 14 : 11)) throw new Error(`Para lançar o pedido com NF-e, informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos) — a NF-e não aceita RG'}.`);
       if (!f.amount.trim() || !(Number(toDecimal(f.amount)) >= 0)) throw new Error('Informe o valor do aluguel (0 = cortesia).');
       if (f.expectedReturn && f.expectedReturn < f.startedOn) throw new Error('A devolução prevista não pode ser anterior à retirada.');
       return api.post<{ clientId: string }>('/carts/clients/register', {
@@ -136,7 +136,9 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
     setHandoffErr(null);
     const doc = f.renterDocument.replace(/\D/g, '');
     if (f.renterName.trim().length < 2) return setHandoffErr(pj ? 'Informe a razão social.' : 'Informe o nome completo do locatário.');
-    if (doc.length !== (pj ? 14 : 11)) return setHandoffErr(`Para lançar no caixa (nota fiscal e termo), informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos)'}.`);
+    if (pj ? doc.length !== 14 : doc ? doc.length !== 11 : f.renterRg.replace(/\D/g, '').length < 3) {
+      return setHandoffErr(pj ? 'Para lançar no caixa (nota fiscal e termo), informe o CNPJ (14 dígitos).' : 'Para lançar no caixa (termo), informe o CPF (11 dígitos) ou o RG.');
+    }
     if (!f.amount.trim() || !(Number(toDecimal(f.amount)) >= 0)) return setHandoffErr('Informe o valor do aluguel (0 = cortesia).');
     if (f.expectedReturn && f.expectedReturn < f.startedOn) return setHandoffErr('A devolução prevista não pode ser anterior à retirada.');
     if (delivered && freight.trim() && toDecimal(freight) === '') return setHandoffErr('Valor do frete inválido.');
@@ -147,7 +149,7 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
       customer: { name: f.renterName.trim(), document: doc },
       rental: {
         cartId: cart.id, cartCode: cart.code, startedOn: f.startedOn, expectedReturn: f.expectedReturn || f.startedOn, amount: f.amount,
-        delivered, freight: delivered ? freight : '', phone: f.renterPhone, address,
+        delivered, freight: delivered ? freight : '', phone: f.renterPhone, address, rg: pj ? '' : f.renterRg,
         details: {
           tradeName: pj ? f.tradeName || null : null, legalName: f.renterName.trim(),
           ieIndicator: pj ? f.ieIndicator || null : null, ie: pj && f.ieIndicator === '1' ? f.ie || null : null, email: f.email || null, cep: f.cep || null, street: f.street || null,
@@ -167,7 +169,7 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
           <button key={k} type="button" data-tipo={k} aria-pressed={kind === k}
             className={clsx('rounded-lg border px-3 py-1.5 text-sm', kind === k ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-300 text-slate-600')}
             onClick={() => { setKind(k); setClientId(null); }}>
-            {k === 'PF' ? 'Pessoa física (CPF)' : 'Empresa (CNPJ)'}
+            {k === 'PF' ? 'Pessoa física (CPF/RG)' : 'Empresa (CNPJ)'}
           </button>
         ))}
       </div>
@@ -192,6 +194,9 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
         <Field label={pj ? 'CNPJ' : 'CPF'} hint="Com CPF/CNPJ o locatário é cadastrado (ou atualizado) em Clientes.">
           <input className="input" aria-label={pj ? 'CNPJ' : 'CPF'} inputMode="numeric" maxLength={18} value={f.renterDocument} onChange={set('renterDocument')} />
         </Field>
+        {!pj && <Field label="RG" hint="Pessoa física pode usar o RG no lugar do CPF (aluguel e termo). Para NF-e, o CPF é obrigatório.">
+          <input className="input" aria-label="RG" maxLength={30} value={f.renterRg} onChange={set('renterRg')} placeholder="Ex.: 1234567 SSP/DF" />
+        </Field>}
         <Field label="Telefone"><input className="input" aria-label="Telefone" maxLength={30} value={f.renterPhone} onChange={set('renterPhone')} /></Field>
         <Field label="E-mail"><input className="input" aria-label="E-mail" type="email" maxLength={120} value={f.email} onChange={set('email')} /></Field>
         <Field label="CEP"><input className="input" aria-label="CEP" inputMode="numeric" maxLength={9} value={f.cep} onChange={set('cep')} /></Field>
@@ -308,7 +313,7 @@ function HistoryView({ cart }: { cart: Cart }) {
             {r.amount && ` · ${formatMoney(r.amount)}${r.billing_period ? ` (${BILLING[r.billing_period]?.toLowerCase()})` : ''}`}
             {r.title_number && ` · conta a receber nº ${r.title_number} (${r.title_status})`}
           </div>
-          {(r.renter_document || r.renter_phone) && <div className="text-xs text-slate-500">{[r.renter_document, r.renter_phone].filter(Boolean).join(' · ')}</div>}
+          {(r.renter_document || r.renter_rg || r.renter_phone) && <div className="text-xs text-slate-500">{[r.renter_document, r.renter_rg ? `RG ${r.renter_rg}` : null, r.renter_phone].filter(Boolean).join(' · ')}</div>}
           {r.notes && <div className="mt-1 text-xs text-slate-500">Retirada: {r.notes}</div>}
           {r.return_notes && <div className="text-xs text-slate-500">Devolução: {r.return_notes}</div>}
           <div className="mt-1 text-[11px] text-slate-400">Registrado por {r.created_by_name ?? '—'}{r.returned_by_name && ` · devolução por ${r.returned_by_name}`}</div>

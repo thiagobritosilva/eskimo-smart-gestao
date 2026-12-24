@@ -139,4 +139,33 @@ describe('aluguel da tela Carrinhos com frete e pedido no caixa', () => {
     expect(v.statusCode, v.body).toBe(200);
     expect((await getPool().query('SELECT amount::text, title_id FROM cart_rentals WHERE sale_id = $1', [v.json().id])).rows[0]).toEqual({ amount: '0.00', title_id: null });
   });
+
+  it('pessoa física pode se identificar pelo RG (aluguel avulso e caixa); a NF-e continua exigindo CPF', async () => {
+    const r = await call(owner.cookie, 'POST', `/carts/${carts[0]}/rentals`, {
+      idempotencyKey: randomUUID(), startedOn: '2033-05-10', renterName: 'Locatário RG Ficticio', renterRg: ' 1.234.567 ssp/df ', amount: '50.00',
+    });
+    expect(r.statusCode, r.body).toBe(201);
+    expect((await getPool().query('SELECT renter_document, renter_rg FROM cart_rentals WHERE id = $1', [r.json().id])).rows[0]).toEqual({ renter_document: null, renter_rg: '1.234.567 SSP/DF' });
+    // RG sem número é recusado
+    expect((await call(owner.cookie, 'POST', `/carts/${carts[0]}/rentals`, { idempotencyKey: randomUUID(), startedOn: '2033-05-12', renterName: 'X Ficticio', renterRg: 'SSP' })).statusCode).toBe(400);
+
+    // caixa: nome + RG, sem CPF (a NFC-e sai sem CPF); o termo traz o RG
+    const pos = await call(operador.cookie, 'POST', '/pos/sales', {
+      terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '1' }], payments: [{ methodCode: 'pix', amount: '45.00' }],
+      customerName: 'Locatária RG Caixa Ficticia', cartRental: { cartId: carts[1], startedOn: '2033-05-20', amount: '40.00', renterRg: '7654321 SSP/GO' },
+    });
+    expect(pos.statusCode, pos.body).toBe(201);
+    expect(pos.json().cartRental).toMatchObject({ renter_rg: '7654321 SSP/GO', renter_document: null });
+    // sem CPF e sem RG: recusado
+    const no = await call(operador.cookie, 'POST', '/pos/sales', {
+      terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '1' }], payments: [{ methodCode: 'pix', amount: '45.00' }],
+      customerName: 'Sem Documento Ficticio', cartRental: { cartId: carts[1], startedOn: '2033-05-25', amount: '40.00' },
+    });
+    expect(no.statusCode).toBe(400);
+    expect(no.json().error.message).toMatch(/RG/);
+    // cliente do cadastro com CPF ganha o RG (só se estava vazio)
+    const cpf = '24681357928';
+    await call(owner.cookie, 'POST', `/carts/${carts[2]}/rentals`, { idempotencyKey: randomUUID(), startedOn: '2033-05-28', renterName: 'Cliente CPF RG Ficticio', renterDocument: cpf, renterRg: '1112223 SSP/DF' });
+    expect((await getPool().query('SELECT rg FROM ext_clients WHERE document = $1', [cpf])).rows[0].rg).toBe('1112223 SSP/DF');
+  });
 });

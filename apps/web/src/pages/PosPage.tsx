@@ -43,13 +43,13 @@ interface ReceiptData {
 /** Aluguel de carrinho feito junto com a venda do caixa (fora da NFC-e) */
 interface PosRental {
   rental_number: string; cart_code: string; cart_name: string | null; cart_number: number | null; started_on: string; expected_return: string | null; amount: string;
-  renter_name: string; renter_document: string | null; renter_phone: string | null; renter_address: string | null; cancelled: boolean;
+  renter_name: string; renter_document: string | null; renter_rg?: string | null; renter_phone: string | null; renter_address: string | null; cancelled: boolean;
   method_code: string | null; method_name: string | null; title_status: string | null;
   freight_amount?: string | null; delivered?: boolean | null;
 }
 /** aluguel em montagem no caixa: o pagamento sai do mesmo pagamento da venda (total = produtos + aluguel + frete) */
 export interface RentalDetails { tradeName?: string | null; legalName?: string | null; email?: string | null; cep?: string | null; street?: string | null; streetNumber?: string | null; complement?: string | null; district?: string | null; city?: string | null; uf?: string | null; ieIndicator?: string | null; ie?: string | null }
-export interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; delivered: boolean; freight: string; phone: string; address: string; details?: RentalDetails | null }
+export interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; delivered: boolean; freight: string; phone: string; address: string; rg?: string; details?: RentalDetails | null }
 /** Aluguel começado na tela Carrinhos e levado ao caixa para bipar os produtos e faturar. */
 export interface PosRentalHandoff { rental: RentalDraft; customer: { name: string; document: string } }
 const rentalCents = (r: RentalDraft | null) => (r ? cents(toDecimal(r.amount)) + (r.delivered ? cents(toDecimal(r.freight) || '0') : 0) : 0);
@@ -587,7 +587,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       orderId: order?.id ?? null, fiscalDeferred: order?.deferred ? true : null,
       cartRental: rental ? { cartId: rental.cartId, startedOn: rental.startedOn, expectedReturn: rental.expectedReturn || null, amount: toDecimal(rental.amount),
         delivered: rental.delivered, freight: rental.delivered && cents(toDecimal(rental.freight) || '0') > 0 ? toDecimal(rental.freight) : null,
-        renterPhone: rental.phone.trim() || null, renterAddress: rental.address.trim() || null, clientDetails: rental.details ?? null } : null,
+        renterPhone: rental.phone.trim() || null, renterAddress: rental.address.trim() || null, renterRg: rental.rg?.trim() || null, clientDetails: rental.details ?? null } : null,
       exchange: exch ? { originalSaleId: exch.saleId, returns: exch.returns.map((r) => ({ productId: r.productId, quantity: r.quantity })), reason: exch.reason } : null,
     }),
     onSuccess: (r) => {
@@ -1167,8 +1167,8 @@ export function printPosRentalTerm(r: ReceiptData) {
   };
   const method = k.method_name ?? k.method_code ?? '';
   printCartRentalTerm(s, {
-    docLabel: 'venda do caixa', address: k.renter_address,
-    payText: k.title_status === 'quitado'
+    docLabel: 'venda do caixa', address: k.renter_address, rg: k.renter_rg ?? null,
+    payText: Number(k.amount ?? 0) + Number(k.freight_amount ?? 0) === 0 ? 'Cortesia: cessão do carrinho sem cobrança de aluguel.' : k.title_status === 'quitado'
       ? `Pagamento à vista${Number(k.freight_amount ?? 0) > 0 ? ' (locação + frete)' : ''}, em ${method.toLowerCase()}, recebido no ato, no caixa da loja (cobrado à parte da nota fiscal dos produtos).`
       : `Pagamento à vista${Number(k.freight_amount ?? 0) > 0 ? ' (locação + frete)' : ''}, em ${method.toLowerCase()}, no caixa da loja, a confirmar no recebimento (cobrado à parte da nota fiscal dos produtos).`,
   });
@@ -1178,6 +1178,7 @@ export function printPosRentalTerm(r: ReceiptData) {
 function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null; customer: { name: string; document: string } | null; onDone: (d: RentalDraft | null, c?: { name: string; document: string }) => void }) {
   const [name, setName] = useState(customer?.name ?? '');
   const [document, setDocument] = useState(customer?.document ?? '');
+  const [rg, setRg] = useState(initial?.rg ?? '');
   const [phone, setPhone] = useState(initial?.phone ?? '');
   const [address, setAddress] = useState(initial?.address ?? '');
   const [from, setFrom] = useState(initial?.startedOn ?? todayYMD());
@@ -1198,21 +1199,23 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
     e.preventDefault();
     const doc = document.replace(/\D/g, '');
     if (name.trim().length < 2) return setErr('Informe o nome do locatário.');
-    if (doc.length !== 11 && doc.length !== 14) return setErr('Informe o CPF (11) ou CNPJ (14 dígitos) do locatário: o termo exige a identificação.');
+    if (doc && doc.length !== 11 && doc.length !== 14) return setErr('CPF tem 11 dígitos e CNPJ tem 14.');
+    if (!doc && (rg.replace(/\D/g, '').length < 3)) return setErr('Informe o CPF/CNPJ ou, se for pessoa física, o RG do locatário: o termo exige a identificação.');
     if (!valid) return setErr('A devolução não pode ser antes da retirada.');
     const cart = free.find((c) => c.id === cartId);
     if (!cart) return setErr('Escolha um carrinho livre nessas datas.');
     if (!amount.trim() || !(cents(toDecimal(amount)) >= 0)) return setErr('Informe o valor do aluguel (0 = cortesia).');
     if (delivered && toDecimal(freight) === '' && freight.trim()) return setErr('Valor do frete inválido.');
     if (delivered && !address.trim()) return setErr('Com frete, informe o endereço de entrega do carrinho.');
-    onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, delivered, freight: delivered ? freight : '', phone, address, details: doc === (customer?.document ?? '').replace(/\D/g, '') ? initial?.details ?? null : null }, { name: name.trim(), document: doc });
+    onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, delivered, freight: delivered ? freight : '', phone, address, rg: doc.length === 14 ? '' : rg.trim(), details: doc === (customer?.document ?? '').replace(/\D/g, '') ? initial?.details ?? null : null }, { name: name.trim(), document: doc });
   };
   return (
     <form className="space-y-3" onSubmit={submit}>
-      <ClientPicker autoFocus onPick={(c) => { setName(clientNoteName(c)); setDocument(c.document ?? ''); if (c.phone) setPhone(c.phone); if (c.address) setAddress(c.address); }} />
+      <ClientPicker autoFocus onPick={(c) => { setName(clientNoteName(c)); setDocument(c.document ?? ''); if (c.rg) setRg(c.rg); if (c.phone) setPhone(c.phone); if (c.address) setAddress(c.address); }} />
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Locatário (nome completo)"><input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></Field>
         <Field label="CPF / CNPJ"><input className="input" value={document} onChange={(e) => setDocument(e.target.value)} inputMode="numeric" maxLength={18} /></Field>
+        <Field label="RG (pessoa física sem CPF)" hint="Vale para o termo; a nota fiscal sai sem CPF."><input className="input" aria-label="RG" value={rg} onChange={(e) => setRg(e.target.value)} maxLength={30} placeholder="Ex.: 1234567 SSP/DF" /></Field>
         <Field label="Telefone"><input className="input" value={phone} onChange={(e) => setPhone(e.target.value)} maxLength={30} /></Field>
         <Field label="Endereço (sai no termo)"><input className="input" value={address} onChange={(e) => setAddress(e.target.value)} maxLength={300} placeholder="Rua, número, bairro, cidade/UF" /></Field>
         <Field label="Retirada do carrinho"><input type="date" className="input" value={from} onChange={(e) => { setFrom(e.target.value); if (to < e.target.value) setTo(e.target.value); }} /></Field>

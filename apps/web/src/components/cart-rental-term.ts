@@ -41,7 +41,7 @@ export function reaisPorExtenso(v: string | number): string {
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000) + 1;
 
 /** Opções para o termo gerado no caixa (venda do caixa, em vez de pedido de venda a cliente). */
-export interface TermOptions { docLabel?: string; payText?: string; address?: string | null }
+export interface TermOptions { docLabel?: string; payText?: string; address?: string | null; rg?: string | null }
 
 export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
   const rent = s.cart_rental;
@@ -106,7 +106,8 @@ export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
     <h2>Locatário(a)</h2>
     <div class="grid">
       ${row('Nome / razão social', `<b>${lessee}</b>`)}
-      ${row('CNPJ / CPF', esc(doc(s.client_document)))}
+      ${digits(s.client_document) || !opts.rg ? row('CNPJ / CPF', esc(doc(s.client_document))) : ''}
+      ${opts.rg ? row('RG', esc(opts.rg)) : ''}
       ${row('Endereço', esc(fullAddr))}
       ${row('Telefone', esc(s.client_phone))}
       ${row('E-mail', esc(s.client_email))}
@@ -146,7 +147,7 @@ export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
     <div class="when">${esc(city ? `${city}, ` : '')}${ymdBR(rent.started_on)}.</div>
     <div class="signs">
       <div class="line"><b>${lessor}</b><br>LOCADORA</div>
-      <div class="line"><b>${lessee}</b><br>LOCATÁRIO(A) — ${esc(doc(s.client_document)) || 'CPF/CNPJ'}</div>
+      <div class="line"><b>${lessee}</b><br>LOCATÁRIO(A) — ${esc(doc(s.client_document)) || (opts.rg ? `RG ${esc(opts.rg)}` : 'CPF/CNPJ')}</div>
       <div class="line">Testemunha 1 — nome e CPF</div>
       <div class="line">Testemunha 2 — nome e CPF</div>
     </div>
@@ -155,7 +156,7 @@ export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
       ☐ Carrinho, sombrite e base devolvidos em ótimas condições &nbsp;&nbsp; ☐ Devolvido com avarias (descrever): ________________________________________________
       <div class="lines"><div class="line">Recebido por (LOCADORA)</div><div class="line">Entregue por (LOCATÁRIO(A))</div></div>
     </div>
-    ${digits(s.client_document) ? '' : '<div style="margin-top:6px;font-size:9px;color:#a00">Atenção: cliente sem CPF/CNPJ no cadastro. Complete o cadastro antes de colher a assinatura.</div>'}
+    ${digits(s.client_document) || opts.rg ? '' : '<div style="margin-top:6px;font-size:9px;color:#a00">Atenção: cliente sem CPF/CNPJ no cadastro. Complete o cadastro antes de colher a assinatura.</div>'}
   </body></html>`;
   printHtml(html);
 }

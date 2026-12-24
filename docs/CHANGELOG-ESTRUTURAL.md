@@ -1402,3 +1402,13 @@ com impacto e estratégia de preservação de dados.
   lança conta a receber**; fica a reserva (e o termo, no caixa), com observação "aluguel de cortesia". Com frete cobrado, a conta
   a receber é só o frete. Valor negativo continua recusado.
 - **Testes:** `zz-aluguel-pedido.test.ts` (os três caminhos).
+
+## Locatário pessoa física pode usar RG (2026-12-24, migração 0080)
+- **0080:** `cart_rentals.renter_rg` e `ext_clients.rg` (texto normalizado: maiúsculas, ex.: `1.234.567 SSP/DF`; precisa ter ao
+  menos 3 dígitos).
+- Carrinhos (Pessoa física) e caixa: campo **RG**; basta CPF **ou** RG para o aluguel avulso e para o aluguel no caixa (a NFC-e
+  sai sem CPF quando só há RG). O termo de locação mostra o RG (linha "RG" e na assinatura do locatário). Cliente escolhido no
+  cadastro ganha o RG se não tinha; a busca de clientes também acha pelo número do RG.
+- **NF-e (Adicionar produtos e faturar):** continua exigindo CPF/CNPJ — o destinatário da NF-e não aceita RG.
+- Termo do caixa em aluguel de cortesia: "Cortesia: cessão do carrinho sem cobrança de aluguel".
+- **Testes:** `zz-aluguel-pedido.test.ts` (RG no avulso, no caixa, recusa sem documento, RG no cadastro).

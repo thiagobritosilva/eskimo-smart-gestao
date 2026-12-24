@@ -6,7 +6,7 @@ import { fromCents, toCents } from '../../lib/money.js';
 import { cancelTitleInDb, createTitleInDb } from '../finance/finance.service.js';
 import { createMovement, type Actor } from './stock.service.js';
 import { isValidCnpj, isValidCpf } from '../../lib/document.js';
-import { addressLine, fillClientBlanks, upsertPosClient, type ClientDetails } from '../pos/clients.js';
+import { addressLine, fillClientBlanks, normRg, upsertPosClient, type ClientDetails } from '../pos/clients.js';
 
 /**
  * Carrinhos de picolé para aluguel.
@@ -40,7 +40,7 @@ export async function listCarts() {
     `SELECT l.id, l.code, l.name, c.number, c.ownership, c.physical_location, c.status, c.notes,
             coalesce((SELECT sum(b.quantity) FROM stock_balances b WHERE b.location_id = l.id), 0)::text AS stock_qty,
             (SELECT to_jsonb(r) - 'idempotency_key' FROM (
-               SELECT r.id, r.number, r.renter_name, r.renter_document, r.renter_phone, r.started_on::text, r.expected_return::text,
+               SELECT r.id, r.number, r.renter_name, r.renter_document, r.renter_rg, r.renter_phone, r.started_on::text, r.expected_return::text,
                       r.amount::text, r.billing_period, r.title_id, r.notes, r.created_by, r.freight_amount::text, r.delivered, r.sale_id,
                       (SELECT document_model FROM sales WHERE id = r.sale_id) AS sale_model, (SELECT document_number FROM sales WHERE id = r.sale_id) AS sale_number
                FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
@@ -154,6 +154,8 @@ export interface RentalInput {
   renterName: string;
   renterDocument?: string | null;
   renterPhone?: string | null;
+  /** pessoa física: RG no lugar do (ou junto com o) CPF — vale para o aluguel e o termo, não para a NF-e */
+  renterRg?: string | null;
   /** cliente escolhido na busca (cadastro de Clientes) */
   clientId?: string | null;
   /** demais campos do cadastro do locatário — viram/complementam o cadastro em Clientes */
@@ -259,6 +261,7 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
 async function startRentalInDb(db: PoolClient, actor: Actor, cartId: string, input: RentalInput, extra?: { address?: string | null; replacesId?: string }) {
   {
     const doc = renterDoc(input.renterDocument);
+    const rg = doc.length === 14 ? null : normRg(input.renterRg);
     const details = renterDetails(input);
     const address = extra && 'address' in extra ? extra.address ?? null : addressLine(details);
     const cart = (await db.query<{ code: string; status: string }>(`${SELECT} WHERE l.id = $1 FOR UPDATE OF c`, [cartId])).rows[0];
@@ -279,6 +282,7 @@ async function startRentalInDb(db: PoolClient, actor: Actor, cartId: string, inp
     // locatário no cadastro de Clientes: escolhido na busca → vínculo (completa só campos vazios); novo com CPF/CNPJ → cadastra
     const origin = `aluguel do ${cart.code} em ${input.startedOn.split('-').reverse().join('/')}`;
     const clientId = await linkRenterClient(db, actor, input, doc, details, origin);
+    if (clientId && rg) await db.query('UPDATE ext_clients SET rg = $2 WHERE id = $1 AND rg IS NULL', [clientId, rg]);
 
     const amount = input.amount != null && input.amount !== '' ? fromCents(toCents(input.amount)) : null;
     const freight = input.delivered && input.freight ? fromCents(toCents(input.freight, 'frete')) : null;
@@ -310,11 +314,11 @@ async function startRentalInDb(db: PoolClient, actor: Actor, cartId: string, inp
     const { rows } = await db.query<{ id: string; number: string }>(
       `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, started_on, expected_return, amount,
                                  billing_period, title_id, notes, idempotency_key, created_by, renter_address, client_id,
-                                 freight_amount, delivered, replaces_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id, number::text`,
+                                 freight_amount, delivered, replaces_id, renter_rg)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id, number::text`,
       [cartId, input.renterName.trim(), doc || null, norm(input.renterPhone), input.startedOn,
         input.expectedReturn || null, amount, input.billingPeriod ?? null, titleId, norm(input.notes), input.idempotencyKey, actor.userId,
-        address ? address.slice(0, 300) : null, clientId, freight ?? '0', !!input.delivered, extra?.replacesId ?? null],
+        address ? address.slice(0, 300) : null, clientId, freight ?? '0', !!input.delivered, extra?.replacesId ?? null, rg],
     );
     await writeAudit(db, actor.audit, {
       action: 'cart.rented', entity: 'cart', entityId: cartId,
@@ -398,13 +402,13 @@ export async function replaceRental(actor: Actor, rentalId: string, input: Renta
   return withTransaction(async (db) => {
     const dup = (await db.query<{ id: string; number: string }>('SELECT id, number::text FROM cart_rentals WHERE idempotency_key = $1', [input.idempotencyKey])).rows[0];
     if (dup) return { id: dup.id, number: dup.number, duplicate: true };
-    const old = (await db.query<{ renter_name: string; renter_document: string | null; renter_phone: string | null; renter_address: string | null; client_id: string | null; number: string; notes: string | null }>(
-      'SELECT renter_name, renter_document, renter_phone, renter_address, client_id, number::text, notes FROM cart_rentals WHERE id = $1', [rentalId],
+    const old = (await db.query<{ renter_name: string; renter_document: string | null; renter_rg: string | null; renter_phone: string | null; renter_address: string | null; client_id: string | null; number: string; notes: string | null }>(
+      'SELECT renter_name, renter_document, renter_rg, renter_phone, renter_address, client_id, number::text, notes FROM cart_rentals WHERE id = $1', [rentalId],
     )).rows[0];
     if (!old) throw Errors.notFound('Aluguel não encontrado.');
     await cancelRentalInDb(db, actor, rentalId, `Alterado: ${reason}`, 'cart.rental_replaced');
     const r = await startRentalInDb(db, actor, input.cartId, {
-      renterName: old.renter_name, renterDocument: old.renter_document, renterPhone: input.renterPhone ?? old.renter_phone, clientId: old.client_id,
+      renterName: old.renter_name, renterDocument: old.renter_document, renterRg: old.renter_rg, renterPhone: input.renterPhone ?? old.renter_phone, clientId: old.client_id,
       startedOn: input.startedOn, expectedReturn: input.expectedReturn, amount: input.amount, billingPeriod: input.billingPeriod,
       delivered: input.delivered, freight: input.freight, createReceivable: input.createReceivable, notes: input.notes ?? old.notes,
       idempotencyKey: input.idempotencyKey,
