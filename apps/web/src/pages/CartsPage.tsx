@@ -8,6 +8,7 @@ import { useAuth } from '../lib/auth';
 import { formatDate, formatMoney, formatQty, todayYMD, toDecimal } from '../lib/format';
 import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
+import { ClientPicker, formatDoc, type PosClient } from '../components/pos-client-picker';
 
 interface OpenRental {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null;
@@ -55,26 +56,80 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
   const { can } = useAuth();
   const canFinance = can('finance.manage');
   const [idempotencyKey] = useState(() => crypto.randomUUID());
-  const [f, setF] = useState({ renterName: '', renterDocument: '', renterPhone: '', startedOn: date ?? todayYMD(), expectedReturn: '', amount: '', billingPeriod: 'diaria', notes: '' });
+  const [f, setF] = useState({
+    renterName: '', renterDocument: '', renterPhone: '', startedOn: date ?? todayYMD(), expectedReturn: '', amount: '', billingPeriod: 'diaria', notes: '',
+    tradeName: '', email: '', cep: '', street: '', number: '', complement: '', district: '', city: 'Brasília', uf: 'DF',
+  });
+  const [kind, setKind] = useState<'PF' | 'PJ'>('PF');
+  const [clientId, setClientId] = useState<string | null>(null);
   const [receivable, setReceivable] = useState(canFinance);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const hasAmount = !!f.amount.trim();
+  const pj = kind === 'PJ';
+  const pick = (c: PosClient) => {
+    const isPj = c.person_type === 'PJ' || (c.document ?? '').length === 14;
+    setKind(isPj ? 'PJ' : 'PF');
+    setClientId(c.id);
+    setF((o) => ({
+      ...o,
+      // PJ: o locatário (contrato/termo) é a razão social; o nome fantasia fica no cadastro
+      renterName: c.legal_name || c.name, tradeName: isPj ? c.name : '',
+      renterDocument: formatDoc(c.document), renterPhone: c.phone ?? '', email: c.email ?? '',
+      cep: c.cep ?? '', street: c.street ?? '', number: c.street_number ?? '', complement: c.complement ?? '', district: c.district ?? '',
+      city: c.city ?? (c.uf ? '' : 'Brasília'), uf: c.uf ?? 'DF',
+    }));
+  };
   const m = useMutation({
     mutationFn: () => api.post(`/carts/${cart.id}/rentals`, {
       idempotencyKey, renterName: f.renterName, renterDocument: f.renterDocument || null, renterPhone: f.renterPhone || null,
+      clientId,
+      // no cadastro de Clientes: "nome" = como é conhecido (fantasia, se PJ); "razão social / nome completo" = legal_name
+      renterLegalName: f.renterName || null, renterTradeName: pj ? f.tradeName || null : null,
+      renterEmail: f.email || null, renterCep: f.cep || null, renterStreet: f.street || null, renterNumber: f.number || null,
+      renterComplement: f.complement || null, renterDistrict: f.district || null, renterCity: f.city || null, renterUf: f.uf || null,
       startedOn: f.startedOn, expectedReturn: f.expectedReturn || null, amount: hasAmount ? toDecimal(f.amount) : null,
       billingPeriod: f.billingPeriod || null, createReceivable: hasAmount && receivable, notes: f.notes || null,
     }),
-    onSuccess: () => { invalidate(qc); onDone(); },
+    onSuccess: () => { invalidate(qc); qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(); },
   });
   return (
     <form className="space-y-4" onSubmit={(e: FormEvent) => { e.preventDefault(); m.mutate(); }}>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
-      <Field label="Locatário (nome) *"><input className="input" required minLength={2} maxLength={120} value={f.renterName} onChange={set('renterName')} /></Field>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="CPF / documento"><input className="input" maxLength={30} value={f.renterDocument} onChange={set('renterDocument')} /></Field>
-        <Field label="Telefone"><input className="input" maxLength={30} value={f.renterPhone} onChange={set('renterPhone')} /></Field>
+      <ClientPicker endpoint="/carts/clients" onPick={pick} />
+      <div className="flex gap-2" role="radiogroup" aria-label="Tipo de locatário">
+        {(['PF', 'PJ'] as const).map((k) => (
+          <button key={k} type="button" data-tipo={k} aria-pressed={kind === k}
+            className={clsx('rounded-lg border px-3 py-1.5 text-sm', kind === k ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-300 text-slate-600')}
+            onClick={() => { setKind(k); setClientId(null); }}>
+            {k === 'PF' ? 'Pessoa física (CPF)' : 'Empresa (CNPJ)'}
+          </button>
+        ))}
       </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={pj ? 'Razão social *' : 'Nome completo *'}>
+          <input className="input" aria-label={pj ? 'Razão social' : 'Nome completo'} required minLength={2} maxLength={120} value={f.renterName} onChange={set('renterName')} />
+        </Field>
+        {pj
+          ? <Field label="Nome fantasia"><input className="input" aria-label="Nome fantasia" maxLength={120} value={f.tradeName} onChange={set('tradeName')} /></Field>
+          : <div className="hidden sm:block" />}
+        <Field label={pj ? 'CNPJ' : 'CPF'} hint="Com CPF/CNPJ o locatário é cadastrado (ou atualizado) em Clientes.">
+          <input className="input" aria-label={pj ? 'CNPJ' : 'CPF'} inputMode="numeric" maxLength={18} value={f.renterDocument} onChange={set('renterDocument')} />
+        </Field>
+        <Field label="Telefone"><input className="input" aria-label="Telefone" maxLength={30} value={f.renterPhone} onChange={set('renterPhone')} /></Field>
+        <Field label="E-mail"><input className="input" aria-label="E-mail" type="email" maxLength={120} value={f.email} onChange={set('email')} /></Field>
+        <Field label="CEP"><input className="input" aria-label="CEP" inputMode="numeric" maxLength={9} value={f.cep} onChange={set('cep')} /></Field>
+        <Field label="Logradouro"><input className="input" aria-label="Logradouro" maxLength={120} value={f.street} onChange={set('street')} placeholder="Rua 8, Chácara 52" /></Field>
+        <div className="grid grid-cols-2 gap-2">
+          <Field label="Número"><input className="input" aria-label="Número" maxLength={20} value={f.number} onChange={set('number')} placeholder="s/n" /></Field>
+          <Field label="Complemento"><input className="input" aria-label="Complemento" maxLength={60} value={f.complement} onChange={set('complement')} /></Field>
+        </div>
+        <Field label="Bairro / região"><input className="input" aria-label="Bairro" maxLength={60} value={f.district} onChange={set('district')} /></Field>
+        <div className="grid grid-cols-[1fr_4rem] gap-2">
+          <Field label="Município"><input className="input" aria-label="Município" maxLength={60} value={f.city} onChange={set('city')} /></Field>
+          <Field label="UF"><input className="input" aria-label="UF" maxLength={2} value={f.uf} onChange={set('uf')} /></Field>
+        </div>
+      </div>
+      {clientId && <p className="text-xs text-emerald-700">Cliente do cadastro: o aluguel fica vinculado a ele. Campos vazios no cadastro são completados com o que for preenchido aqui; nada é sobrescrito.</p>}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Retirada *"><input className="input" type="date" required value={f.startedOn} onChange={set('startedOn')} /></Field>
         <Field label="Devolução prevista"><input className="input" type="date" min={f.startedOn} value={f.expectedReturn} onChange={set('expectedReturn')} /></Field>

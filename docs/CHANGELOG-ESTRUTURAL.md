@@ -1316,3 +1316,17 @@ com impacto e estratégia de preservação de dados.
 - **Diferença do plano original (docs/02):** sem `ai_clients`/tokens de acesso externo — o uso é só pela tela, por Proprietário autenticado.
 - **Impacto:** somente tabelas novas; nada existente alterado. Sem perda de dados.
 - **Testes:** `zz-assistente-ia.test.ts` (8 testes, provedor simulado — nenhum teste chama a Anthropic).
+
+## Aluguel de carrinho como cadastro de cliente — tela Carrinhos (2026-12-24, sem migração)
+- **O quê:** o formulário "Alugar" ganhou a busca no cadastro de Clientes (nome, razão social ou CPF/CNPJ) e os mesmos campos
+  do cadastro: tipo (pessoa física / empresa), nome completo ou razão social + nome fantasia, CPF/CNPJ, telefone, e-mail, CEP,
+  logradouro, número, complemento, bairro, município e UF (DF → Brasília, IBGE 5300108).
+- **Regra:** com CPF/CNPJ válido o locatário é cadastrado em Clientes (PJ: nome fantasia como nome, razão social em `legal_name`;
+  PF: indicador de IE "9") e o aluguel fica vinculado (`cart_rentals.client_id`, coluna da 0075); o endereço em uma linha vai para
+  `cart_rentals.renter_address` (0073). Cliente escolhido na busca: vínculo direto e só os campos **vazios** são completados (nada é
+  sobrescrito; documento diferente do cadastro é recusado; cadastro antigo sem documento recebe o CPF/CNPJ, se não pertencer a outro).
+  CPF/CNPJ inválido ou outro documento (ex.: RG) é recusado com mensagem; sem documento o aluguel segue sem cadastro, como antes.
+- **API:** `GET /api/carts/clients?q=` (permissão de alugar, sem exigir Vendas a clientes); `POST /api/carts/:id/rentals` aceita
+  `clientId`, `renterLegalName`, `renterTradeName`, `renterEmail`, `renterCep`, `renterStreet`, `renterNumber`, `renterComplement`,
+  `renterDistrict`, `renterCity`, `renterUf` e devolve `clientId`. Cadastro e complementos auditados (`wholesale.client_created/updated`).
+- **Impacto:** nenhuma tabela alterada; aluguéis existentes intactos. **Testes:** `zz-aluguel-cadastro.test.ts` (6).

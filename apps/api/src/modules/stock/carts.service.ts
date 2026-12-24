@@ -4,6 +4,8 @@ import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
 import { cancelTitleInDb, createTitleInDb } from '../finance/finance.service.js';
 import type { Actor } from './stock.service.js';
+import { isValidCnpj, isValidCpf } from '../../lib/document.js';
+import { addressLine, fillClientBlanks, upsertPosClient, type ClientDetails } from '../pos/clients.js';
 
 /**
  * Carrinhos de picolé para aluguel.
@@ -146,6 +148,20 @@ export interface RentalInput {
   renterName: string;
   renterDocument?: string | null;
   renterPhone?: string | null;
+  /** cliente escolhido na busca (cadastro de Clientes) */
+  clientId?: string | null;
+  /** demais campos do cadastro do locatário — viram/complementam o cadastro em Clientes */
+  renterLegalName?: string | null;
+  /** PJ: nome fantasia (vira o nome do cliente no cadastro; a razão social fica em legal_name) */
+  renterTradeName?: string | null;
+  renterEmail?: string | null;
+  renterCep?: string | null;
+  renterStreet?: string | null;
+  renterNumber?: string | null;
+  renterComplement?: string | null;
+  renterDistrict?: string | null;
+  renterCity?: string | null;
+  renterUf?: string | null;
   startedOn: string;
   expectedReturn?: string | null;
   amount?: string | null;
@@ -167,6 +183,16 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
   if (input.expectedReturn! < input.startedOn) {
     throw Errors.badRequest('A devolução prevista não pode ser anterior à retirada.');
   }
+  const doc = (input.renterDocument ?? '').replace(/\D/g, '');
+  if (input.renterDocument?.trim()) {
+    if (doc.length !== 11 && doc.length !== 14) throw Errors.badRequest(`CPF tem 11 dígitos e CNPJ tem 14 — foram digitados ${doc.length}.`);
+    if (doc.length === 11 ? !isValidCpf(doc) : !isValidCnpj(doc)) throw Errors.badRequest(`${doc.length === 11 ? 'CPF' : 'CNPJ'} inválido (dígitos verificadores não conferem). Confira o número.`);
+  }
+  const details: ClientDetails = {
+    legalName: input.renterLegalName, email: input.renterEmail, cep: input.renterCep, street: input.renterStreet, streetNumber: input.renterNumber,
+    complement: input.renterComplement, district: input.renterDistrict, city: input.renterCity, uf: input.renterUf,
+  };
+  const address = addressLine(details);
   return withTransaction(async (db) => {
     const dup = await db.query<{ id: string }>('SELECT id FROM cart_rentals WHERE idempotency_key = $1', [input.idempotencyKey]);
     if (dup.rowCount) return { id: dup.rows[0]!.id, duplicate: true };
@@ -184,6 +210,24 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
       const br = (d: string) => d.split('-').reverse().join('/');
       const period = clash.until === clash.started_on ? `em ${br(clash.started_on)}` : `de ${br(clash.started_on)}${clash.until ? ` a ${br(clash.until)}` : ' (sem data de devolução)'}`;
       throw Errors.businessRule(`${cart.code} já está reservado para ${clash.renter_name} ${period}. Escolha outro carrinho ou outras datas.`);
+    }
+
+    // locatário no cadastro de Clientes: escolhido na busca → vínculo (completa só campos vazios); novo com CPF/CNPJ → cadastra
+    const origin = `aluguel do ${cart.code} em ${input.startedOn.split('-').reverse().join('/')}`;
+    let clientId: string | null = null;
+    if (input.clientId) {
+      const c = (await db.query<{ id: string; document: string | null }>('SELECT id, document FROM ext_clients WHERE id = $1 AND is_active', [input.clientId])).rows[0];
+      if (!c) throw Errors.businessRule('Cliente não encontrado ou inativo no cadastro.');
+      if (doc && c.document && c.document !== doc) throw Errors.businessRule('O CPF/CNPJ informado é diferente do cadastro do cliente escolhido. Confira ou busque o cliente de novo.');
+      clientId = c.id;
+      await fillClientBlanks(db, actor, c.id, norm(input.renterPhone), details, origin);
+      if (doc && !c.document && !(await db.query('SELECT 1 FROM ext_clients WHERE document = $1', [doc])).rowCount) {
+        await db.query(`UPDATE ext_clients SET document = $2, person_type = $3, ie_indicator = coalesce(ie_indicator, $4) WHERE id = $1`,
+          [c.id, doc, doc.length === 14 ? 'PJ' : 'PF', doc.length === 14 ? null : '9']);
+        await writeAudit(db, actor.audit, { action: 'wholesale.client_updated', entity: 'ext_client', entityId: c.id, after: { document: doc }, metadata: { origem: origin } });
+      }
+    } else if (doc) {
+      clientId = await upsertPosClient(db, actor, norm(input.renterTradeName) ?? input.renterName, doc, input.renterPhone, null, origin, details);
     }
 
     const amount = input.amount ? fromCents(toCents(input.amount)) : null;
@@ -213,16 +257,17 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
     }
     const { rows } = await db.query<{ id: string; number: string }>(
       `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, started_on, expected_return, amount,
-                                 billing_period, title_id, notes, idempotency_key, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, number::text`,
-      [cartId, input.renterName.trim(), norm(input.renterDocument), norm(input.renterPhone), input.startedOn,
-        input.expectedReturn || null, amount, input.billingPeriod ?? null, titleId, norm(input.notes), input.idempotencyKey, actor.userId],
+                                 billing_period, title_id, notes, idempotency_key, created_by, renter_address, client_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id, number::text`,
+      [cartId, input.renterName.trim(), doc || null, norm(input.renterPhone), input.startedOn,
+        input.expectedReturn || null, amount, input.billingPeriod ?? null, titleId, norm(input.notes), input.idempotencyKey, actor.userId,
+        address ? address.slice(0, 300) : null, clientId],
     );
     await writeAudit(db, actor.audit, {
       action: 'cart.rented', entity: 'cart', entityId: cartId,
       after: { rentalId: rows[0]!.id, ...input, amount, titleId },
     });
-    return { id: rows[0]!.id, number: rows[0]!.number, titleId, duplicate: false };
+    return { id: rows[0]!.id, number: rows[0]!.number, titleId, clientId, duplicate: false };
   });
 }
 

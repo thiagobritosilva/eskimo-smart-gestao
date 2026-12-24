@@ -14,6 +14,7 @@ import * as q from './stock.queries.js';
 import * as reorder from './reorder.js';
 import * as centralMain from './central-main.service.js';
 import { createMovement, MOVEMENT_TYPES, reverseMovement, TYPE_RULES } from './stock.service.js';
+import { searchPosClients } from '../pos/clients.js';
 
 const idParams = z.object({ id: uuidSchema });
 const dateStr = z.string().date();
@@ -155,6 +156,9 @@ export async function stockRoutes(app: FastifyInstance) {
     const { reason } = parse(z.object({ reason: z.string().trim().min(3, 'Informe o motivo.').max(300) }), req.body);
     return carts.cancelRental(actorOf(req), id, reason);
   });
+  // busca no cadastro de Clientes para o aluguel (quem aluga não precisa da permissão de Vendas a clientes)
+  app.get('/carts/clients', { preHandler: requirePermission('carts.rent') }, async (req) =>
+    searchPosClients(parse(z.object({ q: z.string().max(80).default('') }), req.query).q));
   app.post('/carts/:id/rentals', { preHandler: requirePermission('carts.rent') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
     const body = parse(
@@ -162,6 +166,21 @@ export async function stockRoutes(app: FastifyInstance) {
         renterName: z.string().trim().min(2).max(120),
         renterDocument: z.string().trim().max(30).nullable().optional(),
         renterPhone: z.string().trim().max(30).nullable().optional(),
+        // cadastro do locatário (mesmos campos de Clientes); escolhido da busca → clientId
+        clientId: z.string().uuid().nullable().optional(),
+        renterLegalName: z.string().trim().max(120).nullable().optional(),
+        renterTradeName: z.string().trim().max(120).nullable().optional(),
+        renterEmail: z.string().trim().max(120).transform((v) => v || null)
+          .refine((v) => v === null || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), 'E-mail inválido.').nullable().optional(),
+        renterCep: z.string().trim().max(10).transform((v) => v || null)
+          .refine((v) => v === null || v.replace(/\D/g, '').length === 8, 'CEP tem 8 dígitos.').nullable().optional(),
+        renterStreet: z.string().trim().max(120).nullable().optional(),
+        renterNumber: z.string().trim().max(20).nullable().optional(),
+        renterComplement: z.string().trim().max(60).nullable().optional(),
+        renterDistrict: z.string().trim().max(60).nullable().optional(),
+        renterCity: z.string().trim().max(60).nullable().optional(),
+        renterUf: z.string().trim().max(2).transform((v) => v || null)
+          .refine((v) => v === null || /^[A-Za-z]{2}$/.test(v), 'UF inválida.').nullable().optional(),
         startedOn: dateStr,
         expectedReturn: dateStr.nullable().optional(),
         amount: optionalDecimal(2),
