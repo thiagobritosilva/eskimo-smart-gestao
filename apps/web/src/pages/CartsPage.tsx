@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Boxes, History, IceCreamCone, KeyRound, Pencil, Plus, Undo2, Wrench } from 'lucide-react';
+import { Boxes, History, IceCreamCone, KeyRound, Pencil, Plus, ShoppingCart, Undo2, Wrench } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -9,6 +9,7 @@ import { formatDate, formatMoney, formatQty, todayYMD, toDecimal } from '../lib/
 import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { ClientPicker, formatDoc, type PosClient } from '../components/pos-client-picker';
+import type { PosRentalHandoff } from './PosPage';
 
 interface OpenRental {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null;
@@ -61,6 +62,10 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
     tradeName: '', email: '', cep: '', street: '', number: '', complement: '', district: '', city: 'Brasília', uf: 'DF',
   });
   const [kind, setKind] = useState<'PF' | 'PJ'>('PF');
+  const navigate = useNavigate();
+  const [delivered, setDelivered] = useState(false);
+  const [freight, setFreight] = useState('');
+  const [handoffErr, setHandoffErr] = useState<string | null>(null);
   const [clientId, setClientId] = useState<string | null>(null);
   const [receivable, setReceivable] = useState(canFinance);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
@@ -88,10 +93,36 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
       renterEmail: f.email || null, renterCep: f.cep || null, renterStreet: f.street || null, renterNumber: f.number || null,
       renterComplement: f.complement || null, renterDistrict: f.district || null, renterCity: f.city || null, renterUf: f.uf || null,
       startedOn: f.startedOn, expectedReturn: f.expectedReturn || null, amount: hasAmount ? toDecimal(f.amount) : null,
-      billingPeriod: f.billingPeriod || null, createReceivable: hasAmount && receivable, notes: f.notes || null,
+      billingPeriod: f.billingPeriod || null, createReceivable: (hasAmount || (delivered && !!freight.trim())) && receivable, notes: f.notes || null,
+      delivered, freight: delivered && freight.trim() ? toDecimal(freight) : null,
     }),
-    onSuccess: () => { invalidate(qc); qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(); },
+    onSuccess: () => { invalidate(qc); qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(); if (can('stock.move')) navigate(`/carrinhos/${cart.id}?carregar=1`); },
   });
+  const toPos = () => {
+    setHandoffErr(null);
+    const doc = f.renterDocument.replace(/\D/g, '');
+    if (f.renterName.trim().length < 2) return setHandoffErr(pj ? 'Informe a razão social.' : 'Informe o nome completo do locatário.');
+    if (doc.length !== (pj ? 14 : 11)) return setHandoffErr(`Para lançar no caixa (nota fiscal e termo), informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos)'}.`);
+    if (!(Number(toDecimal(f.amount) || 0) > 0)) return setHandoffErr('Informe o valor do aluguel.');
+    if (f.expectedReturn && f.expectedReturn < f.startedOn) return setHandoffErr('A devolução prevista não pode ser anterior à retirada.');
+    if (delivered && freight.trim() && toDecimal(freight) === '') return setHandoffErr('Valor do frete inválido.');
+    const address = [[f.street, f.number].filter((x) => x.trim()).join(', '), f.complement, f.district, [f.city, f.uf].filter((x) => x.trim()).join('/'),
+      f.cep.replace(/\D/g, '').length === 8 ? `CEP ${f.cep.replace(/\D/g, '').replace(/(\d{5})(\d{3})/, '$1-$2')}` : ''].filter((x) => x.trim()).join(' — ');
+    if (delivered && !address) return setHandoffErr('Com frete, informe o endereço de entrega do carrinho.');
+    const posRental: PosRentalHandoff = {
+      customer: { name: f.renterName.trim(), document: doc },
+      rental: {
+        cartId: cart.id, cartCode: cart.code, startedOn: f.startedOn, expectedReturn: f.expectedReturn || f.startedOn, amount: f.amount,
+        delivered, freight: delivered ? freight : '', phone: f.renterPhone, address,
+        details: {
+          tradeName: pj ? f.tradeName || null : null, legalName: f.renterName.trim(), email: f.email || null, cep: f.cep || null, street: f.street || null,
+          streetNumber: f.number || null, complement: f.complement || null, district: f.district || null, city: f.city || null, uf: f.uf || null,
+        },
+      },
+    };
+    onDone();
+    navigate('/caixa', { state: { posRental } });
+  };
   return (
     <form className="space-y-4" onSubmit={(e: FormEvent) => { e.preventDefault(); m.mutate(); }}>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
@@ -143,7 +174,15 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
           </select>
         </Field>
       </div>
-      {hasAmount && (
+      <div className="space-y-1">
+        <div className="text-sm font-medium text-slate-700">Frete</div>
+        <div className="flex gap-2" role="group" aria-label="Frete">
+          <button type="button" data-frete="nao" className={clsx('flex-1 rounded-lg border px-3 py-2 text-sm', !delivered ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-300 text-slate-600')} onClick={() => setDelivered(false)}>Sem frete (retira na loja)</button>
+          <button type="button" data-frete="sim" className={clsx('flex-1 rounded-lg border px-3 py-2 text-sm', delivered ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-300 text-slate-600')} onClick={() => setDelivered(true)}>Com frete (a loja entrega e busca)</button>
+        </div>
+        {delivered && <input className="input" aria-label="Valor do frete" inputMode="decimal" value={freight} onChange={(e) => setFreight(e.target.value)} placeholder="Valor do frete (R$) — 0,00 se for grátis" />}
+      </div>
+      {(hasAmount || (delivered && !!freight.trim())) && (
         canFinance ? (
           <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3 text-sm">
             <input type="checkbox" className="mt-0.5" checked={receivable} onChange={(e) => setReceivable(e.target.checked)} />
@@ -154,10 +193,18 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
         )
       )}
       <Field label="Observações" hint="Ex.: estado do carrinho, acessórios entregues."><textarea className="input" rows={2} maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
-      <p className="text-xs text-slate-500">Os picolés carregados no carrinho são controlados à parte, por transferência de estoque (Central → {cart.code}).</p>
-      <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+      {can('pos.operate') && (
+        <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+          <b>Com produtos (pedido e nota):</b> use <b>Lançar no caixa</b>. O caixa abre com este aluguel{delivered ? ' e o frete' : ''} e o cliente; bipe os picolés,
+          receba tudo junto e a nota fiscal dos produtos sai no nome do cliente (aluguel e frete ficam fora da nota). O termo de locação é impresso ao finalizar.
+        </div>
+      )}
+      <p className="text-xs text-slate-500">Só o aluguel (sem venda): depois de registrar, abre o <b>carregamento de picolés</b> do estoque central para o {cart.code}.</p>
+      {handoffErr && <Alert>{handoffErr}</Alert>}
+      <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
         <button type="button" className="btn-secondary" onClick={onDone}>Cancelar</button>
-        <button className="btn-primary" disabled={m.isPending}>{m.isPending ? 'Salvando…' : 'Registrar aluguel'}</button>
+        <button className={can('pos.operate') ? 'btn-secondary' : 'btn-primary'} disabled={m.isPending}>{m.isPending ? 'Salvando…' : 'Só registrar o aluguel'}</button>
+        {can('pos.operate') && <button type="button" className="btn-primary" onClick={toPos}><ShoppingCart className="h-4 w-4" /> Lançar no caixa (produtos + nota)</button>}
       </div>
     </form>
   );

@@ -119,6 +119,8 @@ export interface LocationSummary {
   name: string;
   ownership: 'eskimo' | 'proprio' | null;
   open_rental?: { id: string; renter_name: string; started_on: string; expected_return: string | null } | null;
+  /** próxima reserva (retirada futura) do carrinho */
+  next_rental?: { id: string; renter_name: string; started_on: string; expected_return: string | null } | null;
   number: number | null;
   physical_location: string | null;
   capacity_liters: string | null;

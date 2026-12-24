@@ -154,6 +154,9 @@ export interface RentalInput {
   renterLegalName?: string | null;
   /** PJ: nome fantasia (vira o nome do cliente no cadastro; a razão social fica em legal_name) */
   renterTradeName?: string | null;
+  /** a loja entrega e busca o carrinho; frete cobrado junto com o aluguel (fora da nota) */
+  delivered?: boolean | null;
+  freight?: string | null;
   renterEmail?: string | null;
   renterCep?: string | null;
   renterStreet?: string | null;
@@ -231,8 +234,9 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
     }
 
     const amount = input.amount ? fromCents(toCents(input.amount)) : null;
+    const freight = input.delivered && input.freight ? fromCents(toCents(input.freight, 'frete')) : null;
     let titleId: string | null = null;
-    if (input.createReceivable && amount) {
+    if (input.createReceivable && (amount || freight)) {
       const cat = (await db.query<{ id: string }>(
         `SELECT id FROM financial_categories WHERE kind = 'receita' AND lower(name) = 'aluguel de carrinhos'`,
       )).rows[0];
@@ -240,13 +244,13 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
       const period = input.billingPeriod ? ` (${BILLING_LABEL[input.billingPeriod]})` : '';
       const t = await createTitleInDb(db, actor, {
         direction: 'receber',
-        description: `Aluguel ${cart.code} — ${input.renterName.trim()}${period}`.slice(0, 200),
+        description: `Aluguel ${cart.code}${freight ? ' + frete' : ''} — ${input.renterName.trim()}${period}`.slice(0, 200),
         categoryId: cat.id,
         counterparty: input.renterName.trim().slice(0, 120),
         document: norm(input.renterDocument),
         competenceDate: input.startedOn,
         issueDate: input.startedOn,
-        totalAmount: amount,
+        totalAmount: fromCents(toCents(amount ?? '0') + toCents(freight ?? '0')),
         plan: { count: 1, firstDueDate: input.expectedReturn ?? input.startedOn },
         idempotencyKey: `aluguel-carrinho:${input.idempotencyKey}`,
         sourceType: 'aluguel_carrinho',
@@ -257,15 +261,16 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
     }
     const { rows } = await db.query<{ id: string; number: string }>(
       `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, started_on, expected_return, amount,
-                                 billing_period, title_id, notes, idempotency_key, created_by, renter_address, client_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id, number::text`,
+                                 billing_period, title_id, notes, idempotency_key, created_by, renter_address, client_id,
+                                 freight_amount, delivered)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, number::text`,
       [cartId, input.renterName.trim(), doc || null, norm(input.renterPhone), input.startedOn,
         input.expectedReturn || null, amount, input.billingPeriod ?? null, titleId, norm(input.notes), input.idempotencyKey, actor.userId,
-        address ? address.slice(0, 300) : null, clientId],
+        address ? address.slice(0, 300) : null, clientId, freight ?? '0', !!input.delivered],
     );
     await writeAudit(db, actor.audit, {
       action: 'cart.rented', entity: 'cart', entityId: cartId,
-      after: { rentalId: rows[0]!.id, ...input, amount, titleId },
+      after: { rentalId: rows[0]!.id, ...input, amount, freight, titleId },
     });
     return { id: rows[0]!.id, number: rows[0]!.number, titleId, clientId, duplicate: false };
   });

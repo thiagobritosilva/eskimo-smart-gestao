@@ -1330,3 +1330,16 @@ com impacto e estratégia de preservação de dados.
   `clientId`, `renterLegalName`, `renterTradeName`, `renterEmail`, `renterCep`, `renterStreet`, `renterNumber`, `renterComplement`,
   `renterDistrict`, `renterCity`, `renterUf` e devolve `clientId`. Cadastro e complementos auditados (`wholesale.client_created/updated`).
 - **Impacto:** nenhuma tabela alterada; aluguéis existentes intactos. **Testes:** `zz-aluguel-cadastro.test.ts` (6).
+
+## Aluguel na tela Carrinhos: frete, pedido no caixa e carregamento de picolés (2026-12-24, sem migração)
+- **Frete:** o formulário "Alugar" tem Sem frete / Com frete (valor; 0,00 = grátis). Grava `cart_rentals.freight_amount` e
+  `delivered` (colunas da 0075); a conta a receber do aluguel soma aluguel + frete. Sem "Com frete" marcado, o valor é ignorado.
+- **Lançar no caixa (produtos + nota):** leva ao caixa o carrinho, as datas, o valor, o frete e o cliente (com o cadastro completo).
+  O operador bipa os picolés e recebe tudo num só pagamento; a nota fiscal sai só com os produtos, no nome do cliente
+  (aluguel e frete fora da nota, Súmula Vinculante 31), e o termo é impresso ao finalizar. É o mesmo fluxo fiscal do caixa (0075).
+  `POST /api/pos/sales` → `cartRental.clientDetails` (razão social, nome fantasia, e-mail, CEP e endereço) completa só os campos
+  vazios do cadastro de Clientes. Exige `pos.operate`; sem ela, o botão não aparece.
+- **Só registrar o aluguel:** depois de salvar, abre a página do carrinho com **Carregar picolés** (transferência Estoque central →
+  carrinho). O botão também fica fixo na página do carrinho. Na devolução, as sobras voltam por Transferir.
+- **Página do carrinho:** mostra "reservado para … (retirada em …)" quando o aluguel é de data futura (antes aparecia "disponível").
+- **Impacto:** nenhuma tabela alterada. **Testes:** `zz-aluguel-pedido.test.ts` (2).

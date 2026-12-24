@@ -170,6 +170,8 @@ export async function stockRoutes(app: FastifyInstance) {
         clientId: z.string().uuid().nullable().optional(),
         renterLegalName: z.string().trim().max(120).nullable().optional(),
         renterTradeName: z.string().trim().max(120).nullable().optional(),
+        delivered: z.boolean().nullable().optional(),
+        freight: optionalDecimal(2),
         renterEmail: z.string().trim().max(120).transform((v) => v || null)
           .refine((v) => v === null || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), 'E-mail inválido.').nullable().optional(),
         renterCep: z.string().trim().max(10).transform((v) => v || null)

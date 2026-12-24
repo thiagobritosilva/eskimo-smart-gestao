@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowLeftRight, ClipboardCheck, History, Minus, Pencil, Plus, Scale } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ClipboardCheck, History, IceCreamCone, Minus, Pencil, Plus, Scale } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -59,7 +59,7 @@ function LocationMin({ b, onClose }: { b: Balance; onClose: () => void }) {
   );
 }
 
-type Dialog = 'in' | 'out' | 'transfer' | 'edit' | { min: Balance } | { update: string | null } | { map: MapRow | null } | null;
+type Dialog = 'load' | 'in' | 'out' | 'transfer' | 'edit' | { min: Balance } | { update: string | null } | { map: MapRow | null } | null;
 
 interface FreezerTotal { product_id: string; internal_code: string; product_name: string; unit_code: string; quantity: string; cost_value?: string | null; sale_value: string | null; next_expiry: string | null; freezers: string | null }
 
@@ -157,6 +157,7 @@ export function LocationDetailPage() {
   const [tab, setTab] = useState<'estoque' | 'historico'>('estoque');
   const [dialog, setDialog] = useState<Dialog>(null);
   const [msg, setMsg] = useState('');
+  const [params, setParams] = useSearchParams();
   const balances = useQuery({ queryKey: ['balances', id], queryFn: () => api.get<Balance[]>(`/stock/balances${qs({ locationId: id })}`) });
   const mode = useStockMode();
   const centralMain = !!mode.data?.centralMain;
@@ -168,6 +169,14 @@ export function LocationDetailPage() {
   });
 
   const loc = locations.data?.find((l) => l.id === id);
+  const central = locations.data?.find((l) => l.kind === 'central');
+  // vindo do aluguel (?carregar=1): já abre o carregamento de picolés do estoque central
+  useEffect(() => {
+    if (params.get('carregar') && loc?.kind === 'carrinho' && central) {
+      setDialog('load');
+      params.delete('carregar'); setParams(params, { replace: true });
+    }
+  }, [params, setParams, loc?.kind, central]);
   if (locations.isLoading) return <Spinner />;
   if (!loc) return <Alert>Localização não encontrada.</Alert>;
   const close = () => setDialog(null);
@@ -188,7 +197,7 @@ export function LocationDetailPage() {
       <PageHeader
         title={loc.name}
         subtitle={[
-          isCart ? `Carrinho de picolé${loc.open_rental ? ` · alugado para ${loc.open_rental.renter_name}` : ' · disponível'}` : isFreezer ? (loc.ownership === 'eskimo' ? 'Propriedade da Eskimo (franquia)' : 'Propriedade da loja') + (mapMode ? ' · só organização (mapa)' : '') : centralMain ? 'Estoque principal da loja' : `Total de todos os freezers (${loc.freezers_total?.freezers_count ?? 0})`,
+          isCart ? `Carrinho de picolé${loc.open_rental ? ` · alugado para ${loc.open_rental.renter_name}` : loc.next_rental ? ` · reservado para ${loc.next_rental.renter_name} (retirada em ${formatDate(loc.next_rental.started_on)})` : ' · disponível'}` : isFreezer ? (loc.ownership === 'eskimo' ? 'Propriedade da Eskimo (franquia)' : 'Propriedade da loja') + (mapMode ? ' · só organização (mapa)' : '') : centralMain ? 'Estoque principal da loja' : `Total de todos os freezers (${loc.freezers_total?.freezers_count ?? 0})`,
           loc.physical_location,
           loc.capacity_liters ? `${formatQty(loc.capacity_liters)} L` : null,
         ].filter(Boolean).join(' · ')}
@@ -199,7 +208,8 @@ export function LocationDetailPage() {
           </>
         ) :
           <>
-            {!isCentral && can('stock.adjust') && <button className="btn-primary" onClick={() => setDialog({ update: null })}><Scale className="h-4 w-4" /> Atualizar quantidade</button>}
+            {isCart && central && can('stock.move') && <button className="btn-primary" onClick={() => setDialog('load')}><IceCreamCone className="h-4 w-4" /> Carregar picolés</button>}
+            {!isCentral && can('stock.adjust') && <button className={isCart && central && can('stock.move') ? 'btn-secondary' : 'btn-primary'} onClick={() => setDialog({ update: null })}><Scale className="h-4 w-4" /> Atualizar quantidade</button>}
             {!isCentral && can('stock.move') && <button className={can('stock.adjust') ? 'btn-secondary' : 'btn-primary'} onClick={() => setDialog('in')}><Plus className="h-4 w-4" /> Adicionar</button>}
             {!isCentral && (can('stock.move') || can('stock.loss')) && <button className="btn-secondary" onClick={() => setDialog('out')}><Minus className="h-4 w-4" /> Retirar</button>}
             {can('stock.move') && <button className="btn-secondary" onClick={() => setDialog('transfer')}><ArrowLeftRight className="h-4 w-4" /> Transferir</button>}
@@ -310,6 +320,14 @@ export function LocationDetailPage() {
       </Modal>
       <Modal open={dialog === 'out'} title={`Retirar de ${loc.name}`} onClose={close} size="lg">
         {dialog === 'out' && <MovementForm defaultFrom={id} allowedTypes={['saida_venda', 'perda', 'avaria', 'vencido', 'devolucao_fornecedor']} onDone={close} />}
+      </Modal>
+      <Modal open={dialog === 'load'} title={`Carregar picolés no ${loc.name} (do ${central?.name ?? 'estoque central'})`} onClose={close} size="lg">
+        {dialog === 'load' && central && (
+          <>
+            <p className="mb-3 text-sm text-slate-600">Escolha os produtos e as quantidades que vão no carrinho. É uma transferência de estoque: sai do {central.name} e entra no {loc.name}. Na devolução, use <b>Transferir</b> para voltar as sobras ao central.</p>
+            <MovementForm defaultType="transferencia" defaultFrom={central.id} defaultTo={loc.id} allowedTypes={['transferencia']} onDone={() => { close(); setMsg('Picolés carregados no carrinho.'); }} />
+          </>
+        )}
       </Modal>
       <Modal open={dialog === 'transfer'} title={`Transferir a partir de ${loc.name}`} onClose={close} size="lg">
         {dialog === 'transfer' && <MovementForm defaultType="transferencia" defaultFrom={id} allowedTypes={['transferencia']} onDone={close} />}

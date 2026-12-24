@@ -184,6 +184,19 @@ export async function posRoutes(app: FastifyInstance) {
         methodCode: z.string().regex(/^[a-z_]+$/).nullable().optional(),
         renterPhone: z.string().trim().max(30).nullable().optional(),
         renterAddress: z.string().trim().max(300).nullable().optional(),
+        // cadastro completo do locatário vindo da tela Carrinhos (completa só campos vazios em Clientes)
+        clientDetails: z.object({
+          tradeName: z.string().trim().max(120).nullable().optional(),
+          legalName: z.string().trim().max(120).nullable().optional(),
+          email: z.string().trim().max(120).nullable().optional(),
+          cep: z.string().trim().max(10).nullable().optional(),
+          street: z.string().trim().max(120).nullable().optional(),
+          streetNumber: z.string().trim().max(20).nullable().optional(),
+          complement: z.string().trim().max(60).nullable().optional(),
+          district: z.string().trim().max(60).nullable().optional(),
+          city: z.string().trim().max(60).nullable().optional(),
+          uf: z.string().trim().max(2).nullable().optional(),
+        }).nullable().optional(),
       }).nullable().optional(),
     }), req.body);
     const r = await svc.createSale(actorOf(req), b);

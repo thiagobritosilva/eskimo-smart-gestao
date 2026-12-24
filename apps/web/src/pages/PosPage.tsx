@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, Banknote, Bike, ClipboardList, CreditCard, LogOut, MessageSquareText, Minus, Plus, Printer, QrCode, Receipt, ScanBarcode, Search, Repeat, Settings2, ShoppingCart, Split, Tag, Trash2, UserRound, X } from 'lucide-react';
 import clsx from 'clsx';
@@ -48,7 +48,10 @@ interface PosRental {
   freight_amount?: string | null; delivered?: boolean | null;
 }
 /** aluguel em montagem no caixa: o pagamento sai do mesmo pagamento da venda (total = produtos + aluguel + frete) */
-interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; delivered: boolean; freight: string; phone: string; address: string }
+export interface RentalDetails { tradeName?: string | null; legalName?: string | null; email?: string | null; cep?: string | null; street?: string | null; streetNumber?: string | null; complement?: string | null; district?: string | null; city?: string | null; uf?: string | null }
+export interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; delivered: boolean; freight: string; phone: string; address: string; details?: RentalDetails | null }
+/** Aluguel começado na tela Carrinhos e levado ao caixa para bipar os produtos e faturar. */
+export interface PosRentalHandoff { rental: RentalDraft; customer: { name: string; document: string } }
 const rentalCents = (r: RentalDraft | null) => (r ? cents(toDecimal(r.amount)) + (r.delivered ? cents(toDecimal(r.freight) || '0') : 0) : 0);
 /** Troca depois do pagamento: itens devolvidos de uma venda anterior viram crédito na nova venda */
 interface Exchange { saleId: string; saleNumber: string; returns: { productId: string; name: string; quantity: string; amountCents: number }[]; reason: string; credit: number }
@@ -478,6 +481,13 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   // pedido aprovado carregado no caixa: itens e preços travados (do pedido)
   const [order, setOrder] = useState<{ id: string; number: string; deferred?: boolean } | null>(null);
   const [customer, setCustomer] = useState<{ name: string; document: string } | null>(null);
+  // vindo de Carrinhos › Alugar › "Lançar no caixa": já entra com o aluguel, o frete e o cliente
+  const routerLoc = useLocation();
+  const navigate = useNavigate();
+  useEffect(() => {
+    const h = (routerLoc.state as { posRental?: PosRentalHandoff } | null)?.posRental;
+    if (h) { setRental(h.rental); setCustomer(h.customer); navigate('/caixa', { replace: true, state: null }); }
+  }, [routerLoc.state, navigate]);
   // resultado do fechamento: fica na tela mesmo depois que a atualização automática perceber o caixa fechado
   const [closed, setClosed] = useState<{ result: CloseResult; other?: boolean } | null>(null);
   const [autoPrint, setAutoPrint] = useState(readAutoPrint);
@@ -577,7 +587,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
       orderId: order?.id ?? null, fiscalDeferred: order?.deferred ? true : null,
       cartRental: rental ? { cartId: rental.cartId, startedOn: rental.startedOn, expectedReturn: rental.expectedReturn || null, amount: toDecimal(rental.amount),
         delivered: rental.delivered, freight: rental.delivered && cents(toDecimal(rental.freight) || '0') > 0 ? toDecimal(rental.freight) : null,
-        renterPhone: rental.phone.trim() || null, renterAddress: rental.address.trim() || null } : null,
+        renterPhone: rental.phone.trim() || null, renterAddress: rental.address.trim() || null, clientDetails: rental.details ?? null } : null,
       exchange: exch ? { originalSaleId: exch.saleId, returns: exch.returns.map((r) => ({ productId: r.productId, quantity: r.quantity })), reason: exch.reason } : null,
     }),
     onSuccess: (r) => {
@@ -1195,7 +1205,7 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
     if (!(cents(toDecimal(amount)) > 0)) return setErr('Informe o valor do aluguel.');
     if (delivered && toDecimal(freight) === '' && freight.trim()) return setErr('Valor do frete inválido.');
     if (delivered && !address.trim()) return setErr('Com frete, informe o endereço de entrega do carrinho.');
-    onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, delivered, freight: delivered ? freight : '', phone, address }, { name: name.trim(), document: doc });
+    onDone({ cartId, cartCode: cart.code, startedOn: from, expectedReturn: to, amount, delivered, freight: delivered ? freight : '', phone, address, details: doc === (customer?.document ?? '').replace(/\D/g, '') ? initial?.details ?? null : null }, { name: name.trim(), document: doc });
   };
   return (
     <form className="space-y-3" onSubmit={submit}>

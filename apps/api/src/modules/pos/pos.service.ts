@@ -15,7 +15,7 @@ import { createCostOut } from '../costout/costout.service.js';
 import { cancelDocumentInDb, documentForSale, emitForSale } from '../fiscal/nfce.service.js';
 import { reverseMovement, type Actor } from '../stock/stock.service.js';
 import { lockOrderForSale } from './orders.service.js';
-import { upsertPosClient } from './clients.js';
+import { upsertPosClient, type ClientDetails } from './clients.js';
 
 /**
  * Frente de caixa (PDV próprio).
@@ -416,6 +416,8 @@ export interface PosCartRental {
   methodCode?: string | null;
   renterPhone?: string | null;
   renterAddress?: string | null;
+  /** cadastro completo vindo da tela Carrinhos */
+  clientDetails?: (ClientDetails & { tradeName?: string | null }) | null;
 }
 
 // ------------------------------------------------------------------ desconto sócios (preço de custo com senha do sócio)
@@ -777,7 +779,7 @@ async function rentCartAtPos(
   const cat = (await db.query<{ id: string }>(`SELECT id FROM financial_categories WHERE kind = 'receita' AND lower(name) = 'aluguel de carrinhos'`)).rows[0];
   if (!cat) throw Errors.businessRule('Categoria "Aluguel de carrinhos" não encontrada no financeiro.');
   const name = input.customerName!.trim();
-  const clientId = await upsertPosClient(db, actor, name, input.customerDocument ?? null, r.renterPhone ?? null, r.renterAddress ?? null, `aluguel do carrinho ${cart.code} no caixa ${terminal.code} nº ${number}`);
+  const clientId = await upsertPosClient(db, actor, r.clientDetails?.tradeName?.trim() || name, input.customerDocument ?? null, r.renterPhone ?? null, r.renterAddress ?? null, `aluguel do carrinho ${cart.code} no caixa ${terminal.code} nº ${number}`, r.clientDetails ?? null);
   const base = {
     direction: 'receber' as const, description: `Aluguel ${cart.code}${freight ? ' + frete' : ''} — ${name} (caixa ${terminal.code} nº ${number})`.slice(0, 200), categoryId: cat.id,
     counterparty: name.slice(0, 120), document: input.customerDocument ?? null, paymentMethodCode: r.methodCode,
