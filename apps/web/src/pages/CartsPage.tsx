@@ -112,7 +112,10 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
     mutationFn: () => {
       const doc = f.renterDocument.replace(/\D/g, '');
       if (f.renterName.trim().length < 2) throw new Error(pj ? 'Informe a razão social.' : 'Informe o nome completo do locatário.');
-      if (doc.length !== (pj ? 14 : 11)) throw new Error(`Para lançar o pedido com NF-e, informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos) — a NF-e não aceita RG'}.`);
+      if (doc.length !== (pj ? 14 : 11)) {
+        throw new Error(pj ? 'Para lançar o pedido com NF-e, informe o CNPJ (14 dígitos).'
+          : 'A NF-e exige o CPF do cliente (não aceita RG). Só com RG, use "Lançar no caixa" (a NFC-e sai sem CPF e o termo leva o RG) ou "Só registrar o aluguel".');
+      }
       if (!f.amount.trim() || !(Number(toDecimal(f.amount)) >= 0)) throw new Error('Informe o valor do aluguel (0 = cortesia).');
       if (f.expectedReturn && f.expectedReturn < f.startedOn) throw new Error('A devolução prevista não pode ser anterior à retirada.');
       return api.post<{ clientId: string }>('/carts/clients/register', {

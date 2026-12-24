@@ -39,6 +39,8 @@ export function errorMessage(err: unknown): string {
     if (err.details?.length) return err.details.map((d) => d.message).join(' ');
     return err.message;
   }
+  // validação feita na própria tela (throw new Error('Informe…')): mostra o texto. Falha de rede/bug (TypeError etc.) fica genérica.
+  if (err instanceof Error && err.name === 'Error' && err.message) return err.message;
   return 'Não foi possível concluir a operação.';
 }
 

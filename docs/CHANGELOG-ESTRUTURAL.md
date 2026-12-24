@@ -1412,3 +1412,10 @@ com impacto e estratégia de preservação de dados.
 - **NF-e (Adicionar produtos e faturar):** continua exigindo CPF/CNPJ — o destinatário da NF-e não aceita RG.
 - Termo do caixa em aluguel de cortesia: "Cortesia: cessão do carrinho sem cobrança de aluguel".
 - **Testes:** `zz-aluguel-pedido.test.ts` (RG no avulso, no caixa, recusa sem documento, RG no cadastro).
+
+## Avisos da própria tela apareciam como "Não foi possível concluir a operação" (2026-12-27)
+- `errorMessage` (web/lib/api.ts) só mostrava o texto de erros vindos da API; validações feitas na tela (`throw new Error('…')`)
+  caíam na mensagem genérica. Agora o texto aparece (falha de rede/bug continua genérica).
+- Caso relatado: aluguel com RG sem CPF + "Adicionar produtos e faturar (NF-e)". A mensagem agora explica que a NF-e exige CPF
+  e indica "Lançar no caixa" (NFC-e sem CPF, termo com RG) ou "Só registrar o aluguel".
+- Também passam a aparecer: "PDF muito grande" (importação de NF-e), falha ao gerar Excel (Relatórios) e importação parcial (PDV).
