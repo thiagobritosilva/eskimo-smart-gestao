@@ -661,6 +661,46 @@ export async function reverseTransactionInDb(db: Db, actor: Actor, id: string, r
   }
 }
 
+/**
+ * Correção dinheiro → Pix/cartão de uma venda do caixa: desfaz o recebimento em dinheiro do título e o cancela.
+ * - Turno ainda aberto: estorno normal (a gaveta passa a esperar menos dinheiro; sem quebra no fechamento).
+ * - Turno já fechado: o fechamento registrou quebra (o dinheiro nunca entrou). Lança o estorno e, junto, um ajuste de
+ *   caixa de entrada no mesmo valor ligado àquele turno, compensando a quebra; o saldo da gaveta não muda.
+ */
+export async function undoCashSaleSettlementInDb(db: Db, actor: Actor, titleId: string, reason: string) {
+  const rows = (await db.query<{ id: string; number: string; account_id: string; amount: string; cash_session_id: string | null; session_status: string | null; session_number: string | null; installment_id: string; principal: string }>(
+    `SELECT t.id, t.number::text, t.account_id, t.amount::text, t.cash_session_id, cs.status AS session_status, cs.number::text AS session_number,
+            st.installment_id, st.principal::text
+     FROM installment_settlements st JOIN financial_installments i ON i.id = st.installment_id
+     JOIN financial_transactions t ON t.id = st.transaction_id LEFT JOIN cash_sessions cs ON cs.id = t.cash_session_id
+     WHERE i.title_id = $1 AND NOT EXISTS (SELECT 1 FROM financial_transactions r WHERE r.reverses_id = t.id) FOR UPDATE OF t`, [titleId],
+  )).rows;
+  for (const tx of rows) {
+    if (tx.session_status === 'aberta') {
+      await reverseTransactionInDb(db, actor, tx.id, reason);
+      continue;
+    }
+    const cfg = (await db.query<{ value: { shortageCategoryId: string; surplusCategoryId: string } }>(`SELECT value FROM app_settings WHERE key = 'finance.cash_adjustment'`)).rows[0]?.value;
+    if (!cfg) throw Errors.businessRule('Categorias de quebra/sobra de caixa não configuradas.');
+    await lockAccount(db, tx.account_id);
+    const cents = toCents(tx.amount);
+    await insertTx(db, actor, {
+      accountId: tx.account_id, direction: 'entrada', amountCents: cents, kind: 'ajuste_caixa', cashSessionId: tx.cash_session_id,
+      categoryId: cfg.surplusCategoryId,
+      description: `Compensa a quebra do fechamento do caixa nº ${tx.session_number ?? '—'}: ${reason}`.slice(0, 300),
+    });
+    await insertTx(db, actor, {
+      accountId: tx.account_id, direction: 'saida', amountCents: cents, kind: 'estorno', reversesId: tx.id, cashSessionId: tx.cash_session_id,
+      description: `Estorno da movimentação nº ${tx.number}: ${reason}`.slice(0, 300), paymentMethodCode: 'dinheiro',
+    });
+    const inst = (await db.query<{ title_id: string }>('UPDATE financial_installments SET settled = settled - $2 WHERE id = $1 RETURNING title_id', [tx.installment_id, tx.principal])).rows[0]!;
+    await refreshTitleStatus(db, inst.title_id);
+    await writeAudit(db, actor.audit, { action: 'finance.transaction_reversed', entity: 'financial_transaction', entityId: tx.id, metadata: { reason, closedSession: tx.cash_session_id, compensated: fromCents(cents) } });
+  }
+  await cancelTitleInDb(db, actor, titleId, reason);
+  return { reversed: rows.length, closedSession: rows.some((r) => r.session_status !== 'aberta') };
+}
+
 // =====================================================================
 // Sessões de caixa
 // =====================================================================

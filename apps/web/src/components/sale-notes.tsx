@@ -49,7 +49,7 @@ export function SaleNoteForm({ saleId, saleNumber, onDone }: { saleId: string; s
 
 function CorrectPayment({ sale, onDone }: { sale: SaleDetail; onDone: () => void }) {
   const qc = useQueryClient();
-  const options = sale.payments.filter((p) => NON_CASH.some((n) => n.code === p.method));
+  const options = sale.payments.filter((p) => p.method === 'dinheiro' || (!sale.consolidated && NON_CASH.some((n) => n.code === p.method)));
   const openNote = sale.notes.find((n) => !n.resolvedAt);
   const [paymentId, setPaymentId] = useState(options[0]?.id ?? '');
   const current = options.find((p) => p.id === paymentId);
@@ -57,9 +57,9 @@ function CorrectPayment({ sale, onDone }: { sale: SaleDetail; onDone: () => void
   const [reason, setReason] = useState(openNote ? `Conforme comentário do caixa: ${openNote.note}`.slice(0, 300) : '');
   const m = useMutation({
     mutationFn: () => api.post(`/pos/sales/${sale.id}/payment-correction`, { paymentId, toMethod, reason, noteId: openNote?.id ?? null }),
-    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['cash-report'] }); void qc.invalidateQueries({ queryKey: ['sale-notes'] }); void qc.invalidateQueries({ queryKey: ['pos'] }); onDone(); },
+    onSuccess: () => { void qc.invalidateQueries(); onDone(); }, // caixa, financeiro e comentários
   });
-  if (!options.length) return <Alert kind="info">Esta venda não tem pagamento em Pix/cartão. Dinheiro é conferido na gaveta e não é corrigido aqui.</Alert>;
+  if (!options.length) return <Alert kind="info">Esta venda já foi consolidada em Contas a receber: ajuste o recebível em Financeiro › Receber.</Alert>;
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
@@ -75,6 +75,11 @@ function CorrectPayment({ sale, onDone }: { sale: SaleDetail; onDone: () => void
         </select>
       </Field>
       <Field label="Motivo *"><input className="input" required minLength={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+      {current?.method === 'dinheiro' && (
+        <Alert kind="warning">
+          De <b>dinheiro</b> para Pix/cartão: o recebimento em dinheiro é <b>estornado</b> no caixa (a gaveta deixa de esperar {formatMoney(current.amount)}) e nasce a <b>conta a receber</b> da maquininha/Pix. Se o turno já foi fechado, a quebra registrada no fechamento é compensada por um ajuste de caixa no mesmo valor. Venda com troco não pode ser corrigida aqui.
+        </Alert>
+      )}
       <p className="text-xs text-slate-500">O valor não muda — só a forma de pagamento. A alteração fica no histórico da venda e na auditoria{openNote ? ', e o comentário do caixa é marcado como resolvido' : ''}.</p>
       <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={onDone}>Voltar</button><button className="btn-primary" disabled={m.isPending || !toMethod}>Corrigir forma de pagamento</button></div>
     </form>
@@ -134,8 +139,9 @@ export function SessionSaleList({ sales }: { sales: SaleDetail[] }) {
                 <td className={clsx('px-3 py-2 text-right font-semibold tabular-nums', s.status === 'cancelada' && 'text-slate-400 line-through')}>{formatMoney(s.net_amount)}</td>
                 <td className="whitespace-nowrap px-3 py-2 text-right">
                   {<button className="btn-ghost px-2 py-1 text-xs" onClick={() => setCommenting(s)}><MessageSquareText className="h-3.5 w-3.5" /> Comentar</button>}
-                  {canFix && s.status === 'concluida' && !s.consolidated && <button className="btn-ghost px-2 py-1 text-xs text-violet-700" onClick={() => setFixing(s)}><Pencil className="h-3.5 w-3.5" /> Corrigir pagamento</button>}
-                  {canFix && s.consolidated && <span className="text-xs text-slate-400" title="Já virou conta a receber: ajuste em Financeiro › Receber">consolidada</span>}
+                  {canFix && s.status === 'concluida' && (s.payments.some((p) => p.method === 'dinheiro') || (!s.consolidated && s.payments.some((p) => NON_CASH.some((n) => n.code === p.method))))
+                    ? <button className="btn-ghost px-2 py-1 text-xs text-violet-700" onClick={() => setFixing(s)}><Pencil className="h-3.5 w-3.5" /> Corrigir pagamento</button>
+                    : canFix && s.consolidated && <span className="text-xs text-slate-400" title="Já virou conta a receber: ajuste em Financeiro › Receber">consolidada</span>}
                 </td>
               </tr>
             ))}
@@ -167,7 +173,7 @@ function ResolveMethodNote({ note, onDone }: { note: MethodNote; onDone: () => v
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}
       <div className="rounded-lg bg-slate-50 p-2 text-sm"><b>{note.method_name}</b> (sistema: {formatMoney(note.system_amount)}) — “{note.note}”</div>
       <Field label="Resolução *"><input autoFocus className="input" required minLength={3} maxLength={300} value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="Ex.: conferido no extrato da maquininha; venda nº 12 corrigida para crédito." /></Field>
-      <p className="text-xs text-slate-500">Se for preciso trocar a forma de pagamento de uma venda, use "Corrigir pagamento" na lista de vendas do turno.</p>
+      <p className="text-xs text-slate-500">Se for preciso trocar a forma de pagamento de uma venda (inclusive dinheiro → cartão/Pix), use "Corrigir pagamento" na lista de vendas do turno.</p>
       <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={onDone}>Voltar</button><button className="btn-primary" disabled={m.isPending}>Marcar como resolvido</button></div>
     </form>
   );

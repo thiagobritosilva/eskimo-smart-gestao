@@ -1369,3 +1369,16 @@ com impacto e estratégia de preservação de dados.
   estoque central** quando há saldo (sem Adicionar/Atualizar/Transferir/Contagem); o cartão em Carrinhos avisa o saldo restante.
 - **Testes:** `carts.test.ts` (recusa de entrada + devolução ao central); `zz-correcao-saldo` e `zz-estoquista-precos` passam a usar
   o estoque central (antes pegavam o primeiro local por código, que é um carrinho).
+
+## Correção da forma de pagamento: dinheiro → Pix/cartão (2026-12-24, migração 0077)
+- **Caso:** o caixa registrou dinheiro, mas o cliente pagou no cartão/Pix (comenta na venda). Antes, dinheiro não aparecia em
+  "Corrigir pagamento". Agora o financeiro/Proprietário corrige pela lista de vendas do turno, com motivo, histórico e auditoria.
+- **Efeito contábil (dentro de uma transação):**
+  - estorna o recebimento em dinheiro e **cancela** a conta "dinheiro" da venda;
+  - cria a **conta a receber** da forma correta (vencimento pelo prazo de repasse da forma), ligada ao pagamento;
+  - **turno aberto:** a gaveta passa a esperar menos dinheiro (sem quebra no fechamento);
+  - **turno fechado:** o fechamento já registrou a quebra; lança junto um ajuste de caixa de entrada no mesmo valor, ligado
+    àquele turno, que a compensa. O saldo da gaveta não muda e o fechamento original fica como foi.
+- **Limites:** venda com troco não é corrigida (o dinheiro saiu da gaveta); para trocar algo **para** dinheiro, cancela-se a venda.
+- **0077:** a trava de imutabilidade de `sale_payments` passa a aceitar, só na operação auditada, a troca do título ligado.
+- **Testes:** `zz-correcao-dinheiro.test.ts` (turno aberto, turno fechado com quebra compensada, venda com troco).

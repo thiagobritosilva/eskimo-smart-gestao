@@ -5,10 +5,10 @@ import { requireOwnerActor } from '../../lib/actor.js';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { verifyPassword } from '../../lib/crypto.js';
-import { fromCents, toCents, todaySP } from '../../lib/money.js';
+import { addDays, fromCents, toCents, todaySP } from '../../lib/money.js';
 import { OWNER_ROLE } from '../auth/permissions.js';
 import {
-  cancelCashSessionInDb, cancelTitleInDb, cashHandoverInDb, closeCashSessionInDb, externalCashInDb, type Denomination, createAccount, createTitleInDb, openCashSession, retireCashAccountInDb, reverseTransactionInDb,
+  cancelCashSessionInDb, cancelTitleInDb, cashHandoverInDb, closeCashSessionInDb, externalCashInDb, type Denomination, createAccount, createTitleInDb, openCashSession, retireCashAccountInDb, reverseTransactionInDb, undoCashSaleSettlementInDb,
 } from '../finance/finance.service.js';
 import { allocateSale } from '../pdv/pdv.service.js';
 import { createCostOut } from '../costout/costout.service.js';
@@ -989,28 +989,60 @@ export async function resolveSaleNote(actor: Actor, noteId: string, resolution: 
 export async function correctSalePayment(actor: Actor, saleId: string, input: { paymentId: string; toMethod: string; reason: string; noteId?: string | null }) {
   if (!canFix(actor)) throw Errors.forbidden('Somente o financeiro ou o Proprietário corrigem a forma de pagamento.');
   return withTransaction(async (db) => {
-    const s = (await db.query<{ document_number: string; status: string; consolidated_at: string | null }>(
-      `SELECT document_number, status, consolidated_at FROM sales WHERE id = $1 AND document_model = 'CAIXA' FOR UPDATE`, [saleId],
+    const s = (await db.query<{ document_number: string; status: string; consolidated_at: string | null; sale_date: string; terminal: string | null }>(
+      `SELECT v.document_number, v.status, v.consolidated_at, (v.sold_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS sale_date, t.code AS terminal
+       FROM sales v LEFT JOIN cash_sessions cs ON cs.id = v.cash_session_id LEFT JOIN pos_terminals t ON t.cash_account_id = cs.account_id
+       WHERE v.id = $1 AND v.document_model = 'CAIXA' FOR UPDATE OF v`, [saleId],
     )).rows[0];
     if (!s) throw Errors.notFound('Venda do caixa não encontrada.');
     if (s.status !== 'concluida') throw Errors.businessRule('Venda cancelada não tem forma de pagamento a corrigir.');
-    if (s.consolidated_at) throw Errors.businessRule('Esta venda já foi consolidada em Contas a receber. Ajuste o recebível no Financeiro (Receber).');
-    const p = (await db.query<{ method_code: string; amount: string; settled_title_id: string | null }>(
-      'SELECT method_code, amount::text, settled_title_id FROM sale_payments WHERE id = $1 AND sale_id = $2', [input.paymentId, saleId],
+    const p = (await db.query<{ method_code: string; amount: string; change_amount: string | null; settled_title_id: string | null }>(
+      'SELECT method_code, amount::text, change_amount::text, settled_title_id FROM sale_payments WHERE id = $1 AND sale_id = $2', [input.paymentId, saleId],
     )).rows[0];
     if (!p) throw Errors.notFound('Pagamento não encontrado nesta venda.');
     if (p.method_code === input.toMethod) throw Errors.businessRule('A forma de pagamento já é essa.');
-    if (!NON_CASH.has(p.method_code) || !NON_CASH.has(input.toMethod) || p.settled_title_id) {
-      throw Errors.businessRule('A correção vale só entre Pix, débito, crédito e outros. Dinheiro é conferido na gaveta (use sangria/suprimento ou cancele a venda).');
+    // dinheiro → Pix/cartão: o caixa registrou dinheiro, mas o cliente passou no cartão/Pix
+    const fromCash = p.method_code === 'dinheiro';
+    if (fromCash) {
+      if (!NON_CASH.has(input.toMethod)) throw Errors.businessRule('Dinheiro só pode ser corrigido para Pix, débito, crédito ou outros.');
+      if (!p.settled_title_id) throw Errors.businessRule('Este pagamento em dinheiro não tem lançamento no caixa para corrigir.');
+      if (toCents(p.change_amount ?? '0') > 0) {
+        throw Errors.businessRule('Houve troco nesta venda: o dinheiro saiu da gaveta. Confira com o caixa e, se for o caso, cancele a venda e lance de novo.');
+      }
+    } else {
+      if (s.consolidated_at) throw Errors.businessRule('Esta venda já foi consolidada em Contas a receber. Ajuste o recebível no Financeiro (Receber).');
+      if (!NON_CASH.has(p.method_code) || !NON_CASH.has(input.toMethod) || p.settled_title_id) {
+        throw Errors.businessRule('Para trocar para dinheiro, cancele a venda e lance de novo: o dinheiro é conferido na gaveta.');
+      }
     }
-    const m = (await db.query('SELECT 1 FROM payment_methods WHERE code = $1', [input.toMethod])).rowCount;
+    const m = (await db.query<{ name: string; settlement_days: number | null }>('SELECT name, settlement_days FROM payment_methods WHERE code = $1', [input.toMethod])).rows[0];
     if (!m) throw Errors.businessRule('Forma de pagamento inválida.');
     if (input.noteId) {
       const n = (await db.query('SELECT 1 FROM sale_notes WHERE id = $1 AND sale_id = $2', [input.noteId, saleId])).rowCount;
       if (!n) throw Errors.businessRule('Comentário não pertence a esta venda.');
     }
+    let newTitle: string | null = null;
+    let closedSession = false;
+    if (fromCash) {
+      const why = `Venda do caixa nº ${s.document_number}: registrada em dinheiro, paga em ${m.name}. ${input.reason}`.slice(0, 300);
+      const fin = elevate(actor, 'finance.manage');
+      closedSession = (await undoCashSaleSettlementInDb(db as never, fin, p.settled_title_id!, why)).closedSession;
+      const cat = (await db.query<{ id: string }>(
+        `SELECT id FROM financial_categories WHERE kind = 'receita' AND dre_group = 'receita_vendas' AND is_active ORDER BY (name = 'Vendas') DESC, created_at LIMIT 1`,
+      )).rows[0];
+      if (!cat) throw Errors.businessRule('Cadastre uma categoria de receita de vendas no Financeiro.');
+      const t = await createTitleInDb(db, fin, {
+        direction: 'receber', description: `Venda caixa ${s.terminal ?? ''} nº ${s.document_number} — ${m.name} (corrigida de dinheiro)`.replace('  ', ' '),
+        categoryId: cat.id, counterparty: 'Clientes — caixa', paymentMethodCode: input.toMethod, competenceDate: s.sale_date, issueDate: s.sale_date,
+        totalAmount: p.amount, idempotencyKey: `caixa:correcao:${input.paymentId}:${input.toMethod}`, sourceType: 'pdv', sourceId: saleId,
+        plan: { count: 1, firstDueDate: addDays(s.sale_date, m.settlement_days ?? 0) },
+        notes: `Correção da forma de pagamento: ${input.reason}`.slice(0, 500),
+      });
+      newTitle = t.id;
+    }
     await db.query(`SELECT set_config('eskimo.payment_correction', 'on', true)`);
-    await db.query('UPDATE sale_payments SET method_code = $2, nfce_code = $3, card_brand = NULL WHERE id = $1', [input.paymentId, input.toMethod, NFCE_CODE[input.toMethod] ?? '99']);
+    await db.query('UPDATE sale_payments SET method_code = $2, nfce_code = $3, card_brand = NULL, settled_title_id = coalesce($4, settled_title_id) WHERE id = $1',
+      [input.paymentId, input.toMethod, NFCE_CODE[input.toMethod] ?? '99', newTitle]);
     await db.query(`SELECT set_config('eskimo.payment_correction', 'off', true)`);
     const c = (await db.query<{ id: string }>(
       `INSERT INTO sale_payment_corrections (sale_id, payment_id, from_method, to_method, amount, reason, note_id, created_by)
@@ -1025,9 +1057,10 @@ export async function correctSalePayment(actor: Actor, saleId: string, input: { 
     }
     await writeAudit(db, actor.audit, {
       action: 'pos.sale_payment_corrected', entity: 'sale', entityId: saleId,
-      metadata: { number: s.document_number, paymentId: input.paymentId, from: p.method_code, to: input.toMethod, amount: p.amount, reason: input.reason },
+      metadata: { number: s.document_number, paymentId: input.paymentId, from: p.method_code, to: input.toMethod, amount: p.amount, reason: input.reason,
+        ...(fromCash ? { cashReversed: true, closedSession, receivableTitleId: newTitle } : {}) },
     });
-    return { id: c.id, from: p.method_code, to: input.toMethod, amount: p.amount };
+    return { id: c.id, from: p.method_code, to: input.toMethod, amount: p.amount, closedSession };
   });
 }
 

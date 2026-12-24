@@ -285,9 +285,9 @@ describe('frente de caixa', () => {
     expect((await call(ger.cookie, { method: 'POST', url: `/api/pos/sales/${saleId}/payment-correction`, payload: body })).statusCode).toBe(403);
     // banco não deixa alterar o pagamento fora da operação auditada
     await expect(getPool().query(`UPDATE sale_payments SET method_code = 'credito' WHERE id = $1`, [pay])).rejects.toThrow(/imutável/);
-    // dinheiro não é corrigido aqui
+    // dinheiro só pode virar Pix/cartão (dinheiro → cartão: ver zz-correcao-dinheiro)
     const cashPay = (await getPool().query('SELECT id FROM sale_payments WHERE sale_id = $1', [cash.json().id])).rows[0].id;
-    expect((await call(owner.cookie, { method: 'POST', url: `/api/pos/sales/${cash.json().id}/payment-correction`, payload: { paymentId: cashPay, toMethod: 'pix', reason: 'teste' } })).statusCode).toBe(422);
+    expect((await call(owner.cookie, { method: 'POST', url: `/api/pos/sales/${cash.json().id}/payment-correction`, payload: { paymentId: cashPay, toMethod: 'troca', reason: 'teste' } })).statusCode).toBe(422); // dinheiro só vira Pix/cartão
 
     const before = (await call(owner.cookie, { method: 'GET', url: `/api/pos/sessions/${(await getPool().query('SELECT cash_session_id FROM sales WHERE id = $1', [saleId])).rows[0].cash_session_id}/report` })).json();
     const m = (code: string, r: { methods: { code: string; amount: string }[] }) => r.methods.find((x) => x.code === code)?.amount;
