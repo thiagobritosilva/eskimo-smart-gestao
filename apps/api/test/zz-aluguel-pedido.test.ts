@@ -61,7 +61,7 @@ describe('aluguel da tela Carrinhos com frete e pedido no caixa', () => {
       cartRental: {
         cartId: carts[1], startedOn: '2033-02-05', expectedReturn: '2033-02-06', amount: '100.00', delivered: true, freight: '20.00',
         renterPhone: '(61) 90000-7777', renterAddress: 'Quadra Ficticia 3, 7 — Vila Teste — Brasília/DF',
-        clientDetails: { tradeName: 'Gelados Ficticios', legalName: 'Gelados Ficticios Eventos Ltda', email: 'eventos@ficticio.test', street: 'Quadra Ficticia 3', streetNumber: '7', district: 'Vila Teste', city: 'Brasília', uf: 'DF', cep: '72000-222' },
+        clientDetails: { tradeName: 'Gelados Ficticios', legalName: 'Gelados Ficticios Eventos Ltda', ieIndicator: '1', ie: '07.123.456/001-89', email: 'eventos@ficticio.test', street: 'Quadra Ficticia 3', streetNumber: '7', district: 'Vila Teste', city: 'Brasília', uf: 'DF', cep: '72000-222' },
       },
     });
     expect(r.statusCode, r.body).toBe(201);
@@ -69,7 +69,37 @@ describe('aluguel da tela Carrinhos com frete e pedido no caixa', () => {
     expect(r.json().cartRental).toMatchObject({ amount: '100.00', freight_amount: '20.00', delivered: true });
     const c = (await getPool().query('SELECT * FROM ext_clients WHERE document = $1', [CNPJ])).rows[0];
     expect(c).toMatchObject({ name: 'Gelados Ficticios', legal_name: 'Gelados Ficticios Eventos Ltda', person_type: 'PJ', email: 'eventos@ficticio.test',
-      street: 'Quadra Ficticia 3', street_number: '7', district: 'Vila Teste', city: 'Brasília', uf: 'DF', cep: '72000222', ibge_code: '5300108', phone: '(61) 90000-7777' });
+      street: 'Quadra Ficticia 3', street_number: '7', district: 'Vila Teste', city: 'Brasília', uf: 'DF', cep: '72000222', ibge_code: '5300108', phone: '(61) 90000-7777',
+      ie_indicator: '1', ie: '0712345600189' });
     expect((await getPool().query('SELECT client_id FROM sales WHERE id = $1', [r.json().id])).rows[0].client_id).toBe(c.id);
+  });
+
+  it('Lançar pedido e faturar: cadastra o cliente (CPF obrigatório) e a venda a cliente sai com aluguel e frete', async () => {
+    const CPF = '97531864282';
+    const sem = await call(owner.cookie, 'POST', '/carts/clients/register', { renterName: 'Sem Documento Ficticio' });
+    expect(sem.statusCode).toBe(400);
+    expect(sem.json().error.message).toMatch(/informe o CPF ou o CNPJ/);
+    const reg = await call(operador.cookie, 'POST', '/carts/clients/register', {
+      renterName: 'Pedro Ficticio Pedido', renterDocument: '975.318.642-82', renterPhone: '(61) 90000-8888', renterLegalName: 'Pedro Ficticio Pedido',
+      renterEmail: 'pedro@ficticio.test', renterStreet: 'Rua Pedido 1', renterNumber: '2', renterDistrict: 'Vila Pedido', renterUf: 'DF', renterCep: '72000333', cartCode: 'CARR-07',
+    });
+    expect(reg.statusCode, reg.body).toBe(200);
+    const clientId = reg.json().clientId;
+    expect((await getPool().query('SELECT name, document, email, street, city, uf FROM ext_clients WHERE id = $1', [clientId])).rows[0])
+      .toEqual({ name: 'Pedro Ficticio Pedido', document: CPF, email: 'pedro@ficticio.test', street: 'Rua Pedido 1', city: 'Brasília', uf: 'DF' });
+    // de novo com o mesmo CPF: não duplica, devolve o mesmo cadastro
+    const again = await call(owner.cookie, 'POST', '/carts/clients/register', { renterName: 'Pedro Ficticio Pedido', renterDocument: CPF });
+    expect(again.json().clientId).toBe(clientId);
+    // a venda a cliente com o pré-preenchimento da tela (aluguel + frete), sem emitir a NF-e no teste
+    const acc = (await getPool().query(`SELECT id FROM financial_accounts WHERE is_active ORDER BY created_at LIMIT 1`)).rows[0].id;
+    const v = await call(owner.cookie, 'POST', '/wholesale/sales', {
+      idempotencyKey: randomUUID(), clientId, items: [{ productId: prod, quantity: '6' }], delivered: true, freight: '12.00', emitNfe: false,
+      cartRental: { cartId: carts[2], startedOn: '2033-03-01', expectedReturn: '2033-03-02', amount: '70.00', inNfe: false },
+      payment: { mode: 'avista', methodCode: 'pix', accountId: acc },
+    });
+    expect(v.statusCode, v.body).toBe(200);
+    expect(v.json()).toMatchObject({ client_id: clientId, net_amount: '42.00' }); // 6 × 5,00 + frete 12,00 (na NF-e)
+    const rent = (await getPool().query('SELECT renter_name, amount::text, sale_id FROM cart_rentals WHERE sale_id = $1', [v.json().id])).rows[0];
+    expect(rent).toMatchObject({ renter_name: 'Pedro Ficticio Pedido', amount: '70.00' });
   });
 });

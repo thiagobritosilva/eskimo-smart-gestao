@@ -196,6 +196,8 @@ export async function posRoutes(app: FastifyInstance) {
           district: z.string().trim().max(60).nullable().optional(),
           city: z.string().trim().max(60).nullable().optional(),
           uf: z.string().trim().max(2).nullable().optional(),
+          ieIndicator: z.enum(['1', '2', '9']).nullable().optional(),
+          ie: z.string().trim().max(20).nullable().optional(),
         }).nullable().optional(),
       }).nullable().optional(),
     }), req.body);

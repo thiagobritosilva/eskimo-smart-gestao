@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ClipboardList, FileSignature, FileText, Pencil, Plus, Printer, RefreshCw, Trash2, Upload, XCircle } from 'lucide-react';
 import clsx from 'clsx';
@@ -102,8 +102,18 @@ const brl = (c: number) => (c / 100).toFixed(2);
 const addDays = (n: number) => { const d = new Date(`${todayYMD()}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 type Tab = 'vendas' | 'clientes';
 
+/** Pedido começado em Carrinhos › Alugar: cliente já cadastrado, carrinho, datas, aluguel e frete. */
+export interface WholesalePrefill { clientId: string; delivered: boolean; freight: string; rental: { cartId: string; startedOn: string; expectedReturn: string; amount: string } }
+
 export function WholesalePage() {
   const [params, setParams] = useSearchParams();
+  const routerLoc = useLocation();
+  const navigate = useNavigate();
+  const [prefill, setPrefill] = useState<WholesalePrefill | null>(null);
+  useEffect(() => {
+    const p = (routerLoc.state as { wholesalePrefill?: WholesalePrefill } | null)?.wholesalePrefill;
+    if (p) { setPrefill(p); navigate(routerLoc.pathname + routerLoc.search, { replace: true, state: null }); }
+  }, [routerLoc.state, routerLoc.pathname, routerLoc.search, navigate]);
   const tab = (params.get('aba') as Tab) || 'vendas';
   const [newSale, setNewSale] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
@@ -120,6 +130,9 @@ export function WholesalePage() {
       {tab === 'vendas' ? <Sales onOpen={setDetail} /> : <Clients />}
       <Modal open={newSale} size="xl" title="Nova venda a cliente" dismissible={false} onClose={() => setNewSale(false)}>
         {newSale && <SaleForm onDone={(id) => { setNewSale(false); setDetail(id); }} />}
+      </Modal>
+      <Modal open={!!prefill} size="xl" title="Pedido com aluguel de carrinho" dismissible={false} onClose={() => setPrefill(null)}>
+        {prefill && <SaleForm prefill={prefill} onDone={(id) => { setPrefill(null); setDetail(id); }} />}
       </Modal>
       <Modal open={!!detail} size="lg" title="Venda a cliente" onClose={() => setDetail(null)}>
         {detail && <SaleView id={detail} onOpen={setDetail} onEdit={(sd) => { setDetail(null); setEditSale(sd); }} />}
@@ -286,7 +299,7 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
 
 // ------------------------------------------------------------------ nova venda
 interface Line { productId: string; quantity: string; unitPrice: string }
-function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleDetail }) {
+function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => void; edit?: SaleDetail; prefill?: WholesalePrefill }) {
   const centralMain = !!useStockMode().data?.centralMain;
   // alteração: começa com os dados da venda original
   const fromDec = (v: string) => (Number(v) ? String(Number(v)).replace('.', ',') : '');
@@ -295,14 +308,14 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   const opts = useQuery({ queryKey: ['wholesale', 'options'], queryFn: () => api.get<Options>('/wholesale/options') });
   const clients = useQuery({ queryKey: ['wholesale', 'clients'], queryFn: () => api.get<Client[]>('/wholesale/clients') });
   const [key] = useState(() => crypto.randomUUID());
-  const [clientId, setClientId] = useState(edit?.client_id ?? '');
+  const [clientId, setClientId] = useState(edit?.client_id ?? prefill?.clientId ?? '');
   const [newClient, setNewClient] = useState(false);
   const [lines, setLines] = useState<Line[]>(edit ? edit.items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id!, quantity: fromDec(i.quantity), unitPrice: fromDec(i.unit_price) })) : [{ productId: '', quantity: '', unitPrice: '' }]);
   const [discount, setDiscount] = useState(edit ? fromDec(edit.discount_amount) : '');
   const [locationId, setLocationId] = useState(edit?.stock_location_id ?? '');
-  const [delivered, setDelivered] = useState(edit?.delivered ?? true);
+  const [delivered, setDelivered] = useState(edit?.delivered ?? prefill?.delivered ?? true);
   // como o cliente fez o pedido (indicador de presença da NF-e)
-  const [presence, setPresence] = useState<'1' | '3' | '9'>(edit?.buyer_presence ?? ((edit?.delivered ?? true) ? '3' : '1'));
+  const [presence, setPresence] = useState<'1' | '3' | '9'>(edit?.buyer_presence ?? ((edit?.delivered ?? prefill?.delivered ?? true) ? '3' : '1'));
   const [mode, setMode] = useState<'avista' | 'prazo'>(editPrazo ? 'prazo' : 'avista');
   const [methodCode, setMethodCode] = useState(edit?.method_code ?? 'pix');
   const [accountId, setAccountId] = useState(edit?.account_id ?? '');
@@ -317,11 +330,14 @@ function SaleForm({ onDone, edit }: { onDone: (id: string) => void; edit?: SaleD
   });
   const [notes, setNotes] = useState(edit?.notes ?? '');
   const [emitNow, setEmitNow] = useState(true); // false = só registra e gera o espelho (emitir a NF-e depois)
-  const [freight, setFreight] = useState(edit ? fromDec(edit.freight_amount ?? '0') : '');
+  const [freight, setFreight] = useState(edit ? fromDec(edit.freight_amount ?? '0') : prefill?.freight ?? '');
   // aluguel de carrinho junto com a venda (fora da NF-e)
   const er = edit?.cart_rental && !edit.cart_rental.cancelled ? edit.cart_rental : null;
-  const [rentOn, setRentOn] = useState(!!er);
-  const [rent, setRent] = useState({ cartId: er?.cart_id ?? '', startedOn: er?.started_on ?? todayYMD(), expectedReturn: er && er.expected_return !== er.started_on ? er.expected_return ?? '' : '', amount: er ? fromDec(er.amount) : '', inNfe: er ? !!er.in_nfe : true });
+  const [rentOn, setRentOn] = useState(!!er || !!prefill);
+  const pr = prefill?.rental;
+  const [rent, setRent] = useState(pr
+    ? { cartId: pr.cartId, startedOn: pr.startedOn, expectedReturn: pr.expectedReturn && pr.expectedReturn !== pr.startedOn ? pr.expectedReturn : '', amount: pr.amount, inNfe: true }
+    : { cartId: er?.cart_id ?? '', startedOn: er?.started_on ?? todayYMD(), expectedReturn: er && er.expected_return !== er.started_on ? er.expected_return ?? '' : '', amount: er ? fromDec(er.amount) : '', inNfe: er ? !!er.in_nfe : true });
   const rentUntil = rent.expectedReturn && rent.expectedReturn >= rent.startedOn ? rent.expectedReturn : rent.startedOn;
   const freeCarts = useQuery({
     queryKey: ['carts', 'availability', rent.startedOn, rentUntil], enabled: rentOn && !!rent.startedOn,

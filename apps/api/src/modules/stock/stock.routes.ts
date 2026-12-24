@@ -159,6 +159,33 @@ export async function stockRoutes(app: FastifyInstance) {
   // busca no cadastro de Clientes para o aluguel (quem aluga não precisa da permissão de Vendas a clientes)
   app.get('/carts/clients', { preHandler: requirePermission('carts.rent') }, async (req) =>
     searchPosClients(parse(z.object({ q: z.string().max(80).default('') }), req.query).q));
+  // cadastro do locatário em Clientes antes de lançar o pedido em Vendas a clientes (NF-e)
+  app.post('/carts/clients/register', { preHandler: requirePermission('carts.rent') }, async (req) => {
+    const body = parse(z.object({
+        renterName: z.string().trim().min(2).max(120),
+        renterDocument: z.string().trim().max(30).nullable().optional(),
+        renterPhone: z.string().trim().max(30).nullable().optional(),
+        // cadastro do locatário (mesmos campos de Clientes); escolhido da busca → clientId
+        clientId: z.string().uuid().nullable().optional(),
+        renterLegalName: z.string().trim().max(120).nullable().optional(),
+        renterTradeName: z.string().trim().max(120).nullable().optional(),
+        renterIeIndicator: z.enum(['1', '2', '9']).nullable().optional(),
+        renterIe: z.string().trim().max(20).nullable().optional(),
+        renterEmail: z.string().trim().max(120).transform((v) => v || null)
+          .refine((v) => v === null || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), 'E-mail inválido.').nullable().optional(),
+        renterCep: z.string().trim().max(10).transform((v) => v || null)
+          .refine((v) => v === null || v.replace(/\D/g, '').length === 8, 'CEP tem 8 dígitos.').nullable().optional(),
+        renterStreet: z.string().trim().max(120).nullable().optional(),
+        renterNumber: z.string().trim().max(20).nullable().optional(),
+        renterComplement: z.string().trim().max(60).nullable().optional(),
+        renterDistrict: z.string().trim().max(60).nullable().optional(),
+        renterCity: z.string().trim().max(60).nullable().optional(),
+        renterUf: z.string().trim().max(2).transform((v) => v || null)
+          .refine((v) => v === null || /^[A-Za-z]{2}$/.test(v), 'UF inválida.').nullable().optional(),
+        cartCode: z.string().trim().max(30).nullable().optional(),
+      }), req.body);
+    return carts.registerRenterClient(actorOf(req), body);
+  });
   app.post('/carts/:id/rentals', { preHandler: requirePermission('carts.rent') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
     const body = parse(
@@ -170,6 +197,8 @@ export async function stockRoutes(app: FastifyInstance) {
         clientId: z.string().uuid().nullable().optional(),
         renterLegalName: z.string().trim().max(120).nullable().optional(),
         renterTradeName: z.string().trim().max(120).nullable().optional(),
+        renterIeIndicator: z.enum(['1', '2', '9']).nullable().optional(),
+        renterIe: z.string().trim().max(20).nullable().optional(),
         delivered: z.boolean().nullable().optional(),
         freight: optionalDecimal(2),
         renterEmail: z.string().trim().max(120).transform((v) => v || null)

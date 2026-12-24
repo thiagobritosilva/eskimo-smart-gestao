@@ -6,7 +6,7 @@ import { api } from '../lib/api';
 /** Cliente já cadastrado em Clientes (pessoa física ou jurídica), escolhido no caixa. */
 export interface PosClient {
   id: string; name: string; legal_name: string | null; person_type: string | null; document: string | null; phone: string | null; address: string | null;
-  email?: string | null; street?: string | null; street_number?: string | null; complement?: string | null; district?: string | null; city?: string | null; uf?: string | null; cep?: string | null;
+  email?: string | null; street?: string | null; street_number?: string | null; complement?: string | null; district?: string | null; city?: string | null; uf?: string | null; cep?: string | null; ie?: string | null; ie_indicator?: string | null;
 }
 
 /** Nome que vai na nota/termo: razão social da empresa (PJ) ou o nome da pessoa. */

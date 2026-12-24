@@ -14,17 +14,19 @@ import type { Actor } from '../stock/stock.service.js';
 export interface PosClient {
   id: string; name: string; legal_name: string | null; person_type: string | null; document: string | null; phone: string | null; address: string | null;
   email: string | null; street: string | null; street_number: string | null; complement: string | null; district: string | null;
-  city: string | null; uf: string | null; cep: string | null;
+  city: string | null; uf: string | null; cep: string | null; ie: string | null; ie_indicator: string | null;
 }
 
 /** Dados de cadastro (os mesmos campos de Clientes) informados no aluguel do carrinho. */
 export interface ClientDetails {
   legalName?: string | null; email?: string | null; street?: string | null; streetNumber?: string | null; complement?: string | null;
   district?: string | null; city?: string | null; uf?: string | null; cep?: string | null;
+  /** PJ: situação da IE (1 contribuinte, 2 isento, 9 não contribuinte) e o número (só contribuinte) */
+  ieIndicator?: string | null; ie?: string | null;
 }
 const DETAIL_COLS: [keyof ClientDetails, string][] = [
   ['legalName', 'legal_name'], ['email', 'email'], ['street', 'street'], ['streetNumber', 'street_number'], ['complement', 'complement'],
-  ['district', 'district'], ['city', 'city'], ['uf', 'uf'], ['cep', 'cep'],
+  ['district', 'district'], ['city', 'city'], ['uf', 'uf'], ['cep', 'cep'], ['ieIndicator', 'ie_indicator'], ['ie', 'ie'],
 ];
 const onlyDigits = (v: string) => v.replace(/\D/g, '');
 
@@ -36,8 +38,11 @@ export function cleanDetails(d: ClientDetails | null | undefined): Record<string
     if (v && k === 'cep') v = onlyDigits(v).length === 8 ? onlyDigits(v) : null;
     if (v && k === 'uf') v = /^[A-Za-z]{2}$/.test(v) ? v.toUpperCase() : null;
     if (v && k === 'email') v = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? v : null;
+    if (v && k === 'ieIndicator') v = ['1', '2', '9'].includes(v) ? v : null;
+    if (v && k === 'ie') v = onlyDigits(v) || null;
     out[col] = v;
   }
+  if (out.ie_indicator !== '1') out.ie = null; // IE só para contribuinte
   if (out.uf === 'DF') out.city = out.city || 'Brasília';
   return out;
 }
@@ -55,7 +60,7 @@ export async function searchPosClients(q: string): Promise<PosClient[]> {
   if (term.length < 2) return [];
   const doc = onlyDigits(term);
   const { rows } = await getPool().query<PosClient>(
-    `SELECT id, name, legal_name, person_type, document, phone, email, street, street_number, complement, district, city, uf, cep,
+    `SELECT id, name, legal_name, person_type, document, phone, email, street, street_number, complement, district, city, uf, cep, ie, ie_indicator,
             coalesce(address, nullif(concat_ws(', ', nullif(concat_ws(' ', street, street_number), ''), complement, district,
                      nullif(concat_ws('/', city, uf), '')), '')) AS address
      FROM ext_clients
@@ -75,6 +80,8 @@ export async function fillClientBlanks(db: PoolClient, actor: Actor, clientId: s
   const set: Record<string, string> = {};
   if (!before.phone && phone) set.phone = phone;
   for (const [, col] of DETAIL_COLS) if (!before[col] && c[col]) set[col] = c[col]!;
+  // IE só acompanha a situação "contribuinte" (a gravada ou a que está sendo completada agora)
+  if (set.ie && (set.ie_indicator ?? before.ie_indicator) !== '1') delete set.ie;
   const keys = Object.keys(set);
   if (!keys.length) return;
   const ibge = set.uf === 'DF' ? `, ibge_code = coalesce(ibge_code, '5300108')` : '';
@@ -111,10 +118,10 @@ export async function upsertPosClient(
   const finalName = (taken ? `${nm} (${doc.length === 11 ? 'CPF' : 'CNPJ'} final ${doc.slice(-4)})` : nm).slice(0, 200);
   const row = (await db.query<{ id: string }>(
     `INSERT INTO ext_clients (name, document, person_type, ie_indicator, phone, address, notes, created_by,
-                              legal_name, email, street, street_number, complement, district, city, uf, cep, ibge_code)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING id`,
-    [finalName, doc, doc.length === 14 ? 'PJ' : 'PF', doc.length === 14 ? null : '9', ph, details ? null : ad, `Cadastrado automaticamente: ${origin}.`, actor.userId,
-      c.legal_name, c.email, c.street, c.street_number, c.complement, c.district, c.city, c.uf, c.cep, c.uf === 'DF' ? '5300108' : null],
+                              legal_name, email, street, street_number, complement, district, city, uf, cep, ibge_code, ie)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id`,
+    [finalName, doc, doc.length === 14 ? 'PJ' : 'PF', doc.length === 14 ? c.ie_indicator : '9', ph, details ? null : ad, `Cadastrado automaticamente: ${origin}.`, actor.userId,
+      c.legal_name, c.email, c.street, c.street_number, c.complement, c.district, c.city, c.uf, c.cep, c.uf === 'DF' ? '5300108' : null, doc.length === 14 ? c.ie : null],
   )).rows[0]!;
   await writeAudit(db, actor.audit, { action: 'wholesale.client_created', entity: 'ext_client', entityId: row.id, after: { name: finalName, document: doc, phone: ph, address: ad, ...c }, metadata: { origem: origin } });
   return row.id;

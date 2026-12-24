@@ -48,7 +48,7 @@ interface PosRental {
   freight_amount?: string | null; delivered?: boolean | null;
 }
 /** aluguel em montagem no caixa: o pagamento sai do mesmo pagamento da venda (total = produtos + aluguel + frete) */
-export interface RentalDetails { tradeName?: string | null; legalName?: string | null; email?: string | null; cep?: string | null; street?: string | null; streetNumber?: string | null; complement?: string | null; district?: string | null; city?: string | null; uf?: string | null }
+export interface RentalDetails { tradeName?: string | null; legalName?: string | null; email?: string | null; cep?: string | null; street?: string | null; streetNumber?: string | null; complement?: string | null; district?: string | null; city?: string | null; uf?: string | null; ieIndicator?: string | null; ie?: string | null }
 export interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; delivered: boolean; freight: string; phone: string; address: string; details?: RentalDetails | null }
 /** Aluguel começado na tela Carrinhos e levado ao caixa para bipar os produtos e faturar. */
 export interface PosRentalHandoff { rental: RentalDraft; customer: { name: string; document: string } }

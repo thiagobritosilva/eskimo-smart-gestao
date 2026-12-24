@@ -1343,3 +1343,16 @@ com impacto e estratégia de preservação de dados.
   carrinho). O botão também fica fixo na página do carrinho. Na devolução, as sobras voltam por Transferir.
 - **Página do carrinho:** mostra "reservado para … (retirada em …)" quando o aluguel é de data futura (antes aparecia "disponível").
 - **Impacto:** nenhuma tabela alterada. **Testes:** `zz-aluguel-pedido.test.ts` (2).
+
+## Aluguel na tela Carrinhos: "Lançar pedido e faturar (NF-e)" direto no sistema (2026-12-24, sem migração)
+- **O quê:** além de "Lançar no caixa", o formulário "Alugar" tem **Lançar pedido e faturar (NF-e)** (quem tem `wholesale.manage`).
+  Cadastra ou atualiza o cliente em Clientes e abre a **venda a cliente** (Vendas a clientes) já com o cliente, o carrinho, as datas,
+  o valor do aluguel e o frete. Escolhem-se os produtos e o pagamento (à vista ou a prazo/boleto) e a NF-e é emitida pelo fluxo
+  existente (frete na NF-e; aluguel na nota como outras despesas acessórias ou fora dela, à escolha, como já era).
+- **Cadastro:** `POST /api/carts/clients/register` (permissão de alugar) — exige CPF/CNPJ válido; cliente escolhido na busca é
+  vinculado e só tem campos vazios completados; mesmo documento não duplica. A regra de vínculo foi extraída para
+  `linkRenterClient` e é a mesma do registro do aluguel.
+- **Inscrição estadual (PJ):** o formulário pede a situação da IE (contribuinte, isento, não contribuinte) e o número quando
+  contribuinte, exigidos pela NF-e. Grava em `ext_clients.ie_indicator`/`ie` só se estiverem vazios; a IE só é gravada com a
+  situação "contribuinte". Também vale para "Lançar no caixa" (`cartRental.clientDetails.ieIndicator/ie`).
+- **Impacto:** nenhuma tabela alterada. **Testes:** `zz-aluguel-pedido.test.ts` (+1, IE no caixa).

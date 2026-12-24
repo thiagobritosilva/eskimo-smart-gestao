@@ -1,4 +1,5 @@
 import { getPool, withTransaction } from '../../db/pool.js';
+import type { PoolClient } from 'pg';
 import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
@@ -154,6 +155,8 @@ export interface RentalInput {
   renterLegalName?: string | null;
   /** PJ: nome fantasia (vira o nome do cliente no cadastro; a razão social fica em legal_name) */
   renterTradeName?: string | null;
+  renterIeIndicator?: string | null;
+  renterIe?: string | null;
   /** a loja entrega e busca o carrinho; frete cobrado junto com o aluguel (fora da nota) */
   delivered?: boolean | null;
   freight?: string | null;
@@ -175,6 +178,61 @@ export interface RentalInput {
   idempotencyKey: string;
 }
 
+/** Validação do CPF/CNPJ do locatário (vazio = sem documento). Devolve só os dígitos. */
+function renterDoc(raw: string | null | undefined): string {
+  const doc = (raw ?? '').replace(/\D/g, '');
+  if (raw?.trim()) {
+    if (doc.length !== 11 && doc.length !== 14) throw Errors.badRequest(`CPF tem 11 dígitos e CNPJ tem 14 — foram digitados ${doc.length}.`);
+    if (doc.length === 11 ? !isValidCpf(doc) : !isValidCnpj(doc)) throw Errors.badRequest(`${doc.length === 11 ? 'CPF' : 'CNPJ'} inválido (dígitos verificadores não conferem). Confira o número.`);
+  }
+  return doc;
+}
+function renterDetails(input: RenterClientInput): ClientDetails {
+  return {
+    legalName: input.renterLegalName, email: input.renterEmail, cep: input.renterCep, street: input.renterStreet, streetNumber: input.renterNumber,
+    complement: input.renterComplement, district: input.renterDistrict, city: input.renterCity, uf: input.renterUf,
+    ieIndicator: input.renterIeIndicator, ie: input.renterIe,
+  };
+}
+type RenterClientInput = Pick<RentalInput, 'renterName' | 'renterDocument' | 'renterPhone' | 'clientId' | 'renterLegalName' | 'renterTradeName' | 'renterEmail'
+  | 'renterCep' | 'renterStreet' | 'renterNumber' | 'renterComplement' | 'renterDistrict' | 'renterCity' | 'renterUf' | 'renterIeIndicator' | 'renterIe'>;
+
+/** Liga o locatário ao cadastro de Clientes: escolhido na busca → vínculo (completa só campos vazios); novo com CPF/CNPJ → cadastra. */
+async function linkRenterClient(db: PoolClient, actor: Actor, input: RenterClientInput, doc: string, details: ClientDetails, origin: string): Promise<string | null> {
+  let clientId: string | null = null;
+    if (input.clientId) {
+      const c = (await db.query<{ id: string; document: string | null }>('SELECT id, document FROM ext_clients WHERE id = $1 AND is_active', [input.clientId])).rows[0];
+      if (!c) throw Errors.businessRule('Cliente não encontrado ou inativo no cadastro.');
+      if (doc && c.document && c.document !== doc) throw Errors.businessRule('O CPF/CNPJ informado é diferente do cadastro do cliente escolhido. Confira ou busque o cliente de novo.');
+      clientId = c.id;
+      await fillClientBlanks(db, actor, c.id, norm(input.renterPhone), details, origin);
+      if (doc && !c.document && !(await db.query('SELECT 1 FROM ext_clients WHERE document = $1', [doc])).rowCount) {
+        await db.query(`UPDATE ext_clients SET document = $2, person_type = $3, ie_indicator = coalesce(ie_indicator, $4) WHERE id = $1`,
+          [c.id, doc, doc.length === 14 ? 'PJ' : 'PF', doc.length === 14 ? null : '9']);
+        await writeAudit(db, actor.audit, { action: 'wholesale.client_updated', entity: 'ext_client', entityId: c.id, after: { document: doc }, metadata: { origem: origin } });
+      }
+    } else if (doc) {
+      clientId = await upsertPosClient(db, actor, norm(input.renterTradeName) ?? input.renterName, doc, input.renterPhone, null, origin, details);
+    }
+
+  return clientId;
+}
+
+/**
+ * Cadastro do locatário em Clientes antes de lançar o pedido em Vendas a clientes (NF-e): exige CPF/CNPJ válido.
+ * Mesma regra do aluguel: cliente escolhido é vinculado e só tem campos vazios completados; novo é cadastrado.
+ */
+export async function registerRenterClient(actor: Actor, input: RenterClientInput & { cartCode?: string | null }) {
+  need(actor, 'carts.rent');
+  const doc = renterDoc(input.renterDocument);
+  if (!doc) throw Errors.badRequest('Para lançar o pedido com NF-e, informe o CPF ou o CNPJ do locatário.');
+  return withTransaction(async (db) => {
+    const clientId = await linkRenterClient(db, actor, input, doc, renterDetails(input), `pedido com aluguel${input.cartCode ? ` do ${input.cartCode}` : ''} (tela Carrinhos)`);
+    if (!clientId) throw Errors.businessRule('Não foi possível cadastrar o cliente: confira o nome e o CPF/CNPJ.');
+    return { clientId };
+  });
+}
+
 export async function startRental(actor: Actor, cartId: string, input: RentalInput) {
   need(actor, 'carts.rent');
   if (input.createReceivable) {
@@ -186,15 +244,8 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
   if (input.expectedReturn! < input.startedOn) {
     throw Errors.badRequest('A devolução prevista não pode ser anterior à retirada.');
   }
-  const doc = (input.renterDocument ?? '').replace(/\D/g, '');
-  if (input.renterDocument?.trim()) {
-    if (doc.length !== 11 && doc.length !== 14) throw Errors.badRequest(`CPF tem 11 dígitos e CNPJ tem 14 — foram digitados ${doc.length}.`);
-    if (doc.length === 11 ? !isValidCpf(doc) : !isValidCnpj(doc)) throw Errors.badRequest(`${doc.length === 11 ? 'CPF' : 'CNPJ'} inválido (dígitos verificadores não conferem). Confira o número.`);
-  }
-  const details: ClientDetails = {
-    legalName: input.renterLegalName, email: input.renterEmail, cep: input.renterCep, street: input.renterStreet, streetNumber: input.renterNumber,
-    complement: input.renterComplement, district: input.renterDistrict, city: input.renterCity, uf: input.renterUf,
-  };
+  const doc = renterDoc(input.renterDocument);
+  const details = renterDetails(input);
   const address = addressLine(details);
   return withTransaction(async (db) => {
     const dup = await db.query<{ id: string }>('SELECT id FROM cart_rentals WHERE idempotency_key = $1', [input.idempotencyKey]);
@@ -217,21 +268,7 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
 
     // locatário no cadastro de Clientes: escolhido na busca → vínculo (completa só campos vazios); novo com CPF/CNPJ → cadastra
     const origin = `aluguel do ${cart.code} em ${input.startedOn.split('-').reverse().join('/')}`;
-    let clientId: string | null = null;
-    if (input.clientId) {
-      const c = (await db.query<{ id: string; document: string | null }>('SELECT id, document FROM ext_clients WHERE id = $1 AND is_active', [input.clientId])).rows[0];
-      if (!c) throw Errors.businessRule('Cliente não encontrado ou inativo no cadastro.');
-      if (doc && c.document && c.document !== doc) throw Errors.businessRule('O CPF/CNPJ informado é diferente do cadastro do cliente escolhido. Confira ou busque o cliente de novo.');
-      clientId = c.id;
-      await fillClientBlanks(db, actor, c.id, norm(input.renterPhone), details, origin);
-      if (doc && !c.document && !(await db.query('SELECT 1 FROM ext_clients WHERE document = $1', [doc])).rowCount) {
-        await db.query(`UPDATE ext_clients SET document = $2, person_type = $3, ie_indicator = coalesce(ie_indicator, $4) WHERE id = $1`,
-          [c.id, doc, doc.length === 14 ? 'PJ' : 'PF', doc.length === 14 ? null : '9']);
-        await writeAudit(db, actor.audit, { action: 'wholesale.client_updated', entity: 'ext_client', entityId: c.id, after: { document: doc }, metadata: { origem: origin } });
-      }
-    } else if (doc) {
-      clientId = await upsertPosClient(db, actor, norm(input.renterTradeName) ?? input.renterName, doc, input.renterPhone, null, origin, details);
-    }
+    const clientId = await linkRenterClient(db, actor, input, doc, details, origin);
 
     const amount = input.amount ? fromCents(toCents(input.amount)) : null;
     const freight = input.delivered && input.freight ? fromCents(toCents(input.freight, 'frete')) : null;

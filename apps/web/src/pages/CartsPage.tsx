@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Boxes, History, IceCreamCone, KeyRound, Pencil, Plus, ShoppingCart, Undo2, Wrench } from 'lucide-react';
+import { Boxes, FileText, History, IceCreamCone, KeyRound, Pencil, Plus, ShoppingCart, Undo2, Wrench } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -10,6 +10,7 @@ import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { ClientPicker, formatDoc, type PosClient } from '../components/pos-client-picker';
 import type { PosRentalHandoff } from './PosPage';
+import type { WholesalePrefill } from './WholesalePage';
 
 interface OpenRental {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null;
@@ -59,7 +60,7 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
   const [idempotencyKey] = useState(() => crypto.randomUUID());
   const [f, setF] = useState({
     renterName: '', renterDocument: '', renterPhone: '', startedOn: date ?? todayYMD(), expectedReturn: '', amount: '', billingPeriod: 'diaria', notes: '',
-    tradeName: '', email: '', cep: '', street: '', number: '', complement: '', district: '', city: 'Brasília', uf: 'DF',
+    tradeName: '', ieIndicator: '', ie: '', email: '', cep: '', street: '', number: '', complement: '', district: '', city: 'Brasília', uf: 'DF',
   });
   const [kind, setKind] = useState<'PF' | 'PJ'>('PF');
   const navigate = useNavigate();
@@ -78,7 +79,7 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
     setF((o) => ({
       ...o,
       // PJ: o locatário (contrato/termo) é a razão social; o nome fantasia fica no cadastro
-      renterName: c.legal_name || c.name, tradeName: isPj ? c.name : '',
+      renterName: c.legal_name || c.name, tradeName: isPj ? c.name : '', ieIndicator: c.ie_indicator ?? '', ie: c.ie ?? '',
       renterDocument: formatDoc(c.document), renterPhone: c.phone ?? '', email: c.email ?? '',
       cep: c.cep ?? '', street: c.street ?? '', number: c.street_number ?? '', complement: c.complement ?? '', district: c.district ?? '',
       city: c.city ?? (c.uf ? '' : 'Brasília'), uf: c.uf ?? 'DF',
@@ -90,6 +91,7 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
       clientId,
       // no cadastro de Clientes: "nome" = como é conhecido (fantasia, se PJ); "razão social / nome completo" = legal_name
       renterLegalName: f.renterName || null, renterTradeName: pj ? f.tradeName || null : null,
+      renterIeIndicator: pj ? f.ieIndicator || null : null, renterIe: pj && f.ieIndicator === '1' ? f.ie || null : null,
       renterEmail: f.email || null, renterCep: f.cep || null, renterStreet: f.street || null, renterNumber: f.number || null,
       renterComplement: f.complement || null, renterDistrict: f.district || null, renterCity: f.city || null, renterUf: f.uf || null,
       startedOn: f.startedOn, expectedReturn: f.expectedReturn || null, amount: hasAmount ? toDecimal(f.amount) : null,
@@ -97,6 +99,32 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
       delivered, freight: delivered && freight.trim() ? toDecimal(freight) : null,
     }),
     onSuccess: () => { invalidate(qc); qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(); if (can('stock.move')) navigate(`/carrinhos/${cart.id}?carregar=1`); },
+  });
+  // pedido em Vendas a clientes (NF-e): cadastra/atualiza o cliente e abre a venda já com o aluguel e o frete
+  const toOrder = useMutation({
+    mutationFn: () => {
+      const doc = f.renterDocument.replace(/\D/g, '');
+      if (f.renterName.trim().length < 2) throw new Error(pj ? 'Informe a razão social.' : 'Informe o nome completo do locatário.');
+      if (doc.length !== (pj ? 14 : 11)) throw new Error(`Para lançar o pedido com NF-e, informe o ${pj ? 'CNPJ (14 dígitos)' : 'CPF (11 dígitos)'}.`);
+      if (!(Number(toDecimal(f.amount) || 0) > 0)) throw new Error('Informe o valor do aluguel.');
+      if (f.expectedReturn && f.expectedReturn < f.startedOn) throw new Error('A devolução prevista não pode ser anterior à retirada.');
+      return api.post<{ clientId: string }>('/carts/clients/register', {
+        renterName: f.renterName, renterDocument: f.renterDocument, renterPhone: f.renterPhone || null, clientId, cartCode: cart.code,
+        renterLegalName: f.renterName || null, renterTradeName: pj ? f.tradeName || null : null,
+        renterIeIndicator: pj ? f.ieIndicator || null : null, renterIe: pj && f.ieIndicator === '1' ? f.ie || null : null,
+        renterEmail: f.email || null, renterCep: f.cep || null, renterStreet: f.street || null, renterNumber: f.number || null,
+        renterComplement: f.complement || null, renterDistrict: f.district || null, renterCity: f.city || null, renterUf: f.uf || null,
+      });
+    },
+    onSuccess: async ({ clientId: id }) => {
+      await qc.invalidateQueries({ queryKey: ['wholesale'] });
+      const wholesalePrefill: WholesalePrefill = {
+        clientId: id, delivered, freight: delivered ? freight : '',
+        rental: { cartId: cart.id, startedOn: f.startedOn, expectedReturn: f.expectedReturn || f.startedOn, amount: f.amount },
+      };
+      onDone();
+      navigate('/vendas-clientes', { state: { wholesalePrefill } });
+    },
   });
   const toPos = () => {
     setHandoffErr(null);
@@ -115,7 +143,8 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
         cartId: cart.id, cartCode: cart.code, startedOn: f.startedOn, expectedReturn: f.expectedReturn || f.startedOn, amount: f.amount,
         delivered, freight: delivered ? freight : '', phone: f.renterPhone, address,
         details: {
-          tradeName: pj ? f.tradeName || null : null, legalName: f.renterName.trim(), email: f.email || null, cep: f.cep || null, street: f.street || null,
+          tradeName: pj ? f.tradeName || null : null, legalName: f.renterName.trim(),
+          ieIndicator: pj ? f.ieIndicator || null : null, ie: pj && f.ieIndicator === '1' ? f.ie || null : null, email: f.email || null, cep: f.cep || null, street: f.street || null,
           streetNumber: f.number || null, complement: f.complement || null, district: f.district || null, city: f.city || null, uf: f.uf || null,
         },
       },
@@ -143,6 +172,17 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
         {pj
           ? <Field label="Nome fantasia"><input className="input" aria-label="Nome fantasia" maxLength={120} value={f.tradeName} onChange={set('tradeName')} /></Field>
           : <div className="hidden sm:block" />}
+        {pj && (
+          <Field label="Inscrição estadual" hint="A NF-e exige a situação da IE. Contribuinte de ICMS informa o número (CF-DF).">
+            <div className="flex gap-2">
+              <select className="input w-40" aria-label="Situação da IE" value={f.ieIndicator} onChange={set('ieIndicator')}>
+                <option value="">Situação…</option><option value="1">Contribuinte</option><option value="2">Isento</option><option value="9">Não contribuinte</option>
+              </select>
+              <input className="input flex-1" aria-label="Inscrição estadual" maxLength={20} value={f.ie} disabled={f.ieIndicator !== '1'} onChange={set('ie')} />
+            </div>
+          </Field>
+        )}
+        {pj && <div className="hidden sm:block" />}
         <Field label={pj ? 'CNPJ' : 'CPF'} hint="Com CPF/CNPJ o locatário é cadastrado (ou atualizado) em Clientes.">
           <input className="input" aria-label={pj ? 'CNPJ' : 'CPF'} inputMode="numeric" maxLength={18} value={f.renterDocument} onChange={set('renterDocument')} />
         </Field>
@@ -193,18 +233,21 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
         )
       )}
       <Field label="Observações" hint="Ex.: estado do carrinho, acessórios entregues."><textarea className="input" rows={2} maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
-      {can('pos.operate') && (
-        <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
-          <b>Com produtos (pedido e nota):</b> use <b>Lançar no caixa</b>. O caixa abre com este aluguel{delivered ? ' e o frete' : ''} e o cliente; bipe os picolés,
-          receba tudo junto e a nota fiscal dos produtos sai no nome do cliente (aluguel e frete ficam fora da nota). O termo de locação é impresso ao finalizar.
+      {(can('wholesale.manage') || can('pos.operate')) && (
+        <div className="space-y-1 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+          <div><b>Com produtos (pedido e nota):</b></div>
+          {can('wholesale.manage') && <div>• <b>Lançar pedido e faturar (NF-e)</b> — direto no sistema, sem o caixa: cadastra o cliente e abre a venda a cliente com este aluguel{delivered ? ' e o frete' : ''}; escolha os produtos, o pagamento (à vista ou boleto) e emita a NF-e.</div>}
+          {can('pos.operate') && <div>• <b>Lançar no caixa</b> — o caixa abre com o aluguel{delivered ? ', o frete' : ''} e o cliente; bipe os picolés, receba tudo junto (NFC-e dos produtos; aluguel e frete fora da nota) e o termo sai ao finalizar.</div>}
         </div>
       )}
       <p className="text-xs text-slate-500">Só o aluguel (sem venda): depois de registrar, abre o <b>carregamento de picolés</b> do estoque central para o {cart.code}.</p>
       {handoffErr && <Alert>{handoffErr}</Alert>}
+      {toOrder.error && <Alert>{errorMessage(toOrder.error)}</Alert>}
       <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
         <button type="button" className="btn-secondary" onClick={onDone}>Cancelar</button>
         <button className={can('pos.operate') ? 'btn-secondary' : 'btn-primary'} disabled={m.isPending}>{m.isPending ? 'Salvando…' : 'Só registrar o aluguel'}</button>
-        {can('pos.operate') && <button type="button" className="btn-primary" onClick={toPos}><ShoppingCart className="h-4 w-4" /> Lançar no caixa (produtos + nota)</button>}
+        {can('pos.operate') && <button type="button" className={can('wholesale.manage') ? 'btn-secondary' : 'btn-primary'} onClick={toPos}><ShoppingCart className="h-4 w-4" /> Lançar no caixa</button>}
+        {can('wholesale.manage') && <button type="button" className="btn-primary" disabled={toOrder.isPending} onClick={() => { setHandoffErr(null); toOrder.mutate(); }}><FileText className="h-4 w-4" /> {toOrder.isPending ? 'Cadastrando cliente…' : 'Lançar pedido e faturar (NF-e)'}</button>}
       </div>
     </form>
   );
