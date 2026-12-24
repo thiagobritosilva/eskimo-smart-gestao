@@ -1382,3 +1382,15 @@ com impacto e estratégia de preservação de dados.
 - **Limites:** venda com troco não é corrigida (o dinheiro saiu da gaveta); para trocar algo **para** dinheiro, cancela-se a venda.
 - **0077:** a trava de imutabilidade de `sale_payments` passa a aceitar, só na operação auditada, a troca do título ligado.
 - **Testes:** `zz-correcao-dinheiro.test.ts` (turno aberto, turno fechado com quebra compensada, venda com troco).
+
+## Alterar aluguel de carrinho + total de produtos no pedido (2026-12-24, migração 0078)
+- **Total dos produtos** no pedido (Vendas a clientes e Carrinhos › Adicionar produtos e faturar): unidades, itens e valor.
+- **Alterar aluguel** (Carrinhos: "Alterar aluguel" no alugado; lápis nas próximas reservas). O aluguel continua imutável:
+  `POST /api/cart-rentals/:id/replace` (`carts.rent`) cancela a reserva com o motivo "Alterado: …" e lança outra com os novos dados
+  (carrinho, datas, valor, cobrança, frete, telefone, observações) e o mesmo locatário/cliente/endereço, ligada à original
+  (`cart_rentals.replaces_id`, única). Conta a receber: a antiga é cancelada e outra é lançada (exige o financeiro; recebimento já
+  registrado bloqueia). Conflito de datas recusa e nada muda. Idempotente. Auditoria `cart.rental_replaced`.
+- Aluguel lançado com **pedido (Vendas a clientes)**: a alteração abre o próprio pedido para editar (Proprietário; o pedido é
+  substituído como já era). Aluguel lançado no **caixa**: orienta cancelar a venda e lançar de novo.
+- Formulários de aluguel: ao mudar a retirada, a devolução acompanha (mesma quantidade de dias).
+- **Testes:** `zz-alterar-aluguel.test.ts`.

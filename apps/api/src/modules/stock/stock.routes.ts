@@ -232,6 +232,20 @@ export async function stockRoutes(app: FastifyInstance) {
     reply.code(r.duplicate ? 200 : 201);
     return r;
   });
+  // alterar aluguel: cancela a reserva (motivo) e lança outra ligada a ela
+  app.post('/cart-rentals/:id/replace', { preHandler: requirePermission('carts.rent') }, async (req, reply) => {
+    const { id } = parse(idParams, req.params);
+    const body = parse(z.object({
+      cartId: z.string().uuid(), startedOn: dateStr, expectedReturn: dateStr.nullable().optional(), amount: optionalDecimal(2),
+      billingPeriod: z.enum(['diaria', 'semanal', 'quinzenal', 'mensal', 'avulso']).nullable().optional(),
+      delivered: z.boolean().nullable().optional(), freight: optionalDecimal(2), renterPhone: z.string().trim().max(30).nullable().optional(),
+      notes: z.string().trim().max(500).nullable().optional(), createReceivable: z.boolean().optional(),
+      reason: z.string().trim().min(5, 'Informe o motivo da alteração.').max(240), idempotencyKey: z.string().min(8).max(100),
+    }), req.body);
+    const r = await carts.replaceRental(actorOf(req), id, body);
+    reply.code(r.duplicate ? 200 : 201);
+    return r;
+  });
   app.post('/cart-rentals/:id/return', { preHandler: requirePermission('carts.rent') }, async (req) => {
     const { id } = parse(idParams, req.params);
     const body = parse(z.object({ returnedOn: dateStr, returnNotes: z.string().trim().max(500).nullable().optional() }), req.body);

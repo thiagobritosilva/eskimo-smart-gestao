@@ -15,13 +15,20 @@ import { SaleForm, SaleView, type WholesalePrefill } from './WholesalePage';
 interface OpenRental {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null;
   started_on: string; expected_return: string | null; amount: string | null; billing_period: string | null; title_id: string | null; notes: string | null;
+  freight_amount?: string | null; delivered?: boolean | null; sale_id?: string | null; sale_model?: 'NFE' | 'CAIXA' | null; sale_number?: string | null;
 }
 interface Cart {
   id: string; code: string; name: string; number: number; ownership: 'eskimo' | 'proprio'; physical_location: string | null;
   status: 'operando' | 'manutencao' | 'inativo'; notes: string | null; stock_qty: string; open_rental: OpenRental | null; rentals_count: number;
   upcoming: Upcoming[];
 }
-interface Upcoming { id: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null; amount?: string | null }
+interface Upcoming {
+  id: string; renter_name: string; renter_phone: string | null; started_on: string; expected_return: string | null; amount?: string | null;
+  number?: number; billing_period?: string | null; title_id?: string | null; notes?: string | null; freight_amount?: string | null; delivered?: boolean | null;
+  sale_id?: string | null; sale_model?: 'NFE' | 'CAIXA' | null; sale_number?: string | null;
+}
+type AnyRental = OpenRental | Upcoming;
+type SaleEdit = NonNullable<Parameters<typeof SaleForm>[0]['edit']>;
 /** dias ocupados de um aluguel (por dia): retirada → devolução prevista; sem previsão = até devolver */
 const covers = (start: string, end: string | null, day: string) => start <= day && (!end || day <= end);
 /** reserva do carrinho no dia (o aluguel de hoje vale até ser devolvido, mesmo atrasado) */
@@ -201,7 +208,12 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
       </div>
       {clientId && <p className="text-xs text-emerald-700">Cliente do cadastro: o aluguel fica vinculado a ele. Campos vazios no cadastro são completados com o que for preenchido aqui; nada é sobrescrito.</p>}
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Retirada *"><input className="input" type="date" required value={f.startedOn} onChange={set('startedOn')} /></Field>
+        <Field label="Retirada *"><input className="input" type="date" required value={f.startedOn} onChange={(e) => {
+          // a devolução acompanha a nova retirada (mesma quantidade de dias)
+          const v = e.target.value;
+          const span = f.expectedReturn && f.startedOn ? Math.round((Date.parse(f.expectedReturn) - Date.parse(f.startedOn)) / 86400000) : null;
+          setF({ ...f, startedOn: v, expectedReturn: v && span !== null && span >= 0 ? addDaysYMD(v, span) : f.expectedReturn });
+        }} /></Field>
         <Field label="Devolução prevista"><input className="input" type="date" min={f.startedOn} value={f.expectedReturn} onChange={set('expectedReturn')} /></Field>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -342,9 +354,79 @@ function EditCart({ cart, onDone }: { cart?: Cart; onDone: () => void }) {
   );
 }
 
-type Dialog = { kind: 'rent' | 'return' | 'history' | 'edit'; cart: Cart } | { kind: 'order'; cart: Cart; prefill: WholesalePrefill } | { kind: 'sale'; cart: Cart; saleId: string } | { kind: 'new' } | null;
+type Dialog = { kind: 'rent' | 'return' | 'history' | 'edit'; cart: Cart } | { kind: 'change'; cart: Cart; rental: AnyRental } | { kind: 'order'; cart: Cart; prefill: WholesalePrefill } | { kind: 'sale'; cart: Cart; saleId: string } | { kind: 'new' } | null;
 
 /** Cancelar reserva futura (com motivo). */
+/** Alterar aluguel: a reserva atual é cancelada com o motivo e outra é lançada com os novos dados (ligada à original). */
+function ChangeRental({ rental, cart, carts, onDone, onSale }: { rental: AnyRental; cart: Cart; carts: Cart[]; onDone: () => void; onSale: (saleId: string) => void }) {
+  const qc = useQueryClient();
+  const { can, user } = useAuth();
+  const fin = can('finance.manage');
+  const dec = (v?: string | null) => (v && Number(v) ? Number(v).toFixed(2).replace('.', ',') : '');
+  const [f, setF] = useState({
+    cartId: cart.id, startedOn: rental.started_on, expectedReturn: rental.expected_return ?? '', amount: dec(rental.amount),
+    billingPeriod: rental.billing_period ?? '', phone: rental.renter_phone ?? '', notes: rental.notes ?? '', reason: '',
+  });
+  const [delivered, setDelivered] = useState(!!rental.delivered);
+  const [freight, setFreight] = useState(dec(rental.freight_amount));
+  const [receivable, setReceivable] = useState(!!rental.title_id && fin);
+  const [key] = useState(() => crypto.randomUUID());
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const order = useQuery({ queryKey: ['wholesale-sale', rental.sale_id], enabled: rental.sale_model === 'NFE', queryFn: () => api.get<SaleEdit>(`/wholesale/sales/${rental.sale_id}`) });
+  const m = useMutation({
+    mutationFn: () => api.post(`/cart-rentals/${rental.id}/replace`, {
+      cartId: f.cartId, startedOn: f.startedOn, expectedReturn: f.expectedReturn || null, amount: f.amount ? toDecimal(f.amount) : null,
+      billingPeriod: f.billingPeriod || null, delivered, freight: delivered && freight ? toDecimal(freight) : null, renterPhone: f.phone || null,
+      notes: f.notes || null, createReceivable: receivable, reason: f.reason.trim(), idempotencyKey: key,
+    }),
+    onSuccess: () => { invalidate(qc); void qc.invalidateQueries({ queryKey: ['calendar'] }); onDone(); },
+  });
+  if (rental.sale_model === 'CAIXA') {
+    return <Alert kind="info">Este aluguel foi lançado junto com a <b>venda do caixa nº {rental.sale_number}</b>. Para alterar, cancele a venda no caixa (o aluguel é cancelado junto) e lance de novo.</Alert>;
+  }
+  if (rental.sale_model === 'NFE') {
+    if (user?.roleCode !== 'PROPRIETARIO') return <Alert kind="info">Este aluguel faz parte do <b>pedido nº {rental.sale_number}</b> (Vendas a clientes). Só o Proprietário altera o pedido.</Alert>;
+    if (order.isLoading) return <Spinner />;
+    if (order.error) return <Alert>{errorMessage(order.error)}</Alert>;
+    return (
+      <div className="space-y-3">
+        <Alert kind="info">Este aluguel faz parte do <b>pedido nº {rental.sale_number}</b>: altere aqui carrinho, datas, valores e produtos. O pedido original é cancelado (com a NF-e, se emitida) e um novo é lançado com os dados corrigidos.</Alert>
+        {order.data && <SaleForm edit={order.data} onDone={onSale} />}
+      </div>
+    );
+  }
+  const options = carts.filter((c) => c.status === 'operando' || c.id === cart.id);
+  return (
+    <form className="space-y-3 text-sm" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+      <p>Aluguel de <b>{rental.renter_name}</b>. Ao salvar, esta reserva é <b>cancelada</b> com o motivo e uma nova é lançada com os dados abaixo, ligada à original{rental.title_id ? '; a conta a receber é refeita' : ''}.</p>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Carrinho"><select className="input" value={f.cartId} onChange={set('cartId')}>{options.map((c) => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}</select></Field>
+        <Field label="Retirada *"><input className="input" type="date" required value={f.startedOn} onChange={(e) => {
+          const v = e.target.value; // a devolução acompanha a nova retirada (mesma quantidade de dias)
+          const span = f.expectedReturn && f.startedOn ? Math.round((Date.parse(f.expectedReturn) - Date.parse(f.startedOn)) / 86400000) : null;
+          setF({ ...f, startedOn: v, expectedReturn: v && span !== null && span >= 0 ? addDaysYMD(v, span) : f.expectedReturn });
+        }} /></Field>
+        <Field label="Devolução prevista"><input className="input" type="date" min={f.startedOn} value={f.expectedReturn} onChange={set('expectedReturn')} /></Field>
+        <Field label="Valor do aluguel (R$)"><input className="input" inputMode="decimal" aria-label="Valor do aluguel" value={f.amount} onChange={set('amount')} /></Field>
+        <Field label="Cobrança"><select className="input" value={f.billingPeriod} onChange={set('billingPeriod')}><option value="">—</option>{Object.entries(BILLING).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
+        <Field label="Telefone"><input className="input" value={f.phone} onChange={set('phone')} /></Field>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <span className="text-slate-600">Frete:</span>
+        <button type="button" data-frete-alt="nao" className={clsx('rounded-lg border px-3 py-1.5', !delivered ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700' : 'border-slate-200')} onClick={() => setDelivered(false)}>Cliente retira</button>
+        <button type="button" data-frete-alt="sim" className={clsx('rounded-lg border px-3 py-1.5', delivered ? 'border-brand-600 bg-brand-50 font-semibold text-brand-700' : 'border-slate-200')} onClick={() => setDelivered(true)}>A loja entrega</button>
+        {delivered && <input className="input w-32" inputMode="decimal" aria-label="Valor do frete (alteração)" placeholder="0,00" value={freight} onChange={(e) => setFreight(e.target.value)} />}
+      </div>
+      <Field label="Observações"><input className="input" maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
+      {fin && <label className="flex items-center gap-2"><input type="checkbox" checked={receivable} onChange={(e) => setReceivable(e.target.checked)} /> Lançar o valor como conta a receber</label>}
+      {!fin && rental.title_id && <Alert kind="warning">Este aluguel tem conta a receber: a alteração precisa de alguém do financeiro (ou do Proprietário).</Alert>}
+      <Field label="Motivo da alteração *"><input className="input" required minLength={5} maxLength={240} value={f.reason} onChange={set('reason')} placeholder="Ex.: cliente pediu para mudar a data" /></Field>
+      {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+      <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={onDone}>Voltar</button><button className="btn-primary" disabled={m.isPending || f.reason.trim().length < 5}>{m.isPending ? 'Salvando…' : 'Salvar alteração'}</button></div>
+    </form>
+  );
+}
+
 function CancelReservation({ u, onDone }: { u: Upcoming; onDone: () => void }) {
   const qc = useQueryClient();
   const [reason, setReason] = useState('');
@@ -396,7 +478,7 @@ export function CartsPage() {
   const off = carts.filter((c) => c.status !== 'operando');
   const late = carts.filter((c) => c.open_rental?.expected_return && c.open_rental.expected_return < today);
   const close = () => setDialog(null);
-  const titles = { rent: 'Alugar', return: 'Devolução', history: 'Histórico de aluguéis', edit: 'Editar', order: 'Aluguel com produtos — pedido e NF-e', sale: 'Pedido faturado' } as const;
+  const titles = { rent: 'Alugar', return: 'Devolução', history: 'Histórico de aluguéis', edit: 'Editar', order: 'Aluguel com produtos — pedido e NF-e', sale: 'Pedido faturado', change: 'Alterar aluguel' } as const;
 
   return (
     <>
@@ -449,7 +531,10 @@ export function CartsPage() {
                     {c.upcoming.slice(0, 4).map((u) => (
                       <div key={u.id} className="flex items-center justify-between gap-1">
                         <span>{formatDate(u.started_on).slice(0, 5)}{u.expected_return && u.expected_return !== u.started_on ? `–${formatDate(u.expected_return).slice(0, 5)}` : ''} · {u.renter_name}</span>
-                        {rent && <button className="text-slate-400 hover:text-red-600" title="Cancelar reserva" onClick={() => setCancelU(u)}>×</button>}
+                        {rent && <span className="flex shrink-0 items-center gap-1">
+                          <button className="text-slate-400 hover:text-brand-700" title="Alterar aluguel" aria-label={`Alterar reserva de ${u.renter_name}`} onClick={() => setDialog({ kind: 'change', cart: c, rental: u })}><Pencil className="h-3 w-3" /></button>
+                          <button className="text-slate-400 hover:text-red-600" title="Cancelar reserva" onClick={() => setCancelU(u)}>×</button>
+                        </span>}
                       </div>
                     ))}
                     {c.upcoming.length > 4 && <div className="text-slate-400">+{c.upcoming.length - 4}</div>}
@@ -460,6 +545,7 @@ export function CartsPage() {
               <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
                 {rent && c.status === 'operando' && !onDay && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'rent', cart: c })}><KeyRound className="h-3.5 w-3.5" /> Alugar{day !== today ? ` ${formatDate(day).slice(0, 5)}` : ''}</button>}
                 {rent && r && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'return', cart: c })}><Undo2 className="h-3.5 w-3.5" /> Devolução</button>}
+                {rent && r && <button className="btn-secondary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'change', cart: c, rental: r })}><Pencil className="h-3.5 w-3.5" /> Alterar aluguel</button>}
                 <button className="btn-ghost px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'history', cart: c })}><History className="h-3.5 w-3.5" /> {c.rentals_count}</button>
                 {manage && <button className="btn-ghost px-2.5 py-1.5 text-xs" title="Editar" onClick={() => setDialog({ kind: 'edit', cart: c })}><Pencil className="h-3.5 w-3.5" /></button>}
               </div>
@@ -471,11 +557,12 @@ export function CartsPage() {
         open={!!dialog}
         title={dialog?.kind === 'new' ? 'Novo carrinho' : dialog ? `${titles[dialog.kind]} · ${dialog.cart.code}` : ''}
         onClose={close}
-        size={dialog?.kind === 'order' || dialog?.kind === 'sale' ? 'xl' : undefined}
-        dismissible={dialog?.kind !== 'order'}
+        size={dialog?.kind === 'order' || dialog?.kind === 'sale' || (dialog?.kind === 'change' && dialog.rental.sale_model === 'NFE') ? 'xl' : dialog?.kind === 'change' ? 'lg' : undefined}
+        dismissible={dialog?.kind !== 'order' && dialog?.kind !== 'change'}
       >
         {dialog?.kind === 'rent' && <RentForm cart={dialog.cart} date={day} onDone={close} onOrder={(prefill) => setDialog({ kind: 'order', cart: dialog.cart, prefill })} />}
         {dialog?.kind === 'order' && <SaleForm prefill={dialog.prefill} onDone={(saleId) => { invalidate(qc); setDialog({ kind: 'sale', cart: dialog.cart, saleId }); }} />}
+        {dialog?.kind === 'change' && <ChangeRental rental={dialog.rental} cart={dialog.cart} carts={carts} onDone={close} onSale={(saleId) => { invalidate(qc); setDialog({ kind: 'sale', cart: dialog.cart, saleId }); }} />}
         {dialog?.kind === 'sale' && <SaleView id={dialog.saleId} onOpen={(saleId) => setDialog({ kind: 'sale', cart: dialog.cart, saleId })} onEdit={() => navigate('/vendas-clientes')} />}
         {dialog?.kind === 'return' && <ReturnForm cart={dialog.cart} onDone={close} />}
         {dialog?.kind === 'history' && <HistoryView cart={dialog.cart} />}

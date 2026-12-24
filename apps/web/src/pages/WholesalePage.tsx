@@ -7,7 +7,7 @@ import { ProductPicker, useStockMode } from '../components/stock';
 import type { Product } from '../lib/types';
 import { api, errorMessage, qs } from '../lib/api';
 import { useIsOwner } from '../lib/auth';
-import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, todayYMD, toDecimal } from '../lib/format';
+import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, formatQty, todayYMD, toDecimal } from '../lib/format';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { printSaleMirror, type MirrorSale } from '../components/sale-mirror';
 import { printSaleOrder } from '../components/sale-order';
@@ -426,7 +426,13 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
               </div>
             );
           })}
-          <button type="button" className="btn-ghost" onClick={() => setLines([...lines, { productId: '', quantity: '', unitPrice: '' }])}><Plus className="h-4 w-4" /> Adicionar produto</button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button type="button" className="btn-ghost" onClick={() => setLines([...lines, { productId: '', quantity: '', unitPrice: '' }])}><Plus className="h-4 w-4" /> Adicionar produto</button>
+            <div className="rounded-lg bg-slate-50 px-3 py-1.5 text-sm" data-total-produtos>
+              Total dos produtos: <b>{formatQty(String(lines.reduce((t, l) => t + (l.productId ? Number(toDecimal(l.quantity)) || 0 : 0), 0)))}</b> un.
+              {' '}· <b>{lines.filter((l) => l.productId).length}</b> {lines.filter((l) => l.productId).length === 1 ? 'item' : 'itens'} · <b>{formatMoney(gross / 100)}</b>
+            </div>
+          </div>
         </div>
         <p className="mt-1 text-xs text-slate-500">Preço em branco = preço de venda do cadastro. Para cliente de revenda, informe o preço combinado.</p>
       </section>

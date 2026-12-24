@@ -41,13 +41,18 @@ export async function listCarts() {
             coalesce((SELECT sum(b.quantity) FROM stock_balances b WHERE b.location_id = l.id), 0)::text AS stock_qty,
             (SELECT to_jsonb(r) - 'idempotency_key' FROM (
                SELECT r.id, r.number, r.renter_name, r.renter_document, r.renter_phone, r.started_on::text, r.expected_return::text,
-                      r.amount::text, r.billing_period, r.title_id, r.notes, r.created_by
+                      r.amount::text, r.billing_period, r.title_id, r.notes, r.created_by, r.freight_amount::text, r.delivered, r.sale_id,
+                      (SELECT document_model FROM sales WHERE id = r.sale_id) AS sale_model, (SELECT document_number FROM sales WHERE id = r.sale_id) AS sale_number
                FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
                  AND r.started_on <= (now() AT TIME ZONE 'America/Sao_Paulo')::date
                ORDER BY r.started_on LIMIT 1) r) AS open_rental,
             coalesce((SELECT jsonb_agg(jsonb_build_object('id', r.id, 'renter_name', r.renter_name, 'renter_phone', r.renter_phone,
                                                          'started_on', r.started_on::text, 'expected_return', r.expected_return::text,
-                                                         'amount', r.amount::text, 'created_by', r.created_by) ORDER BY r.started_on)
+                                                         'amount', r.amount::text, 'created_by', r.created_by, 'number', r.number,
+                                                         'billing_period', r.billing_period, 'title_id', r.title_id, 'notes', r.notes,
+                                                         'freight_amount', r.freight_amount::text, 'delivered', r.delivered, 'sale_id', r.sale_id,
+                                                         'sale_model', (SELECT document_model FROM sales WHERE id = r.sale_id),
+                                                         'sale_number', (SELECT document_number FROM sales WHERE id = r.sale_id)) ORDER BY r.started_on)
                       FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
                         AND r.started_on > (now() AT TIME ZONE 'America/Sao_Paulo')::date), '[]') AS upcoming,
             (SELECT count(*)::int FROM cart_rentals r WHERE r.cart_id = l.id) AS rentals_count
@@ -244,13 +249,18 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
   if (input.expectedReturn! < input.startedOn) {
     throw Errors.badRequest('A devolução prevista não pode ser anterior à retirada.');
   }
-  const doc = renterDoc(input.renterDocument);
-  const details = renterDetails(input);
-  const address = addressLine(details);
   return withTransaction(async (db) => {
     const dup = await db.query<{ id: string }>('SELECT id FROM cart_rentals WHERE idempotency_key = $1', [input.idempotencyKey]);
     if (dup.rowCount) return { id: dup.rows[0]!.id, duplicate: true };
+    return startRentalInDb(db, actor, cartId, input);
+  });
+}
 
+async function startRentalInDb(db: PoolClient, actor: Actor, cartId: string, input: RentalInput, extra?: { address?: string | null; replacesId?: string }) {
+  {
+    const doc = renterDoc(input.renterDocument);
+    const details = renterDetails(input);
+    const address = extra && 'address' in extra ? extra.address ?? null : addressLine(details);
     const cart = (await db.query<{ code: string; status: string }>(`${SELECT} WHERE l.id = $1 FOR UPDATE OF c`, [cartId])).rows[0];
     if (!cart) throw Errors.notFound('Carrinho não encontrado.');
     if (cart.status !== 'operando') throw Errors.businessRule('Carrinho em manutenção ou inativo não pode ser alugado.');
@@ -299,18 +309,18 @@ export async function startRental(actor: Actor, cartId: string, input: RentalInp
     const { rows } = await db.query<{ id: string; number: string }>(
       `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, started_on, expected_return, amount,
                                  billing_period, title_id, notes, idempotency_key, created_by, renter_address, client_id,
-                                 freight_amount, delivered)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, number::text`,
+                                 freight_amount, delivered, replaces_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id, number::text`,
       [cartId, input.renterName.trim(), doc || null, norm(input.renterPhone), input.startedOn,
         input.expectedReturn || null, amount, input.billingPeriod ?? null, titleId, norm(input.notes), input.idempotencyKey, actor.userId,
-        address ? address.slice(0, 300) : null, clientId, freight ?? '0', !!input.delivered],
+        address ? address.slice(0, 300) : null, clientId, freight ?? '0', !!input.delivered, extra?.replacesId ?? null],
     );
     await writeAudit(db, actor.audit, {
       action: 'cart.rented', entity: 'cart', entityId: cartId,
       after: { rentalId: rows[0]!.id, ...input, amount, freight, titleId },
     });
     return { id: rows[0]!.id, number: rows[0]!.number, titleId, clientId, duplicate: false };
-  });
+  }
 }
 
 export async function returnRental(actor: Actor, rentalId: string, input: { returnedOn: string; returnNotes?: string | null }) {
@@ -338,23 +348,68 @@ export async function returnRental(actor: Actor, rentalId: string, input: { retu
 /** Cancela uma reserva ainda não devolvida (com motivo). Com conta a receber lançada: só o financeiro, e a conta é cancelada junto. */
 export async function cancelRental(actor: Actor, rentalId: string, reason: string) {
   need(actor, 'carts.rent');
-  return withTransaction(async (db) => {
+  return withTransaction(async (db) => cancelRentalInDb(db, actor, rentalId, reason, 'cart.rental_cancelled'));
+}
+
+async function cancelRentalInDb(db: PoolClient, actor: Actor, rentalId: string, reason: string, action: string) {
+  {
     const r = (await db.query<{ cart_id: string; returned_on: string | null; cancelled_at: string | null; title_id: string | null; renter_name: string }>(
       'SELECT cart_id, returned_on::text, cancelled_at, title_id, renter_name FROM cart_rentals WHERE id = $1 FOR UPDATE', [rentalId],
     )).rows[0];
     if (!r) throw Errors.notFound('Aluguel não encontrado.');
     if (r.cancelled_at) throw Errors.conflict('Reserva já cancelada.');
-    if (r.returned_on) throw Errors.businessRule('Aluguel já devolvido não pode ser cancelado.');
+    if (r.returned_on) throw Errors.businessRule('Aluguel já devolvido não pode ser cancelado nem alterado.');
     const sale = (await db.query<{ n: string | null }>('SELECT (SELECT document_number FROM sales WHERE id = r.sale_id) AS n FROM cart_rentals r WHERE r.id = $1', [rentalId])).rows[0]?.n;
-    if (sale) throw Errors.businessRule(`Este aluguel faz parte da venda a cliente nº ${sale}: altere ou cancele pela venda (Vendas a clientes).`);
+    if (sale) throw Errors.businessRule(`Este aluguel faz parte da venda a cliente nº ${sale}: altere ou cancele pela venda (Vendas a clientes ou caixa).`);
     if (r.title_id) {
       need(actor, 'finance.manage');
       const t = (await db.query<{ status: string }>('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0];
-      if (t && t.status !== 'cancelado') await cancelTitleInDb(db as never, actor, r.title_id, `Reserva de carrinho cancelada: ${reason}`);
+      if (t && t.status !== 'cancelado') await cancelTitleInDb(db as never, actor, r.title_id, `${action === 'cart.rental_cancelled' ? 'Reserva de carrinho cancelada' : 'Aluguel de carrinho alterado'}: ${reason}`);
     }
     await db.query('UPDATE cart_rentals SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1', [rentalId, actor.userId, reason.trim()]);
-    await writeAudit(db, actor.audit, { action: 'cart.rental_cancelled', entity: 'cart', entityId: r.cart_id, metadata: { rentalId, renter: r.renter_name, reason } });
+    await writeAudit(db, actor.audit, { action, entity: 'cart', entityId: r.cart_id, metadata: { rentalId, renter: r.renter_name, reason } });
     return { cancelled: true };
+  }
+}
+
+export interface RentalChange {
+  cartId: string; startedOn: string; expectedReturn?: string | null; amount?: string | null;
+  billingPeriod?: RentalInput['billingPeriod']; delivered?: boolean | null; freight?: string | null;
+  renterPhone?: string | null; notes?: string | null; createReceivable?: boolean; reason: string; idempotencyKey: string;
+}
+
+/**
+ * Alterar aluguel (o cliente mudou datas, carrinho, valor, frete…). O aluguel é imutável: a reserva atual é cancelada com
+ * o motivo "Alterado: …" e uma nova é lançada com os novos dados e o mesmo locatário, ligada à original (replaces_id).
+ * Com conta a receber: a antiga é cancelada e outra é lançada (exige o financeiro; recebimento já registrado bloqueia).
+ * Aluguel lançado junto com uma venda (caixa ou Vendas a clientes) é alterado pela venda.
+ */
+export async function replaceRental(actor: Actor, rentalId: string, input: RentalChange) {
+  need(actor, 'carts.rent');
+  const reason = input.reason.trim();
+  if (reason.length < 5) throw Errors.badRequest('Informe o motivo da alteração (mínimo 5 caracteres).');
+  if (input.createReceivable) {
+    need(actor, 'finance.manage');
+    if (!input.amount) throw Errors.badRequest('Informe o valor do aluguel para lançar a conta a receber.');
+  }
+  if ((input.expectedReturn || input.startedOn) < input.startedOn) throw Errors.badRequest('A devolução prevista não pode ser anterior à retirada.');
+  input = { ...input, expectedReturn: input.expectedReturn || input.startedOn };
+  return withTransaction(async (db) => {
+    const dup = (await db.query<{ id: string; number: string }>('SELECT id, number::text FROM cart_rentals WHERE idempotency_key = $1', [input.idempotencyKey])).rows[0];
+    if (dup) return { id: dup.id, number: dup.number, duplicate: true };
+    const old = (await db.query<{ renter_name: string; renter_document: string | null; renter_phone: string | null; renter_address: string | null; client_id: string | null; number: string; notes: string | null }>(
+      'SELECT renter_name, renter_document, renter_phone, renter_address, client_id, number::text, notes FROM cart_rentals WHERE id = $1', [rentalId],
+    )).rows[0];
+    if (!old) throw Errors.notFound('Aluguel não encontrado.');
+    await cancelRentalInDb(db, actor, rentalId, `Alterado: ${reason}`, 'cart.rental_replaced');
+    const r = await startRentalInDb(db, actor, input.cartId, {
+      renterName: old.renter_name, renterDocument: old.renter_document, renterPhone: input.renterPhone ?? old.renter_phone, clientId: old.client_id,
+      startedOn: input.startedOn, expectedReturn: input.expectedReturn, amount: input.amount, billingPeriod: input.billingPeriod,
+      delivered: input.delivered, freight: input.freight, createReceivable: input.createReceivable, notes: input.notes ?? old.notes,
+      idempotencyKey: input.idempotencyKey,
+    }, { address: old.renter_address, replacesId: rentalId });
+    await writeAudit(db, actor.audit, { action: 'cart.rental_replaced', entity: 'cart', entityId: input.cartId, metadata: { replaces: rentalId, oldNumber: old.number, newRental: r.id, reason } });
+    return { ...r, replaces: rentalId };
   });
 }
 
