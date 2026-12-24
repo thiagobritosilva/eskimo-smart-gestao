@@ -369,6 +369,19 @@ export async function createMovement(
     locations = await loadLocations(db, input.lines.flatMap((l) => [l.fromLocationId, l.toLocationId].filter((x): x is string => !!x)));
   }
 
+  // carrinho não guarda estoque: os produtos vão vendidos ao locatário junto com o aluguel (venda com NF-e/NFC-e).
+  // Lançamento do usuário para o carrinho → recusado (sair do carrinho continua permitido, para zerar o que ficou);
+  // devolução automática do sistema → vai para o central.
+  if (input.lines.some((l) => l.toLocationId && locations.get(l.toLocationId)!.kind === 'carrinho')) {
+    if (!opts.skipPermission) {
+      throw Errors.businessRule('Carrinho não tem estoque: os produtos são vendidos ao locatário junto com o aluguel (Carrinhos › Alugar › Adicionar produtos e faturar, ou no caixa).');
+    }
+    const cen = (await db.query<{ id: string }>(`SELECT id FROM locations WHERE kind = 'central' ORDER BY sort_order LIMIT 1`)).rows[0];
+    if (!cen) throw Errors.businessRule('Estoque central não encontrado.');
+    input = { ...input, lines: input.lines.map((l) => (l.toLocationId && locations.get(l.toLocationId)!.kind === 'carrinho' ? { ...l, toLocationId: cen.id } : l)) };
+    locations = await loadLocations(db, input.lines.flatMap((l) => [l.fromLocationId, l.toLocationId].filter((x): x is string => !!x)));
+  }
+
   const resolved: ResolvedLine[] = [];
   for (const [i, l] of input.lines.entries()) {
     const n = i + 1;

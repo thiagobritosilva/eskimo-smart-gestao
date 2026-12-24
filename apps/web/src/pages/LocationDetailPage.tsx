@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ArrowLeftRight, ClipboardCheck, History, IceCreamCone, Minus, Pencil, Plus, Scale } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, ClipboardCheck, History, Minus, Pencil, Plus, Scale, Undo2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -59,7 +59,7 @@ function LocationMin({ b, onClose }: { b: Balance; onClose: () => void }) {
   );
 }
 
-type Dialog = 'load' | 'in' | 'out' | 'transfer' | 'edit' | { min: Balance } | { update: string | null } | { map: MapRow | null } | null;
+type Dialog = 'in' | 'out' | 'transfer' | 'edit' | { min: Balance } | { update: string | null } | { map: MapRow | null } | null;
 
 interface FreezerTotal { product_id: string; internal_code: string; product_name: string; unit_code: string; quantity: string; cost_value?: string | null; sale_value: string | null; next_expiry: string | null; freezers: string | null }
 
@@ -157,7 +157,6 @@ export function LocationDetailPage() {
   const [tab, setTab] = useState<'estoque' | 'historico'>('estoque');
   const [dialog, setDialog] = useState<Dialog>(null);
   const [msg, setMsg] = useState('');
-  const [params, setParams] = useSearchParams();
   const balances = useQuery({ queryKey: ['balances', id], queryFn: () => api.get<Balance[]>(`/stock/balances${qs({ locationId: id })}`) });
   const mode = useStockMode();
   const centralMain = !!mode.data?.centralMain;
@@ -168,15 +167,16 @@ export function LocationDetailPage() {
     onSuccess: (c) => { void qc.invalidateQueries({ queryKey: ['inventory'] }); navigate(`/inventario/${c.id}`); },
   });
 
+  const [returnKey, setReturnKey] = useState(() => crypto.randomUUID());
+  const returnStock = useMutation({
+    mutationFn: () => api.post<{ items: number }>(`/carts/${id}/return-stock`, { idempotencyKey: returnKey }),
+    onSuccess: () => {
+      setReturnKey(crypto.randomUUID());
+      setMsg('Estoque do carrinho devolvido ao estoque central (transferência registrada no histórico).');
+      for (const k of ['locations', 'balances', 'carts', 'movements', 'product-stock', 'dashboard']) void qc.invalidateQueries({ queryKey: [k] });
+    },
+  });
   const loc = locations.data?.find((l) => l.id === id);
-  const central = locations.data?.find((l) => l.kind === 'central');
-  // vindo do aluguel (?carregar=1): já abre o carregamento de picolés do estoque central
-  useEffect(() => {
-    if (params.get('carregar') && loc?.kind === 'carrinho' && central) {
-      setDialog('load');
-      params.delete('carregar'); setParams(params, { replace: true });
-    }
-  }, [params, setParams, loc?.kind, central]);
   if (locations.isLoading) return <Spinner />;
   if (!loc) return <Alert>Localização não encontrada.</Alert>;
   const close = () => setDialog(null);
@@ -208,12 +208,12 @@ export function LocationDetailPage() {
           </>
         ) :
           <>
-            {isCart && central && can('stock.move') && <button className="btn-primary" onClick={() => setDialog('load')}><IceCreamCone className="h-4 w-4" /> Carregar picolés</button>}
-            {!isCentral && can('stock.adjust') && <button className={isCart && central && can('stock.move') ? 'btn-secondary' : 'btn-primary'} onClick={() => setDialog({ update: null })}><Scale className="h-4 w-4" /> Atualizar quantidade</button>}
-            {!isCentral && can('stock.move') && <button className={can('stock.adjust') ? 'btn-secondary' : 'btn-primary'} onClick={() => setDialog('in')}><Plus className="h-4 w-4" /> Adicionar</button>}
+            {isCart && Number(loc.total_qty) > 0 && can('stock.move') && <button className="btn-primary" disabled={returnStock.isPending} onClick={() => { if (confirm(`Devolver ao estoque central tudo o que está no ${loc.name} (${formatQty(loc.total_qty)} un.)?`)) returnStock.mutate(); }}><Undo2 className="h-4 w-4" /> {returnStock.isPending ? 'Devolvendo…' : 'Devolver tudo ao estoque central'}</button>}
+            {!isCentral && !isCart && can('stock.adjust') && <button className="btn-primary" onClick={() => setDialog({ update: null })}><Scale className="h-4 w-4" /> Atualizar quantidade</button>}
+            {!isCentral && !isCart && can('stock.move') && <button className={can('stock.adjust') ? 'btn-secondary' : 'btn-primary'} onClick={() => setDialog('in')}><Plus className="h-4 w-4" /> Adicionar</button>}
             {!isCentral && (can('stock.move') || can('stock.loss')) && <button className="btn-secondary" onClick={() => setDialog('out')}><Minus className="h-4 w-4" /> Retirar</button>}
-            {can('stock.move') && <button className="btn-secondary" onClick={() => setDialog('transfer')}><ArrowLeftRight className="h-4 w-4" /> Transferir</button>}
-            {isCentral ? null : open ? (
+            {!isCart && can('stock.move') && <button className="btn-secondary" onClick={() => setDialog('transfer')}><ArrowLeftRight className="h-4 w-4" /> Transferir</button>}
+            {isCentral || isCart ? null : open ? (
               <Link className="btn-secondary" to={`/inventario/${open.id}`}><ClipboardCheck className="h-4 w-4" /> Contagem nº {open.number} aberta</Link>
             ) : can('stock.count') && (
               <button className="btn-secondary" disabled={openCount.isPending} onClick={() => openCount.mutate()}><ClipboardCheck className="h-4 w-4" /> Contagem física</button>
@@ -223,6 +223,9 @@ export function LocationDetailPage() {
         }
       />
       {msg && <div className="mb-4"><Alert kind="success">{msg}</Alert></div>}
+      {returnStock.error && <div className="mb-4"><Alert>{errorMessage(returnStock.error)}</Alert></div>}
+      {isCart && Number(loc.total_qty) > 0 && <div className="mb-4"><Alert kind="warning">Carrinho não guarda estoque: os produtos são vendidos ao locatário junto com o aluguel. Os <strong>{formatQty(loc.total_qty)}</strong> un. abaixo ficaram de carregamentos anteriores — use <b>Devolver tudo ao estoque central</b>.</Alert></div>}
+      {isCart && Number(loc.total_qty) === 0 && <div className="mb-4"><Alert kind="info">Carrinho não guarda estoque: os produtos são vendidos ao locatário junto com o aluguel (Carrinhos › Alugar › Adicionar produtos e faturar).</Alert></div>}
       {openCount.error && <div className="mb-4"><Alert>{errorMessage(openCount.error)}</Alert></div>}
       {loc.status && loc.status !== 'operando' && <div className="mb-4"><Alert kind="warning">Equipamento {loc.status === 'manutencao' ? 'em manutenção' : 'inativo'}.{loc.notes ? ` ${loc.notes}` : ''}</Alert></div>}
 
@@ -320,14 +323,6 @@ export function LocationDetailPage() {
       </Modal>
       <Modal open={dialog === 'out'} title={`Retirar de ${loc.name}`} onClose={close} size="lg">
         {dialog === 'out' && <MovementForm defaultFrom={id} allowedTypes={['saida_venda', 'perda', 'avaria', 'vencido', 'devolucao_fornecedor']} onDone={close} />}
-      </Modal>
-      <Modal open={dialog === 'load'} title={`Carregar picolés no ${loc.name} (do ${central?.name ?? 'estoque central'})`} onClose={close} size="lg">
-        {dialog === 'load' && central && (
-          <>
-            <p className="mb-3 text-sm text-slate-600">Escolha os produtos e as quantidades que vão no carrinho. É uma transferência de estoque: sai do {central.name} e entra no {loc.name}. Na devolução, use <b>Transferir</b> para voltar as sobras ao central.</p>
-            <MovementForm defaultType="transferencia" defaultFrom={central.id} defaultTo={loc.id} allowedTypes={['transferencia']} onDone={() => { close(); setMsg('Picolés carregados no carrinho.'); }} />
-          </>
-        )}
       </Modal>
       <Modal open={dialog === 'transfer'} title={`Transferir a partir de ${loc.name}`} onClose={close} size="lg">
         {dialog === 'transfer' && <MovementForm defaultType="transferencia" defaultFrom={id} allowedTypes={['transferencia']} onDone={close} />}

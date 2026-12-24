@@ -9,6 +9,7 @@ let owner: { cookie: string; id: string };
 let gerente: { cookie: string; id: string };
 let funcionario: { cookie: string; id: string };
 const loc: Record<string, string> = {};
+let cartProd = '';
 
 interface Req { method: 'GET' | 'POST' | 'PATCH'; url: string; payload?: Record<string, unknown> }
 const call = (cookie: string, r: Req) => app.inject({ method: r.method, url: r.url, payload: r.payload, headers: { cookie } });
@@ -41,13 +42,23 @@ describe('carrinhos de picolé', () => {
     expect(list.every((c: { open_rental: unknown; stock_qty: string; status: string }) => c.open_rental === null && Number(c.stock_qty) === 0 && c.status === 'operando')).toBe(true);
   });
 
-  it('carrinho é local de estoque: recebe picolés por transferência do central', async () => {
+  it('carrinho não guarda estoque: transferência/entrada para o carrinho é recusada', async () => {
     const p = await call(owner.cookie, { method: 'POST', url: '/api/products', payload: { internalCode: `CARR-T-${randomUUID().slice(0, 4)}`, name: 'Picolé carrinho', unitCode: 'UN', costPrice: '1.00' } });
     const pid = p.json().id;
+    cartProd = pid;
     const mv = (payload: Record<string, unknown>) => call(owner.cookie, { method: 'POST', url: '/api/stock/movements', payload: { idempotencyKey: randomUUID(), ...payload } });
     expect((await mv({ type: 'entrada_inicial', lines: [{ productId: pid, quantity: '50', toLocationId: loc['CENTRAL'], unitCost: '1.00' }] })).statusCode).toBe(201);
     const t = await mv({ type: 'transferencia', lines: [{ productId: pid, quantity: '30', fromLocationId: loc['CENTRAL'], toLocationId: loc['CARR-08'] }] });
-    expect(t.statusCode, t.body).toBe(201);
+    expect(t.statusCode).toBe(422);
+    expect(t.json().error.message).toMatch(/Carrinho não tem estoque/);
+    const e = await mv({ type: 'entrada_compra', lines: [{ productId: pid, quantity: '5', toLocationId: loc['CARR-08'], unitCost: '1.00' }] });
+    expect(e.statusCode).toBe(422);
+    // estoque antigo (carregamento feito antes da regra): simulado direto no banco, com a movimentação correspondente
+    const db = getPool();
+    const m = (await db.query(`INSERT INTO stock_movements (movement_type, user_id, reason) VALUES ('transferencia', $1, 'carregamento antigo (teste)') RETURNING id`, [owner.id])).rows[0].id;
+    await db.query(`INSERT INTO stock_movement_lines (movement_id, product_id, from_location_id, to_location_id, quantity) VALUES ($1, $2, $3, $4, 30)`, [m, pid, loc['CENTRAL'], loc['CARR-08']]);
+    await db.query(`UPDATE stock_balances SET quantity = quantity - 30 WHERE product_id = $1 AND location_id = $2`, [pid, loc['CENTRAL']]);
+    await db.query(`INSERT INTO stock_balances (product_id, location_id, quantity) VALUES ($1, $2, 30)`, [pid, loc['CARR-08']]);
     const list = (await call(owner.cookie, { method: 'GET', url: '/api/carts' })).json();
     expect(list.find((c: { code: string }) => c.code === 'CARR-08').stock_qty).toBe('30.000');
   });
@@ -136,6 +147,23 @@ describe('carrinhos de picolé', () => {
     const ok = await call(owner.cookie, { method: 'PATCH', url: `/api/carts/${loc['CARR-04']}`, payload: { status: 'manutencao', physicalLocation: 'Oficina' } });
     expect(ok.statusCode, ok.body).toBe(200);
     expect((await rent(owner.cookie, 'CARR-04', { renterName: 'Teste' })).statusCode).toBe(422);
+  });
+
+  it('o que ficou no carrinho volta todo ao estoque central (transferência auditada, idempotente)', async () => {
+    const key = randomUUID();
+    const r = await call(owner.cookie, { method: 'POST', url: `/api/carts/${loc['CARR-08']}/return-stock`, payload: { idempotencyKey: key } });
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toMatchObject({ items: 1, duplicate: false });
+    const bal = async (l: string) => Number((await getPool().query('SELECT coalesce(sum(quantity), 0) AS q FROM stock_balances WHERE product_id = $1 AND location_id = $2', [cartProd, l])).rows[0].q);
+    expect(await bal(loc['CARR-08']!)).toBe(0);
+    expect(await bal(loc['CENTRAL']!)).toBe(50);
+    expect((await call(owner.cookie, { method: 'POST', url: `/api/carts/${loc['CARR-08']}/return-stock`, payload: { idempotencyKey: key } })).json()).toMatchObject({ duplicate: true });
+    const again = await call(owner.cookie, { method: 'POST', url: `/api/carts/${loc['CARR-08']}/return-stock`, payload: { idempotencyKey: randomUUID() } });
+    expect(again.statusCode).toBe(422);
+    expect((await getPool().query(`SELECT 1 FROM audit_log WHERE action = 'cart.stock_returned' AND entity_id = $1`, [loc['CARR-08']])).rowCount).toBe(1);
+    // funcionário sem permissão de movimentar estoque não devolve
+    const f = await call(funcionario.cookie, { method: 'POST', url: `/api/carts/${loc['CARR-08']}/return-stock`, payload: { idempotencyKey: randomUUID() } });
+    expect([403, 422]).toContain(f.statusCode);
   });
 
   it('cadastra o 9º carrinho em sequência', async () => {

@@ -15,7 +15,7 @@ beforeAll(async () => {
   app = await setupApp();
   owner = await asRole(app, 'PROPRIETARIO');
   est = await asRole(app, 'ESTOQUISTA');
-  central = (await getPool().query(`SELECT id FROM locations ORDER BY code LIMIT 1`)).rows[0].id;
+  central = (await getPool().query(`SELECT id FROM locations WHERE kind = 'central' ORDER BY sort_order LIMIT 1`)).rows[0].id;
 });
 afterAll(async () => { await app.close(); await closePool(); });
 

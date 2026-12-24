@@ -4,7 +4,7 @@ import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { fromCents, toCents } from '../../lib/money.js';
 import { cancelTitleInDb, createTitleInDb } from '../finance/finance.service.js';
-import type { Actor } from './stock.service.js';
+import { createMovement, type Actor } from './stock.service.js';
 import { isValidCnpj, isValidCpf } from '../../lib/document.js';
 import { addressLine, fillClientBlanks, upsertPosClient, type ClientDetails } from '../pos/clients.js';
 
@@ -395,4 +395,32 @@ export function maskRentalValues<T>(rows: T, actor: { userId: string; permission
   return (rows as unknown as Record<string, unknown>[]).map((r) => ('open_rental' in r
     ? { ...r, open_rental: strip(r.open_rental as Record<string, unknown> | null), ...(Array.isArray(r.upcoming) ? { upcoming: (r.upcoming as Record<string, unknown>[]).map(strip) } : {}) }
     : strip(r))) as unknown as T;
+}
+
+/**
+ * Carrinho não guarda estoque. O que ficou nele (carregamentos antigos) volta todo ao estoque central numa
+ * transferência auditada (histórico preservado; idempotente pela chave da tela).
+ */
+export async function returnCartStock(actor: Actor, cartId: string, idempotencyKey: string) {
+  need(actor, 'stock.move');
+  return withTransaction(async (db) => {
+    const cart = (await db.query<{ code: string }>(`SELECT l.code FROM locations l JOIN carts c ON c.location_id = l.id WHERE l.id = $1`, [cartId])).rows[0];
+    if (!cart) throw Errors.notFound('Carrinho não encontrado.');
+    const central = (await db.query<{ id: string }>(`SELECT id FROM locations WHERE kind = 'central' ORDER BY sort_order LIMIT 1`)).rows[0];
+    if (!central) throw Errors.businessRule('Estoque central não encontrado.');
+    const bal = (await db.query<{ product_id: string; lot_id: string | null; quantity: string }>(
+      `SELECT product_id, lot_id, quantity::text FROM stock_balances WHERE location_id = $1 AND quantity > 0 ORDER BY product_id`, [cartId],
+    )).rows;
+    const dup = (await db.query<{ id: string }>('SELECT id FROM stock_movements WHERE idempotency_key = $1', [`carrinho-zerar:${idempotencyKey}`])).rows[0];
+    if (dup) return { movementId: dup.id, items: 0, duplicate: true };
+    if (!bal.length) throw Errors.businessRule(`${cart.code} já está sem estoque.`);
+    const mv = await createMovement(db, actor, {
+      type: 'transferencia', idempotencyKey: `carrinho-zerar:${idempotencyKey}`,
+      reason: `Carrinho não guarda estoque: devolução do que estava no ${cart.code} ao estoque central`,
+      lines: bal.map((b) => ({ productId: b.product_id, lotId: b.lot_id, quantity: b.quantity, fromLocationId: cartId, toLocationId: central.id })),
+    }, { skipPermission: true });
+    await writeAudit(db, actor.audit, { action: 'cart.stock_returned', entity: 'cart', entityId: cartId,
+      metadata: { movement: mv.number ?? mv.id, items: bal.length, quantity: bal.reduce((t, b) => t + Number(b.quantity), 0) } });
+    return { movementId: mv.id, items: bal.length, duplicate: false };
+  });
 }

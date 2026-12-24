@@ -1356,3 +1356,16 @@ com impacto e estratégia de preservação de dados.
   contribuinte, exigidos pela NF-e. Grava em `ext_clients.ie_indicator`/`ie` só se estiverem vazios; a IE só é gravada com a
   situação "contribuinte". Também vale para "Lançar no caixa" (`cartRental.clientDetails.ieIndicator/ie`).
 - **Impacto:** nenhuma tabela alterada. **Testes:** `zz-aluguel-pedido.test.ts` (+1, IE no caixa).
+
+## Carrinho não guarda estoque; produtos lançados no próprio aluguel (2026-12-24, sem migração)
+- **Regra:** carrinho não tem estoque. Os picolés vão **vendidos ao locatário** junto com o aluguel. `createMovement` recusa
+  qualquer lançamento do usuário com destino a um carrinho (entrada, transferência); devolução automática do sistema com destino a
+  carrinho vai para o estoque central. Sair do carrinho continua permitido (para zerar o que ficou).
+- **Aluguel com produtos na mesma janela:** Carrinhos › Alugar › **Adicionar produtos e faturar (NF-e)** cadastra o cliente e, sem
+  sair da tela, abre a venda a cliente pré-preenchida (carrinho, datas, aluguel, frete). Inclui produtos e pagamento e registra:
+  pedido + NF-e na hora (ou só espelho). Ao final mostra o pedido faturado. Removidos "Carregar picolés" e o redirecionamento.
+- **Estoque antigo:** `POST /api/carts/:id/return-stock` (`stock.move`) devolve tudo o que está no carrinho ao estoque central numa
+  transferência auditada (`cart.stock_returned`), idempotente pela chave da tela. A página do carrinho mostra só **Devolver tudo ao
+  estoque central** quando há saldo (sem Adicionar/Atualizar/Transferir/Contagem); o cartão em Carrinhos avisa o saldo restante.
+- **Testes:** `carts.test.ts` (recusa de entrada + devolução ao central); `zz-correcao-saldo` e `zz-estoquista-precos` passam a usar
+  o estoque central (antes pegavam o primeiro local por código, que é um carrinho).

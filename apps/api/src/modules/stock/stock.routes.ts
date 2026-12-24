@@ -186,6 +186,12 @@ export async function stockRoutes(app: FastifyInstance) {
       }), req.body);
     return carts.registerRenterClient(actorOf(req), body);
   });
+  // carrinho não guarda estoque: devolve ao central o que ficou nele
+  app.post('/carts/:id/return-stock', { preHandler: requirePermission('stock.move') }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    const { idempotencyKey } = parse(z.object({ idempotencyKey: z.string().min(8).max(100) }), req.body);
+    return carts.returnCartStock(actorOf(req), id, idempotencyKey);
+  });
   app.post('/carts/:id/rentals', { preHandler: requirePermission('carts.rent') }, async (req, reply) => {
     const { id } = parse(idParams, req.params);
     const body = parse(

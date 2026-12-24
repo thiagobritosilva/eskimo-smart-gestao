@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Boxes, FileText, History, IceCreamCone, KeyRound, Pencil, Plus, ShoppingCart, Undo2, Wrench } from 'lucide-react';
+import { FileText, History, IceCreamCone, KeyRound, Pencil, Plus, ShoppingCart, Undo2, Wrench } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -10,7 +10,7 @@ import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { ClientPicker, formatDoc, type PosClient } from '../components/pos-client-picker';
 import type { PosRentalHandoff } from './PosPage';
-import type { WholesalePrefill } from './WholesalePage';
+import { SaleForm, SaleView, type WholesalePrefill } from './WholesalePage';
 
 interface OpenRental {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null;
@@ -53,7 +53,7 @@ function situation(c: Cart): { label: string; dot: string; badge: string } {
   return { label: 'Disponível', dot: 'bg-emerald-500', badge: 'bg-emerald-100 text-emerald-800' };
 }
 
-function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date?: string }) {
+function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => void; date?: string; onOrder: (p: WholesalePrefill) => void }) {
   const qc = useQueryClient();
   const { can } = useAuth();
   const canFinance = can('finance.manage');
@@ -98,7 +98,7 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
       billingPeriod: f.billingPeriod || null, createReceivable: (hasAmount || (delivered && !!freight.trim())) && receivable, notes: f.notes || null,
       delivered, freight: delivered && freight.trim() ? toDecimal(freight) : null,
     }),
-    onSuccess: () => { invalidate(qc); qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(); if (can('stock.move')) navigate(`/carrinhos/${cart.id}?carregar=1`); },
+    onSuccess: () => { invalidate(qc); qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(); },
   });
   // pedido em Vendas a clientes (NF-e): cadastra/atualiza o cliente e abre a venda já com o aluguel e o frete
   const toOrder = useMutation({
@@ -122,8 +122,7 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
         clientId: id, delivered, freight: delivered ? freight : '',
         rental: { cartId: cart.id, startedOn: f.startedOn, expectedReturn: f.expectedReturn || f.startedOn, amount: f.amount },
       };
-      onDone();
-      navigate('/vendas-clientes', { state: { wholesalePrefill } });
+      onOrder(wholesalePrefill); // mesma janela: produtos, pagamento e NF-e na hora
     },
   });
   const toPos = () => {
@@ -236,18 +235,18 @@ function RentForm({ cart, onDone, date }: { cart: Cart; onDone: () => void; date
       {(can('wholesale.manage') || can('pos.operate')) && (
         <div className="space-y-1 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
           <div><b>Com produtos (pedido e nota):</b></div>
-          {can('wholesale.manage') && <div>• <b>Lançar pedido e faturar (NF-e)</b> — direto no sistema, sem o caixa: cadastra o cliente e abre a venda a cliente com este aluguel{delivered ? ' e o frete' : ''}; escolha os produtos, o pagamento (à vista ou boleto) e emita a NF-e.</div>}
+          {can('wholesale.manage') && <div>• <b>Adicionar produtos e faturar (NF-e)</b> — aqui mesmo: cadastra o cliente e, na sequência, você inclui os produtos e o pagamento (à vista ou boleto); o pedido é lançado com este aluguel{delivered ? ' e o frete' : ''} e a NF-e é emitida na hora.</div>}
           {can('pos.operate') && <div>• <b>Lançar no caixa</b> — o caixa abre com o aluguel{delivered ? ', o frete' : ''} e o cliente; bipe os picolés, receba tudo junto (NFC-e dos produtos; aluguel e frete fora da nota) e o termo sai ao finalizar.</div>}
         </div>
       )}
-      <p className="text-xs text-slate-500">Só o aluguel (sem venda): depois de registrar, abre o <b>carregamento de picolés</b> do estoque central para o {cart.code}.</p>
+      <p className="text-xs text-slate-500">O carrinho não guarda estoque: os picolés vão <b>vendidos ao locatário</b> junto com o aluguel. Use <b>Só registrar o aluguel</b> apenas para locação sem produtos.</p>
       {handoffErr && <Alert>{handoffErr}</Alert>}
       {toOrder.error && <Alert>{errorMessage(toOrder.error)}</Alert>}
       <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-3">
         <button type="button" className="btn-secondary" onClick={onDone}>Cancelar</button>
         <button className={can('pos.operate') ? 'btn-secondary' : 'btn-primary'} disabled={m.isPending}>{m.isPending ? 'Salvando…' : 'Só registrar o aluguel'}</button>
         {can('pos.operate') && <button type="button" className={can('wholesale.manage') ? 'btn-secondary' : 'btn-primary'} onClick={toPos}><ShoppingCart className="h-4 w-4" /> Lançar no caixa</button>}
-        {can('wholesale.manage') && <button type="button" className="btn-primary" disabled={toOrder.isPending} onClick={() => { setHandoffErr(null); toOrder.mutate(); }}><FileText className="h-4 w-4" /> {toOrder.isPending ? 'Cadastrando cliente…' : 'Lançar pedido e faturar (NF-e)'}</button>}
+        {can('wholesale.manage') && <button type="button" className="btn-primary" disabled={toOrder.isPending} onClick={() => { setHandoffErr(null); toOrder.mutate(); }}><FileText className="h-4 w-4" /> {toOrder.isPending ? 'Cadastrando cliente…' : 'Adicionar produtos e faturar (NF-e)'}</button>}
       </div>
     </form>
   );
@@ -270,7 +269,7 @@ function ReturnForm({ cart, onDone }: { cart: Cart; onDone: () => void }) {
         <div className="text-slate-600">Retirado em {formatDate(r.started_on)}{r.expected_return && ` · previsto para ${formatDate(r.expected_return)}`}{r.amount && ` · ${formatMoney(r.amount)}${r.billing_period ? ` (${BILLING[r.billing_period]?.toLowerCase()})` : ''}`}</div>
       </div>
       {Number(cart.stock_qty) > 0 && (
-        <Alert kind="warning">O carrinho ainda tem <strong>{formatQty(cart.stock_qty)}</strong> unidade(s) em estoque. Depois da devolução, transfira as sobras para o estoque central ou registre as perdas/vendas em <Link className="underline" to={`/carrinhos/${cart.id}`}>Ver estoque</Link>.</Alert>
+        <Alert kind="warning">Ficaram <strong>{formatQty(cart.stock_qty)}</strong> unidade(s) registradas neste carrinho. Carrinho não guarda estoque: <Link className="underline" to={`/carrinhos/${cart.id}`}>devolva ao estoque central</Link>.</Alert>
       )}
       <Field label="Data da devolução *"><input className="input" type="date" required min={r.started_on} value={returnedOn} onChange={(e) => setReturnedOn(e.target.value)} /></Field>
       <Field label="Observações da devolução" hint="Ex.: avarias, pendências."><textarea className="input" rows={2} maxLength={500} value={returnNotes} onChange={(e) => setNotes(e.target.value)} /></Field>
@@ -343,7 +342,7 @@ function EditCart({ cart, onDone }: { cart?: Cart; onDone: () => void }) {
   );
 }
 
-type Dialog = { kind: 'rent' | 'return' | 'history' | 'edit'; cart: Cart } | { kind: 'new' } | null;
+type Dialog = { kind: 'rent' | 'return' | 'history' | 'edit'; cart: Cart } | { kind: 'order'; cart: Cart; prefill: WholesalePrefill } | { kind: 'sale'; cart: Cart; saleId: string } | { kind: 'new' } | null;
 
 /** Cancelar reserva futura (com motivo). */
 function CancelReservation({ u, onDone }: { u: Upcoming; onDone: () => void }) {
@@ -380,6 +379,8 @@ function AvailabilityStrip({ day, onPick }: { day: string; onPick: (d: string) =
 
 export function CartsPage() {
   const { can } = useAuth();
+  const qc = useQueryClient();
+  const navigate = useNavigate();
   const manage = can('freezers.manage');
   const rent = can('carts.rent');
   const q = useCarts();
@@ -395,7 +396,7 @@ export function CartsPage() {
   const off = carts.filter((c) => c.status !== 'operando');
   const late = carts.filter((c) => c.open_rental?.expected_return && c.open_rental.expected_return < today);
   const close = () => setDialog(null);
-  const titles = { rent: 'Alugar', return: 'Devolução', history: 'Histórico de aluguéis', edit: 'Editar' } as const;
+  const titles = { rent: 'Alugar', return: 'Devolução', history: 'Histórico de aluguéis', edit: 'Editar', order: 'Aluguel com produtos — pedido e NF-e', sale: 'Pedido faturado' } as const;
 
   return (
     <>
@@ -454,12 +455,11 @@ export function CartsPage() {
                     {c.upcoming.length > 4 && <div className="text-slate-400">+{c.upcoming.length - 4}</div>}
                   </div>
                 )}
-                <div className="mt-2 text-xs text-slate-500">Estoque no carrinho: <strong className="text-ink-900">{formatQty(c.stock_qty)}</strong> un.</div>
+                {Number(c.stock_qty) > 0 && <div className="mt-2 rounded-md bg-amber-50 p-1.5 text-xs text-amber-800">Ficaram <strong>{formatQty(c.stock_qty)}</strong> un. neste carrinho (carrinho não guarda estoque): <Link className="underline" to={`/carrinhos/${c.id}`}>devolver ao estoque central</Link>.</div>}
               </div>
               <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-100 pt-3">
                 {rent && c.status === 'operando' && !onDay && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'rent', cart: c })}><KeyRound className="h-3.5 w-3.5" /> Alugar{day !== today ? ` ${formatDate(day).slice(0, 5)}` : ''}</button>}
                 {rent && r && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'return', cart: c })}><Undo2 className="h-3.5 w-3.5" /> Devolução</button>}
-                <Link className="btn-secondary px-2.5 py-1.5 text-xs" to={`/carrinhos/${c.id}`}><Boxes className="h-3.5 w-3.5" /> Estoque</Link>
                 <button className="btn-ghost px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'history', cart: c })}><History className="h-3.5 w-3.5" /> {c.rentals_count}</button>
                 {manage && <button className="btn-ghost px-2.5 py-1.5 text-xs" title="Editar" onClick={() => setDialog({ kind: 'edit', cart: c })}><Pencil className="h-3.5 w-3.5" /></button>}
               </div>
@@ -471,8 +471,12 @@ export function CartsPage() {
         open={!!dialog}
         title={dialog?.kind === 'new' ? 'Novo carrinho' : dialog ? `${titles[dialog.kind]} · ${dialog.cart.code}` : ''}
         onClose={close}
+        size={dialog?.kind === 'order' || dialog?.kind === 'sale' ? 'xl' : undefined}
+        dismissible={dialog?.kind !== 'order'}
       >
-        {dialog?.kind === 'rent' && <RentForm cart={dialog.cart} date={day} onDone={close} />}
+        {dialog?.kind === 'rent' && <RentForm cart={dialog.cart} date={day} onDone={close} onOrder={(prefill) => setDialog({ kind: 'order', cart: dialog.cart, prefill })} />}
+        {dialog?.kind === 'order' && <SaleForm prefill={dialog.prefill} onDone={(saleId) => { invalidate(qc); setDialog({ kind: 'sale', cart: dialog.cart, saleId }); }} />}
+        {dialog?.kind === 'sale' && <SaleView id={dialog.saleId} onOpen={(saleId) => setDialog({ kind: 'sale', cart: dialog.cart, saleId })} onEdit={() => navigate('/vendas-clientes')} />}
         {dialog?.kind === 'return' && <ReturnForm cart={dialog.cart} onDone={close} />}
         {dialog?.kind === 'history' && <HistoryView cart={dialog.cart} />}
         {dialog?.kind === 'edit' && <EditCart cart={dialog.cart} onDone={close} />}

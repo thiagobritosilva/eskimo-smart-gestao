@@ -187,7 +187,7 @@ function Sales({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 // ------------------------------------------------------------------ detalhe
-function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) => void; onOpen: (id: string) => void }) {
+export function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) => void; onOpen: (id: string) => void }) {
   const qc = useQueryClient();
   const isOwner = useIsOwner();
   const q = useQuery({ queryKey: ['wholesale', 'sale', id], queryFn: () => api.get<SaleDetail>(`/wholesale/sales/${id}`) });
@@ -299,7 +299,7 @@ function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) 
 
 // ------------------------------------------------------------------ nova venda
 interface Line { productId: string; quantity: string; unitPrice: string }
-function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => void; edit?: SaleDetail; prefill?: WholesalePrefill }) {
+export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => void; edit?: SaleDetail; prefill?: WholesalePrefill }) {
   const centralMain = !!useStockMode().data?.centralMain;
   // alteração: começa com os dados da venda original
   const fromDec = (v: string) => (Number(v) ? String(Number(v)).replace('.', ',') : '');
