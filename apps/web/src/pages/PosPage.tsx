@@ -952,6 +952,10 @@ function OpenRegistersList({ currentId, onPick }: { currentId: string; onPick: (
               </div>
               <div className="flex gap-2">
                 {mine && t.id !== currentId && <button className="btn-primary py-1 text-xs" onClick={() => onPick(t.id)}>Ir para o meu caixa</button>}
+                {owner && !mine && t.id !== currentId && (
+                  <button className="btn-primary py-1 text-xs" title={`Vender no caixa de ${t.open_session!.opened_by} (proprietário)`}
+                    onClick={() => { sessionStorage.setItem(`esg:owner-sells:${t.open_session!.id}`, '1'); onPick(t.id); }}>Lançar venda aqui</button>
+                )}
                 {canWatch && <Link className="btn-secondary py-1 text-xs" to={`/financeiro?aba=caixa&acompanhar=${t.open_session!.id}`}>Acompanhar</Link>}
               </div>
             </li>

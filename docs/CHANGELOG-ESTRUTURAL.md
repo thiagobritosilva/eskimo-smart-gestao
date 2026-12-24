@@ -1428,3 +1428,5 @@ com impacto e estratégia de preservação de dados.
   `pos.sale` leva `ownerInOtherSession` (sessão e quem abriu). Dinheiro recebido vai para a gaveta desse caixa e é conferido no
   fechamento do operador.
 - **Testes:** `zz-proprietario-no-caixa.test.ts`.
+- Lista "Caixas abertos agora": para o proprietário, botão **"Lançar venda aqui"** em cada caixa aberto por outra pessoa
+  (com 2+ caixas abertos, escolhe em qual vender, sem precisar trocar o caixa deste computador antes).
