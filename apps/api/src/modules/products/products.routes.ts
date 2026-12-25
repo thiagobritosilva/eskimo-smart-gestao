@@ -1,3 +1,4 @@
+import { inventorySheetXlsx } from './inventory-sheet.js';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { actorOf } from '../../lib/actor.js';
@@ -61,6 +62,16 @@ export async function productsRoutes(app: FastifyInstance) {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);
     const b = parse(z.object({ name: z.string().trim().min(2).max(60), isActive: z.boolean() }), req.body);
     return svc.upsertCategory(id, b.name, b.isActive, auditCtx(req));
+  });
+
+  // planilha de inventário (contagem física) com os mesmos filtros da tela
+  app.get('/products/inventory-sheet.xlsx', { preHandler: requirePermission('products.view') }, async (req, reply) => {
+    const q = parse(z.object({ search: z.string().trim().max(80).optional(), categoryId: uuidSchema.optional(), status: z.enum(['ativos', 'inativos', 'todos']).default('ativos') }), req.query);
+    const buf = await inventorySheetXlsx(q, cost(req), req.auth?.name ?? 'usuário');
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', `attachment; filename="inventario-estoque-${day}.xlsx"`);
+    return reply.send(buf);
   });
 
   app.get('/products', { preHandler: requirePermission('products.view') }, async (req) => {

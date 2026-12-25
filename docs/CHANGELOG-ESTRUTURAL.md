@@ -1430,3 +1430,13 @@ com impacto e estratégia de preservação de dados.
 - **Testes:** `zz-proprietario-no-caixa.test.ts`.
 - Lista "Caixas abertos agora": para o proprietário, botão **"Lançar venda aqui"** em cada caixa aberto por outra pessoa
   (com 2+ caixas abertos, escolhe em qual vender, sem precisar trocar o caixa deste computador antes).
+
+## Planilha de inventário (2026-12-25)
+- Estoque e produtos › Produtos e saldos: botão **"Planilha de inventário"** (Excel), com os mesmos filtros da tela (busca,
+  categoria, ativos/inativos/todos). `GET /api/products/inventory-sheet.xlsx` (permissão `products.view`).
+- Colunas: código, cód. barras, produto, categoria, un., **estoque do sistema** (todos os locais, na hora da geração), preço,
+  custo médio, margem — como na tela — + **CONTAGEM** (em branco, destacada) e **Diferença** (fórmula contagem − sistema),
+  valor em estoque e diferença em R$ (custo), observação; totais e linha "Contado por / Conferido por / Data".
+- Custo, margem e valores só saem para quem tem `products.view_cost`. Impressão: paisagem, cabeçalho repetido, numeração.
+- A planilha só serve para contar: correções continuam em Estoque › Corrigir (com motivo e histórico).
+- **Testes:** `zz-planilha-inventario.test.ts`.

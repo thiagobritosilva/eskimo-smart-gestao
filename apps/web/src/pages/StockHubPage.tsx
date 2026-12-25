@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, ChevronDown, ClipboardList, ChevronRight, FileCheck2, FileCode2, FileText, FileUp, Minus, MoreHorizontal, Pencil, Plus, Scale, Tag, Tags } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, ClipboardList, ChevronRight, FileCheck2, FileCode2, FileText, FileUp, Minus, MoreHorizontal, Pencil, Plus, Scale, Tag, Tags, FileSpreadsheet } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth, useIsOwner } from '../lib/auth';
@@ -344,7 +344,7 @@ function ProductsTab({ setDialog, initialSearch }: { setDialog: (d: Dialog) => v
   return (
     <>
       {can('stock.adjust') && <CentralPendingBanner onOpen={() => setDialog({ kind: 'centralZero' })} />}
-      <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_200px_150px]">
+      <div className="mb-3 grid gap-2 sm:grid-cols-[1fr_200px_150px_auto]">
         <input className="input" placeholder="Buscar por nome, código ou código de barras" value={search} onChange={(e) => setSearch(e.target.value)} />
         <select className="input" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
           <option value="">Todas as categorias</option>
@@ -353,6 +353,10 @@ function ProductsTab({ setDialog, initialSearch }: { setDialog: (d: Dialog) => v
         <select className="input" value={status} onChange={(e) => setStatus(e.target.value)}>
           <option value="ativos">Ativos</option><option value="inativos">Inativos</option><option value="todos">Todos</option>
         </select>
+        <a className="btn-secondary whitespace-nowrap text-emerald-700" href={`/api/products/inventory-sheet.xlsx${qs({ status, categoryId, search })}`} download
+          title="Baixa a planilha (Excel) para a contagem física, com todos os itens do filtro atual: estoque do sistema, preço, custo e margem + coluna para a contagem e a diferença calculada">
+          <FileSpreadsheet className="h-4 w-4" /> Planilha de inventário
+        </a>
       </div>
       {products.isLoading ? <Spinner /> : !products.data?.length ? (
         <div className="card px-6 py-10 text-center text-sm text-slate-500">Nenhum produto encontrado.</div>
