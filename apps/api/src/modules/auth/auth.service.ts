@@ -17,6 +17,8 @@ export interface AuthUser {
   permissions: string[];
   mustChangePassword: boolean;
   sessionId: string;
+  /** presente quando a requisição veio de um token de API (somente leitura) */
+  apiToken?: { id: string; name: string; scope: 'proprietario' | 'limitado' };
 }
 
 interface UserRow {

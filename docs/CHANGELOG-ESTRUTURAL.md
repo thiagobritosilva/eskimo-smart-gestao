@@ -1440,3 +1440,13 @@ com impacto e estratégia de preservação de dados.
 - Custo, margem e valores só saem para quem tem `products.view_cost`. Impressão: paisagem, cabeçalho repetido, numeração.
 - A planilha só serve para contar: correções continuam em Estoque › Corrigir (com motivo e histórico).
 - **Testes:** `zz-planilha-inventario.test.ts`.
+
+## Tokens de API para leitura externa (2026-12-25, migração 0081)
+- **0081:** `api_tokens` (nome, escopo `proprietario`/`limitado`, permissões, `token_hash` SHA-256, prefixo, validade, último
+  uso/IP, contagem, revogação com motivo e responsável). O valor do token nunca é guardado nem registrado.
+- `Authorization: Bearer esk_…` no `onRequest`: só GET/HEAD; rotas de login, tokens, IA, configurações, convites, usuários,
+  auditoria e visão fiscal bloqueadas para qualquer token. Token limitado = permissões de leitura escolhidas ∩ permissões atuais
+  do criador; token de proprietário invalida se o criador deixar de ser proprietário ou for desativado.
+- Rotas: `GET/POST /api/api-tokens`, `POST /api/api-tokens/:id/revoke` (proprietário), `GET /api/token-info`.
+- Tela: Configurações › Tokens de API (criar, ver uma única vez, copiar, revogar; último uso, IP e usos). Doc: `docs/API-LEITURA.md`.
+- **Testes:** `zz-api-tokens.test.ts`.

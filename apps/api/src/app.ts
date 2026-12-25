@@ -21,6 +21,8 @@ import { financeRoutes } from './modules/finance/finance.routes.js';
 import { purchasesRoutes } from './modules/purchases/purchases.routes.js';
 import { salesAnalysisRoutes } from './modules/sales-analysis/sales-analysis.routes.js';
 import { aiRoutes } from './modules/ai/ai.routes.js';
+import { apiTokensRoutes } from './modules/api-tokens/api-tokens.routes.js';
+import { authenticateApiToken, BLOCKED_FOR_TOKENS, TOKEN_PREFIX } from './modules/api-tokens/api-tokens.service.js';
 import { pdvRoutes } from './modules/pdv/pdv.routes.js';
 import { alertsRoutes } from './modules/alerts/alerts.routes.js';
 import { reportsRoutes } from './modules/reports/reports.routes.js';
@@ -82,6 +84,18 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (MUTATING.has(req.method) && req.url.startsWith('/api/')) {
       const origin = req.headers.origin;
       if (origin && origin !== allowedOrigin) throw Errors.forbidden('Origem da requisição não permitida.');
+    }
+    // token de API (leitura externa): Authorization: Bearer esk_… — só GET/HEAD, nunca as rotas de login/tokens/configurações
+    const authz = req.headers.authorization;
+    const apiKey = authz?.startsWith('Bearer ') ? authz.slice(7).trim() : undefined;
+    if (apiKey && req.url.startsWith('/api/')) {
+      if (!apiKey.startsWith(TOKEN_PREFIX)) throw Errors.unauthorized('Token de API inválido.');
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw Errors.forbidden('Token de API é somente leitura (apenas GET).');
+      const path = req.url.split('?')[0]!;
+      if (BLOCKED_FOR_TOKENS.some((b) => path === b || path.startsWith(`${b}/`))) throw Errors.forbidden('Esta rota não está disponível para token de API.');
+      req.auth = await authenticateApiToken(apiKey, req.ip);
+      if (!req.auth) throw Errors.unauthorized('Token de API inválido, expirado ou revogado.');
+      return;
     }
     const token = req.cookies[e.SESSION_COOKIE_NAME];
     req.auth = token ? await authenticate(token) : null;
@@ -156,6 +170,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       await api.register(pdvRoutes);
       await api.register(salesAnalysisRoutes);
       await api.register(aiRoutes);
+      await api.register(apiTokensRoutes);
     },
     { prefix: '/api' },
   );

@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { FiscalSettings } from '../components/fiscal-settings';
+import { ApiTokens } from '../components/api-tokens';
 import { useIsOwner } from '../lib/auth';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../lib/api';
@@ -67,6 +68,7 @@ export function SettingsPage() {
           <button className="btn-primary" disabled={saveSession.isPending}>Salvar</button>
         </form>
         {owner && <FiscalSettings />}
+        {owner && <ApiTokens />}
       </div>
     </>
   );
