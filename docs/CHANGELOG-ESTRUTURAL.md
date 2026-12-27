@@ -1450,3 +1450,15 @@ com impacto e estratégia de preservação de dados.
 - Rotas: `GET/POST /api/api-tokens`, `POST /api/api-tokens/:id/revoke` (proprietário), `GET /api/token-info`.
 - Tela: Configurações › Tokens de API (criar, ver uma única vez, copiar, revogar; último uso, IP e usos). Doc: `docs/API-LEITURA.md`.
 - **Testes:** `zz-api-tokens.test.ts`.
+
+## Livro caixa (2026-12-27, sem migração)
+- Financeiro › **Livro caixa**: entradas e saídas de dinheiro em ordem cronológica, a partir do razão imutável
+  (`financial_transactions`), com saldo anterior, saldo após cada lançamento, totais do período e saldo final. Filtro por conta
+  ou consolidado (no consolidado, transferências/sangrias/suprimentos internos ficam de fora — se anulam). Saldo inicial da conta
+  entra como linha na data de abertura. Estornos aparecem como lançamentos próprios (original fica marcado "estornado"), com a
+  categoria do original.
+- Visões "lançamento a lançamento" e "resumo por dia"; Excel (`GET /api/finance/cash-book.xlsx`, com cabeçalho da empresa, totais
+  e linha de assinaturas) e impressão. `GET /api/finance/cash-book` (finance.view). Limite de 5.000 linhas por consulta (avisa).
+- Botões "Lançar entrada" / "Lançar saída" (finance.manage) reaproveitam `POST /finance/titles` com `settleNow` (categoria,
+  conta, forma, documento, contraparte; idempotente). Correção só por estorno (proprietário), com motivo.
+- **Testes:** `zz-livro-caixa.test.ts` (saldo acumulado, estorno, transferência, saldo negativo, Excel, permissão).

@@ -3,10 +3,12 @@ import { z } from 'zod';
 import { listOrders } from '../pos/orders.service.js';
 import { getPool } from '../../db/pool.js';
 import { actorOf } from '../../lib/actor.js';
+import { Errors } from '../../lib/errors.js';
 import { requireOwner, requirePermission } from '../../lib/http.js';
 import { addDays, todaySP } from '../../lib/money.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as reports from './finance.reports.js';
+import { cashBook, cashBookXlsx } from './cash-book.js';
 import * as svc from './finance.service.js';
 import * as recurring from './recurring.service.js';
 import * as recurringImport from './recurring.import.js';
@@ -245,6 +247,23 @@ export async function financeRoutes(app: FastifyInstance) {
   // ----- Relatórios -----
   // pedidos (pré-venda) abertos: previsão de entrada — não são títulos (recebe-se passando o pedido no caixa)
   app.get('/finance/order-forecast', { preHandler: view }, async () => listOrders('aberto'));
+  // ----- Livro caixa (entradas e saídas com saldo acumulado) -----
+  const bookQuery = (q: unknown) => {
+    const today = todaySP();
+    const r = parse(z.object({ from: date.default(`${today.slice(0, 7)}-01`), to: date.default(today), accountId: uuidSchema.optional() }), q);
+    if (r.from > r.to) throw Errors.badRequest('A data inicial deve ser anterior à final.');
+    return r;
+  };
+  app.get('/finance/cash-book', { preHandler: view }, async (req) => cashBook(bookQuery(req.query)));
+  app.get('/finance/cash-book.xlsx', { preHandler: view }, async (req, reply) => {
+    const q = bookQuery(req.query);
+    const c = (await getPool().query<{ value: { legalName?: string | null; tradeName?: string | null; document?: string | null } }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
+    const { buffer } = await cashBookXlsx(q, { name: c.legalName ?? c.tradeName ?? null, document: c.document ?? null }, req.auth?.name ?? null);
+    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('Content-Disposition', `attachment; filename="livro-caixa-${q.from}-a-${q.to}.xlsx"`);
+    return reply.send(buffer);
+  });
+
   app.get('/finance/cash-flow', { preHandler: view }, async (req) => {
     const today = todaySP();
     const q = parse(
