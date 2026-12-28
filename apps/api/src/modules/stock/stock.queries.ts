@@ -6,7 +6,7 @@ export const COST_FIELDS = new Set([
   'margin_percent', 'line_cost',
   // compras
   'goods_estimate', 'total_estimate', 'total_purchased', 'received_amount', 'last_unit_price', 'reference_cost',
-  'line_total', 'unit_price', 'line_amount', 'unit_cost_final', 'est_freight', 'est_discount',
+  'line_total', 'unit_price', 'line_amount', 'unit_cost_final', 'est_freight', 'est_discount', 'order_unit_cost',
   // valores financeiros sensíveis (só para quem vê custos: proprietário/gerente/financeiro)
   'sale_value', 'invoice_amount', 'goods_amount', 'freight', 'other_costs', 'discount', 'freight_alloc', 'other_alloc', 'discount_alloc',
 ]);

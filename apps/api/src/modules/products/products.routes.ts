@@ -120,6 +120,13 @@ export async function productsRoutes(app: FastifyInstance) {
       reason: z.string().trim().min(10, 'Explique o motivo (mínimo 10 caracteres).').max(300) }).strict(), req.body);
     return svc.correctAvgCost(actorOf(req), id, b.avgCost, b.reason, auditCtx(req));
   });
+  app.post('/products/box-size', { preHandler: requirePermission('products.manage') }, async (req) => {
+    const b = parse(z.object({
+      productIds: z.array(uuidSchema).min(1, 'Selecione ao menos um produto.').max(2000),
+      qtyPerBox: z.string().regex(/^\d{1,9}(\.\d{1,3})?$/, 'Unidades por caixa inválidas.').refine((v) => Number(v) > 0, 'Unidades por caixa deve ser maior que zero.').nullable(),
+    }), req.body);
+    return svc.setBoxSizeBulk(b.productIds, b.qtyPerBox, req.auth!.id, auditCtx(req));
+  });
   app.patch('/products/:id', { preHandler: requirePermission('products.manage') }, async (req) => {
     const { id } = parse(z.object({ id: uuidSchema }), req.params);
     const body = parse(productSchema.partial().strict(), req.body);

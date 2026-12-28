@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, PackageCheck, Pencil, RotateCcw, Send, XCircle } from 'lucide-react';
+import { ArrowLeft, PackageCheck, Pencil, Printer, RotateCcw, Send, XCircle } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -11,6 +11,7 @@ import { formatDocument, ORDER_STATUS, type OrderDetail, type OrderLine } from '
 import { invalidateStock, locationLabel, useLedgerLocations } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { OrderForm } from './PurchasesPage';
+import { OrderPrint, orderedQty, unitsHint } from '../components/order-print';
 
 /** Centavos a partir de quantidade × preço (mesmo critério da API: arredondamento meio para cima). */
 function lineCents(qty: string, price: string): number {
@@ -97,7 +98,7 @@ function ReceiveForm({ order, onDone }: { order: OrderDetail; onDone: () => void
               <label className="flex items-center gap-2 text-sm font-medium">
                 <input type="checkbox" checked={r.include} onChange={(e) => upd(r.line.id, { include: e.target.checked })} />
                 {r.line.product_name}
-                <span className="text-xs font-normal text-slate-500">· pedido {formatQty(r.line.quantity)} · falta {formatQty(r.line.remaining_qty, r.line.unit_code)}</span>
+                <span className="text-xs font-normal text-slate-500">· pedido {orderedQty(r.line)}{unitsHint(r.line) && ` = ${unitsHint(r.line)}`} · falta {formatQty(r.line.remaining_qty, r.line.unit_code)} (lance em unidades)</span>
               </label>
               {r.include && (
                 <div className="mt-2 grid gap-2 sm:grid-cols-4">
@@ -187,6 +188,8 @@ export function PurchaseOrderPage() {
 
   return (
     <>
+      <OrderPrint order={o} />
+      <div className="print:hidden">
       <Link to="/compras" className="mb-3 inline-flex items-center gap-1 text-sm text-slate-500 hover:text-ink-900"><ArrowLeft className="h-4 w-4" /> Compras</Link>
       <PageHeader
         title={`Pedido nº ${o.number}`}
@@ -196,6 +199,7 @@ export function PurchaseOrderPage() {
             <span className={clsx('badge self-center px-3 py-1', ORDER_STATUS[o.status].cls)}>{ORDER_STATUS[o.status].label}</span>
             {receivable && <button className="btn-primary" onClick={() => setDialog('receive')}><PackageCheck className="h-4 w-4" /> Receber nota</button>}
             {manage && o.status === 'rascunho' && <button className="btn-secondary" onClick={() => send.mutate()}><Send className="h-4 w-4" /> Marcar como enviado</button>}
+            <button className="btn-secondary" onClick={() => window.print()}><Printer className="h-4 w-4" /> Imprimir pedido</button>
             {editable && <button className="btn-secondary" onClick={() => setDialog('edit')}><Pencil className="h-4 w-4" /> Editar</button>}
             {manage && !['cancelado', 'recebido'].includes(o.status) && <button className="btn-ghost text-red-600" onClick={() => setDialog('cancel')}><XCircle className="h-4 w-4" /> Cancelar</button>}
           </>
@@ -209,10 +213,10 @@ export function PurchaseOrderPage() {
             {o.lines.map((l) => (
               <tr key={l.id}>
                 <td className="td"><div className="font-medium">{l.product_name}</div><div className="font-mono text-xs text-slate-500">{l.internal_code}</div></td>
-                <td className="td text-right tabular-nums">{formatQty(l.quantity, l.unit_code)}</td>
+                <td className="td text-right tabular-nums"><div className="font-semibold">{orderedQty(l)}</div>{unitsHint(l) && <div className="text-xs text-slate-500">{unitsHint(l)}</div>}</td>
                 <td className="td text-right tabular-nums text-emerald-700">{formatQty(l.received_qty)}</td>
                 <td className={clsx('td text-right tabular-nums', Number(l.remaining_qty) > 0 && 'font-semibold')}>{formatQty(l.remaining_qty)}</td>
-                {canCost && <td className="td text-right tabular-nums">{formatMoneyOrDash(l.unit_cost)}</td>}
+                {canCost && <td className="td text-right tabular-nums">{l.order_unit === 'CX' && l.order_unit_cost ? <><div>{formatMoney(l.order_unit_cost)}/cx</div><div className="text-xs text-slate-500">{formatMoneyOrDash(l.unit_cost)}/un</div></> : formatMoneyOrDash(l.unit_cost)}</td>}
                 {canCost && <td className="td text-right tabular-nums">{formatMoneyOrDash(l.line_total)}</td>}
               </tr>
             ))}
@@ -246,12 +250,15 @@ export function PurchaseOrderPage() {
         </div>
       )}
 
+      </div>
       <Modal open={dialog === 'receive'} title={`Receber nota — pedido nº ${o.number}`} onClose={() => setDialog(null)} size="lg">{dialog === 'receive' && <ReceiveForm order={o} onDone={() => setDialog(null)} />}</Modal>
       <Modal open={dialog === 'edit'} title={`Editar pedido nº ${o.number}`} onClose={() => setDialog(null)} size="lg">
         {dialog === 'edit' && (
           <OrderForm
             orderId={o.id}
-            initial={{ supplierId: o.supplier_id, expectedDate: o.expected_date ?? '', estFreight: fromDecimal(o.est_freight ?? null), estDiscount: fromDecimal(o.est_discount ?? null), paymentTerms: o.payment_terms ?? '', notes: o.notes ?? '', lines: o.lines.map((l) => ({ productId: l.product_id, quantity: fromDecimal(l.quantity), unitCost: fromDecimal(l.unit_cost ?? '0') })) }}
+            initial={{ supplierId: o.supplier_id, expectedDate: o.expected_date ?? '', estFreight: fromDecimal(o.est_freight ?? null), estDiscount: fromDecimal(o.est_discount ?? null), paymentTerms: o.payment_terms ?? '', notes: o.notes ?? '', orderUnit: o.order_unit, lines: o.lines.map((l) => (l.order_unit === 'CX'
+              ? { productId: l.product_id, orderUnit: 'CX' as const, quantity: fromDecimal(l.order_qty), unitsPerBox: fromDecimal(l.units_per_box), unitCost: fromDecimal(l.order_unit_cost ?? '0') }
+              : { productId: l.product_id, orderUnit: 'UN' as const, quantity: fromDecimal(l.quantity), unitCost: fromDecimal(l.unit_cost ?? '0') })) }}
             onDone={() => setDialog(null)}
           />
         )}

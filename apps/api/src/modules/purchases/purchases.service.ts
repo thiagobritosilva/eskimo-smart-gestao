@@ -133,7 +133,21 @@ export async function updateSupplier(actor: Actor, id: string, input: Partial<Su
 // =====================================================================
 // Pedidos de compra
 // =====================================================================
-export interface OrderLineInput { productId: string; quantity: string; unitCost: string }
+/** Linha do pedido. Em CX: quantity = nº de caixas e unitCost = preço da caixa; o servidor converte para unidades do produto. */
+export interface OrderLineInput { productId: string; quantity: string; unitCost: string; orderUnit?: 'UN' | 'CX' | null; unitsPerBox?: string | null; saveBoxSize?: boolean | null }
+interface StoredLine { productId: string; quantity: string; unitCost: string; orderUnit: 'UN' | 'CX'; unitsPerBox: string | null; orderQty: string | null; orderUnitCost: string | null; saveBoxSize: boolean }
+
+/** Converte caixas em unidades (estoque e recebimento seguem em unidades do produto). */
+function toStored(l: OrderLineInput): StoredLine {
+  if (l.orderUnit !== 'CX') return { productId: l.productId, quantity: l.quantity, unitCost: l.unitCost, orderUnit: 'UN', unitsPerBox: null, orderQty: null, orderUnitCost: null, saveBoxSize: false };
+  const upb = Number(l.unitsPerBox);
+  if (!l.unitsPerBox || !(upb > 0)) throw Errors.badRequest('Informe quantas unidades vêm em cada caixa.');
+  const boxes = Number(l.quantity);
+  return {
+    productId: l.productId, quantity: (boxes * upb).toFixed(3), unitCost: (Number(l.unitCost) / upb).toFixed(4),
+    orderUnit: 'CX', unitsPerBox: l.unitsPerBox, orderQty: l.quantity, orderUnitCost: l.unitCost, saveBoxSize: !!l.saveBoxSize,
+  };
+}
 export interface OrderInput {
   supplierId: string;
   orderDate?: string | null;
@@ -143,11 +157,12 @@ export interface OrderInput {
   paymentTerms?: string | null;
   notes?: string | null;
   send?: boolean;
+  orderUnit?: 'UN' | 'CX' | null;
   lines: OrderLineInput[];
   idempotencyKey?: string;
 }
 
-async function validateOrderLines(db: Db, lines: OrderLineInput[]) {
+async function validateOrderLines(db: Db, lines: StoredLine[]) {
   if (!lines.length) throw Errors.badRequest('Inclua ao menos um produto no pedido.');
   const ids = lines.map((l) => l.productId);
   if (new Set(ids).size !== ids.length) throw Errors.badRequest('Produto repetido no pedido. Some as quantidades em uma única linha.');
@@ -160,16 +175,29 @@ async function validateOrderLines(db: Db, lines: OrderLineInput[]) {
   for (const l of lines) {
     const p = byId.get(l.productId)!;
     if (!p.is_active) throw Errors.businessRule(`Produto inativo: ${p.name}.`);
-    if (!p.allows_fraction && !/^\d+(\.0+)?$/.test(l.quantity)) throw Errors.badRequest(`"${p.name}": a unidade não aceita quantidade fracionada.`);
+    if (!p.allows_fraction && !/^\d+(\.0+)?$/.test(l.quantity)) {
+      throw Errors.badRequest(l.orderUnit === 'CX'
+        ? `"${p.name}": ${l.orderQty} cx × ${l.unitsPerBox} un dá ${Number(l.quantity).toLocaleString('pt-BR')} unidades (fracionado). Ajuste as unidades por caixa ou peça em UN.`
+        : `"${p.name}": a unidade não aceita quantidade fracionada.`);
+    }
   }
 }
 
-async function insertLines(db: Db, orderId: string, lines: OrderLineInput[]) {
+async function insertLines(db: Db, actor: Actor, orderId: string, lines: StoredLine[]) {
   for (const [i, l] of lines.entries()) {
     await db.query(
-      'INSERT INTO purchase_order_lines (order_id, line_no, product_id, quantity, unit_cost) VALUES ($1, $2, $3, $4, $5)',
-      [orderId, i + 1, l.productId, l.quantity, l.unitCost],
+      `INSERT INTO purchase_order_lines (order_id, line_no, product_id, quantity, unit_cost, order_unit, units_per_box, order_qty, order_unit_cost)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+      [orderId, i + 1, l.productId, l.quantity, l.unitCost, l.orderUnit, l.unitsPerBox, l.orderQty, l.orderUnitCost],
     );
+    if (l.saveBoxSize && l.unitsPerBox) {
+      need(actor, 'products.manage', 'Somente quem edita produtos pode gravar as unidades por caixa no cadastro.');
+      const before = (await db.query<{ q: string | null }>('SELECT qty_per_box::text AS q FROM products WHERE id = $1', [l.productId])).rows[0]?.q ?? null;
+      if (before === null || Number(before) !== Number(l.unitsPerBox)) {
+        await db.query('UPDATE products SET qty_per_box = $2, updated_at = now() WHERE id = $1', [l.productId, l.unitsPerBox]);
+        await writeAudit(db, actor.audit, { action: 'product.box_size_updated', entity: 'product', entityId: l.productId, before: { qty_per_box: before }, after: { qty_per_box: l.unitsPerBox }, metadata: { source: 'purchase_order', orderId } });
+      }
+    }
   }
 }
 
@@ -183,15 +211,16 @@ export async function createOrder(actor: Actor, input: OrderInput) {
     const sup = await db.query<{ is_active: boolean }>('SELECT is_active FROM suppliers WHERE id = $1', [input.supplierId]);
     if (!sup.rows[0]) throw Errors.badRequest('Fornecedor inexistente.');
     if (!sup.rows[0].is_active) throw Errors.businessRule('Fornecedor inativo.');
-    await validateOrderLines(db, input.lines);
+    const stored = input.lines.map(toStored);
+    await validateOrderLines(db, stored);
     const { rows } = await db.query<{ id: string; number: string }>(
-      `INSERT INTO purchase_orders (supplier_id, order_date, expected_date, status, est_freight, est_discount, payment_terms, notes, idempotency_key, created_by)
-       VALUES ($1, coalesce($2::date, current_date), $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id, number::text`,
+      `INSERT INTO purchase_orders (supplier_id, order_date, expected_date, status, est_freight, est_discount, payment_terms, notes, idempotency_key, created_by, order_unit)
+       VALUES ($1, coalesce($2::date, current_date), $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id, number::text`,
       [input.supplierId, input.orderDate ?? null, input.expectedDate ?? null, input.send ? 'enviado' : 'rascunho',
         input.estFreight || '0', input.estDiscount || '0', input.paymentTerms || null, input.notes || null,
-        input.idempotencyKey ?? null, actor.userId],
+        input.idempotencyKey ?? null, actor.userId, input.orderUnit ?? 'UN'],
     );
-    await insertLines(db, rows[0]!.id, input.lines);
+    await insertLines(db, actor, rows[0]!.id, stored);
     await writeAudit(db, actor.audit, { action: 'purchase.order_created', entity: 'purchase_order', entityId: rows[0]!.id, after: input });
     return { ...rows[0]!, duplicate: false };
   });
@@ -219,7 +248,7 @@ export async function updateOrder(actor: Actor, id: string, input: Partial<Order
       throw Errors.businessRule('Só é possível editar pedidos sem recebimento.');
     }
     const before = await getOrder(id, db);
-    const map: Record<string, string> = { supplierId: 'supplier_id', orderDate: 'order_date', expectedDate: 'expected_date', estFreight: 'est_freight', estDiscount: 'est_discount', paymentTerms: 'payment_terms', notes: 'notes' };
+    const map: Record<string, string> = { supplierId: 'supplier_id', orderDate: 'order_date', expectedDate: 'expected_date', estFreight: 'est_freight', estDiscount: 'est_discount', paymentTerms: 'payment_terms', notes: 'notes', orderUnit: 'order_unit' };
     const sets: string[] = [];
     const values: unknown[] = [id];
     for (const [k, v] of Object.entries(input)) {
@@ -229,12 +258,13 @@ export async function updateOrder(actor: Actor, id: string, input: Partial<Order
     }
     if (sets.length) await db.query(`UPDATE purchase_orders SET ${sets.join(', ')} WHERE id = $1`, values);
     if (input.lines) {
-      await validateOrderLines(db, input.lines);
+      const stored = input.lines.map(toStored);
+      await validateOrderLines(db, stored);
       // Seguro: nenhuma linha deste pedido foi recebida (verificado acima). Linhas de recebimento são a trilha imutável.
       const received = await db.query('SELECT 1 FROM purchase_receipt_lines rl JOIN purchase_order_lines l ON l.id = rl.order_line_id WHERE l.order_id = $1 LIMIT 1', [id]);
       if (received.rowCount) throw Errors.businessRule('O pedido possui histórico de recebimento; crie um novo pedido.');
       await db.query('DELETE FROM purchase_order_lines WHERE order_id = $1', [id]);
-      await insertLines(db, id, input.lines);
+      await insertLines(db, actor, id, stored);
     }
     const after = await getOrder(id, db);
     await writeAudit(db, actor.audit, { action: 'purchase.order_updated', entity: 'purchase_order', entityId: id, before, after });
@@ -294,8 +324,8 @@ export async function listOrders(f: { status?: string; supplierId?: string; sear
   const { rows } = await getPool().query(
     `SELECT o.id, o.number::text, o.status, o.order_date::text, o.expected_date::text, s.id AS supplier_id, s.name AS supplier_name,
             (SELECT count(*)::int FROM purchase_order_lines l WHERE l.order_id = o.id) AS lines_count,
-            (SELECT round(coalesce(sum(l.quantity * l.unit_cost), 0), 2)::text FROM purchase_order_lines l WHERE l.order_id = o.id) AS goods_estimate,
-            (SELECT round(coalesce(sum(l.quantity * l.unit_cost), 0) + o.est_freight - o.est_discount, 2)::text FROM purchase_order_lines l WHERE l.order_id = o.id) AS total_estimate,
+            (SELECT round(coalesce(sum(coalesce(l.order_qty * l.order_unit_cost, l.quantity * l.unit_cost)), 0), 2)::text FROM purchase_order_lines l WHERE l.order_id = o.id) AS goods_estimate,
+            (SELECT round(coalesce(sum(coalesce(l.order_qty * l.order_unit_cost, l.quantity * l.unit_cost)), 0) + o.est_freight - o.est_discount, 2)::text FROM purchase_order_lines l WHERE l.order_id = o.id) AS total_estimate,
             (SELECT CASE WHEN sum(l.quantity) > 0 THEN round(sum(l.received_qty) / sum(l.quantity) * 100) ELSE 0 END::int FROM purchase_order_lines l WHERE l.order_id = o.id) AS received_percent,
             (SELECT coalesce(sum(r.invoice_amount), 0)::text FROM purchase_receipts r WHERE r.order_id = o.id AND r.reversed_at IS NULL) AS received_amount,
             u.name AS created_by_name
@@ -310,8 +340,9 @@ export async function listOrders(f: { status?: string; supplierId?: string; sear
 export async function getOrder(id: string, db: pg.Pool | Db = getPool()) {
   const { rows } = await db.query(
     `SELECT o.id, o.number::text, o.status, o.order_date::text, o.expected_date::text, o.est_freight::text, o.est_discount::text,
-            o.payment_terms, o.notes, o.cancel_reason, o.created_at, u.name AS created_by_name,
-            s.id AS supplier_id, s.name AS supplier_name, s.document AS supplier_document, s.payment_terms AS supplier_payment_terms
+            o.payment_terms, o.notes, o.cancel_reason, o.created_at, u.name AS created_by_name, o.order_unit,
+            s.id AS supplier_id, s.name AS supplier_name, s.document AS supplier_document, s.payment_terms AS supplier_payment_terms,
+            s.phone AS supplier_phone, s.email AS supplier_email
      FROM purchase_orders o JOIN suppliers s ON s.id = o.supplier_id LEFT JOIN users u ON u.id = o.created_by WHERE o.id = $1`,
     [id],
   );
@@ -319,7 +350,8 @@ export async function getOrder(id: string, db: pg.Pool | Db = getPool()) {
   const lines = await db.query(
     `SELECT l.id, l.line_no, l.product_id, p.internal_code, p.name AS product_name, p.unit_code, p.tracks_expiry,
             l.quantity::text, l.unit_cost::text, l.received_qty::text, (l.quantity - l.received_qty)::text AS remaining_qty,
-            round(l.quantity * l.unit_cost, 2)::text AS line_total
+            round(coalesce(l.order_qty * l.order_unit_cost, l.quantity * l.unit_cost), 2)::text AS line_total,
+            l.order_unit, l.units_per_box::text, l.order_qty::text, l.order_unit_cost::text, p.qty_per_box::text AS product_qty_per_box
      FROM purchase_order_lines l JOIN products p ON p.id = l.product_id WHERE l.order_id = $1 ORDER BY l.line_no`,
     [id],
   );

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileCode2, Pencil, Plus, ShoppingCart, Trash2 } from 'lucide-react';
+import { Boxes, FileCode2, Pencil, Plus, ShoppingCart, Trash2 } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -10,6 +10,7 @@ import { formatDocument, ORDER_STATUS, type OrderListItem, type Suggestion, type
 import { ProductPicker, useActiveProducts } from '../components/stock';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { NfeImport } from '../components/nfe-import';
+import { BoxSizeEditor } from '../components/box-size';
 
 type Tab = 'pedidos' | 'notas' | 'fornecedores' | 'sugestao';
 
@@ -65,12 +66,12 @@ function SupplierForm({ supplier, onDone }: { supplier?: Supplier; onDone: () =>
 // =====================================================================
 // Formulário de pedido (novo ou edição)
 // =====================================================================
-export interface DraftLine { key: string; productId: string; quantity: string; unitCost: string }
+export interface DraftLine { key: string; productId: string; quantity: string; unitCost: string; orderUnit?: 'UN' | 'CX'; unitsPerBox?: string; saveBoxSize?: boolean }
 
 export function OrderForm({
   initial, orderId, onDone,
 }: {
-  initial?: { supplierId?: string; expectedDate?: string; estFreight?: string; estDiscount?: string; paymentTerms?: string; notes?: string; lines?: Omit<DraftLine, 'key'>[] };
+  initial?: { supplierId?: string; expectedDate?: string; estFreight?: string; estDiscount?: string; paymentTerms?: string; notes?: string; orderUnit?: 'UN' | 'CX'; lines?: Omit<DraftLine, 'key'>[] };
   orderId?: string;
   onDone: (id?: string) => void;
 }) {
@@ -85,7 +86,27 @@ export function OrderForm({
   const [lines, setLines] = useState<DraftLine[]>(
     (initial?.lines?.length ? initial.lines : [{ productId: '', quantity: '', unitCost: '' }]).map((l) => ({ ...l, key: crypto.randomUUID() })),
   );
+  const { can } = useAuth();
+  const [orderUnit, setOrderUnit] = useState<'UN' | 'CX'>(initial?.orderUnit ?? 'CX');
   const productById = new Map((products.data ?? []).map((p) => [p.id, p]));
+  const unitOf = (l: DraftLine) => l.orderUnit ?? orderUnit;
+  /** troca a linha para CX/UN mantendo o preço coerente (caixa = unitário × unidades por caixa) */
+  const switchUnit = (l: DraftLine, to: 'UN' | 'CX'): Partial<DraftLine> => {
+    const p = productById.get(l.productId);
+    const upb = l.unitsPerBox || fromDecimal(p?.qty_per_box ?? null);
+    const n = Number(toDecimal(upb)) || 0;
+    const cost = Number(toDecimal(l.unitCost)) || 0;
+    const qty = Number(toDecimal(l.quantity)) || 0;
+    if (to === unitOf(l) || !n) return { orderUnit: to, unitsPerBox: upb };
+    // quantidade e preço acompanham a troca (caixas arredondadas para cima)
+    const nq = qty ? (to === 'CX' ? Math.ceil(qty / n) : qty * n) : 0;
+    return {
+      orderUnit: to, unitsPerBox: upb,
+      quantity: nq ? String(nq).replace('.', ',') : l.quantity,
+      unitCost: cost ? fromDecimal((to === 'CX' ? cost * n : cost / n).toFixed(to === 'CX' ? 2 : 4)) : l.unitCost,
+    };
+  };
+  const setAllUnits = (to: 'UN' | 'CX') => { setLines((ls) => ls.map((l) => ({ ...l, ...switchUnit(l, to) }))); setOrderUnit(to); };
   const total = lines.reduce((s, l) => s + (Number(toDecimal(l.quantity)) || 0) * (Number(toDecimal(l.unitCost)) || 0), 0)
     + (Number(toDecimal(f.estFreight)) || 0) - (Number(toDecimal(f.estDiscount)) || 0);
   const m = useMutation({
@@ -93,7 +114,11 @@ export function OrderForm({
       const body = {
         supplierId: f.supplierId, expectedDate: f.expectedDate || null, estFreight: toDecimal(f.estFreight) || null, estDiscount: toDecimal(f.estDiscount) || null,
         paymentTerms: f.paymentTerms || null, notes: f.notes || null,
-        lines: lines.map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity), unitCost: toDecimal(l.unitCost) })),
+        orderUnit,
+        lines: lines.map((l) => {
+          const cx = unitOf(l) === 'CX';
+          return { productId: l.productId, quantity: toDecimal(l.quantity), unitCost: toDecimal(l.unitCost), orderUnit: unitOf(l), unitsPerBox: cx ? toDecimal(l.unitsPerBox ?? '') || null : null, saveBoxSize: cx && !!l.saveBoxSize };
+        }),
       };
       return orderId ? api.patch<{ id: string }>(`/purchase-orders/${orderId}`, body) : api.post<{ id: string }>('/purchase-orders', { ...body, send: f.send, idempotencyKey });
     },
@@ -118,15 +143,47 @@ export function OrderForm({
         </Field>
         <Field label="Previsão de entrega"><input className="input" type="date" value={f.expectedDate} onChange={(e) => setF({ ...f, expectedDate: e.target.value })} /></Field>
       </div>
+      <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm">
+        <span className="font-medium text-slate-700">Pedir em:</span>
+        {(['CX', 'UN'] as const).map((u) => (
+          <button key={u} type="button" onClick={() => setAllUnits(u)} className={clsx('rounded-full px-3 py-1 text-xs font-semibold', orderUnit === u ? 'bg-brand-600 text-white' : 'bg-white text-slate-600 ring-1 ring-slate-200')}>{u === 'CX' ? 'Caixas (CX)' : 'Unidades (UN)'}</button>
+        ))}
+        <span className="text-xs text-slate-500">Vale para todos os itens; dá para trocar item a item. O estoque sempre entra em unidades.</span>
+      </div>
       <div className="space-y-2">
         {lines.map((l, i) => {
           const p = productById.get(l.productId);
+          const cx = unitOf(l) === 'CX';
+          const upb = Number(toDecimal(l.unitsPerBox ?? '')) || 0;
+          const qty = Number(toDecimal(l.quantity)) || 0;
+          const cost = Number(toDecimal(l.unitCost)) || 0;
+          const productUpb = p?.qty_per_box ? Number(p.qty_per_box) : null;
           return (
-            <div key={l.key} className="grid gap-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3 sm:grid-cols-[1fr_110px_130px_auto]">
-              <ProductPicker products={products.data!} value={l.productId} onChange={(id) => update(l.key, { productId: id, unitCost: l.unitCost || fromDecimal(productById.get(id)?.cost_price ?? null) })} />
-              <input className="input" inputMode="decimal" required placeholder={`Qtd.${p ? ` (${p.unit_code})` : ''}`} value={l.quantity} onChange={(e) => update(l.key, { quantity: e.target.value })} aria-label={`Quantidade item ${i + 1}`} />
-              <input className="input" inputMode="decimal" required placeholder="Custo unit. R$" value={l.unitCost} onChange={(e) => update(l.key, { unitCost: e.target.value })} aria-label={`Custo item ${i + 1}`} />
-              <button type="button" className="btn-ghost p-2 text-red-600 disabled:opacity-30" disabled={lines.length === 1} onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} aria-label="Remover"><Trash2 className="h-4 w-4" /></button>
+            <div key={l.key} className="rounded-lg border border-slate-200 bg-slate-50/50 p-3">
+              <div className={clsx('grid gap-2', cx ? 'sm:grid-cols-[1fr_84px_96px_96px_130px_auto]' : 'sm:grid-cols-[1fr_84px_110px_130px_auto]')}>
+                <ProductPicker products={products.data!} value={l.productId} onChange={(id) => {
+                  const np = productById.get(id);
+                  const nUpb = fromDecimal(np?.qty_per_box ?? null);
+                  const base = Number(np?.cost_price ?? 0);
+                  const suggested = base ? (cx && Number(np?.qty_per_box) ? (base * Number(np!.qty_per_box)).toFixed(2) : base.toFixed(4)) : '';
+                  update(l.key, { productId: id, unitsPerBox: nUpb, saveBoxSize: false, unitCost: l.unitCost || (suggested ? fromDecimal(suggested) : '') });
+                }} />
+                <select className="input" aria-label={`Unidade item ${i + 1}`} value={unitOf(l)} onChange={(e) => update(l.key, switchUnit(l, e.target.value as 'UN' | 'CX'))}>
+                  <option value="CX">CX</option><option value="UN">UN</option>
+                </select>
+                <input className="input" inputMode="decimal" required placeholder={cx ? 'Caixas' : `Qtd.${p ? ` (${p.unit_code})` : ''}`} value={l.quantity} onChange={(e) => update(l.key, { quantity: e.target.value })} aria-label={`Quantidade item ${i + 1}`} />
+                {cx && <input className="input" inputMode="decimal" required placeholder="Un/cx" title="Unidades em cada caixa" value={l.unitsPerBox ?? ''} onChange={(e) => update(l.key, { unitsPerBox: e.target.value })} aria-label={`Unidades por caixa item ${i + 1}`} />}
+                <input className="input" inputMode="decimal" required placeholder={cx ? 'Preço da cx R$' : 'Custo unit. R$'} value={l.unitCost} onChange={(e) => update(l.key, { unitCost: e.target.value })} aria-label={`Custo item ${i + 1}`} />
+                <button type="button" className="btn-ghost p-2 text-red-600 disabled:opacity-30" disabled={lines.length === 1} onClick={() => setLines((ls) => ls.filter((x) => x.key !== l.key))} aria-label="Remover"><Trash2 className="h-4 w-4" /></button>
+              </div>
+              {cx && l.productId && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-slate-500">
+                  {upb > 0 ? <span>= <b>{(qty * upb).toLocaleString('pt-BR')} un</b>{cost > 0 && ` · ${formatMoney(cost / upb)} por unidade`}</span> : <span className="text-amber-700">Informe quantas unidades vêm na caixa.</span>}
+                  {upb > 0 && productUpb !== upb && can('products.manage') && (
+                    <label className="flex items-center gap-1"><input type="checkbox" checked={!!l.saveBoxSize} onChange={(e) => update(l.key, { saveBoxSize: e.target.checked })} /> gravar {upb.toLocaleString('pt-BR')} un/cx no cadastro{productUpb ? ` (hoje ${productUpb.toLocaleString('pt-BR')})` : ''}</label>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -283,7 +340,7 @@ function Suggestions() {
     const suppliers = new Set(rows.map((r) => r.last_supplier_id).filter(Boolean));
     setDraft({
       supplierId: suppliers.size === 1 ? [...suppliers][0]! : undefined,
-      lines: rows.map((r) => ({ productId: r.product_id, quantity: fromDecimal(r.suggested_qty), unitCost: fromDecimal(r.reference_cost ?? null) })),
+      lines: rows.map((r) => ({ productId: r.product_id, quantity: fromDecimal(r.suggested_qty), unitCost: fromDecimal(r.reference_cost ?? null), orderUnit: 'UN' as const })),
     });
   };
   return (
@@ -329,10 +386,15 @@ export function PurchasesPage() {
   const TABS: [Tab, string][] = [['pedidos', 'Pedidos'], ['notas', 'Notas recebidas'], ['fornecedores', 'Fornecedores'], ['sugestao', 'Sugestão de compra']];
   const { can } = useAuth();
   const [nfe, setNfe] = useState(params.get('importar') === 'nfe');
+  const [boxes, setBoxes] = useState(false);
   return (
     <>
       <PageHeader title="Compras e fornecedores" subtitle="O recebimento da nota dá entrada no estoque e gera a conta a pagar numa só operação, sem duplicidade."
-        actions={can('purchases.manage') ? <button className="btn-primary" onClick={() => setNfe(true)}><FileCode2 className="h-4 w-4" /> Entrada por NF-e (XML ou PDF)</button> : undefined} />
+        actions={<>
+          {can('products.manage') && <button className="btn-secondary" onClick={() => setBoxes(true)}><Boxes className="h-4 w-4" /> Unidades por caixa</button>}
+          {can('purchases.manage') && <button className="btn-primary" onClick={() => setNfe(true)}><FileCode2 className="h-4 w-4" /> Entrada por NF-e (XML ou PDF)</button>}
+        </>} />
+      <Modal open={boxes} size="lg" title="Unidades por caixa (média)" onClose={() => setBoxes(false)}>{boxes && <BoxSizeEditor onClose={() => setBoxes(false)} />}</Modal>
       <Modal open={nfe} size="xl" title="Entrada de mercadoria pela NF-e" onClose={() => setNfe(false)}>{nfe && <NfeImport onClose={() => setNfe(false)} />}</Modal>
       <div className="mb-5 flex gap-1 overflow-x-auto border-b border-slate-200">
         {TABS.map(([k, label]) => (

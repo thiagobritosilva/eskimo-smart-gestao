@@ -48,6 +48,11 @@ export interface OrderLine {
   received_qty: string;
   remaining_qty: string;
   line_total?: string;
+  order_unit: 'UN' | 'CX';
+  units_per_box: string | null;
+  order_qty: string | null;
+  order_unit_cost?: string | null;
+  product_qty_per_box: string | null;
 }
 
 export interface ReceiptSummary {
@@ -87,6 +92,9 @@ export interface OrderDetail {
   supplier_name: string;
   supplier_document: string | null;
   supplier_payment_terms: string | null;
+  supplier_phone?: string | null;
+  supplier_email?: string | null;
+  order_unit: 'UN' | 'CX';
   lines: OrderLine[];
   receipts: ReceiptSummary[];
 }

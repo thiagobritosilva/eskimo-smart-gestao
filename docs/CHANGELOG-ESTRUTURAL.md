@@ -1462,3 +1462,17 @@ com impacto e estratégia de preservação de dados.
 - Botões "Lançar entrada" / "Lançar saída" (finance.manage) reaproveitam `POST /finance/titles` com `settleNow` (categoria,
   conta, forma, documento, contraparte; idempotente). Correção só por estorno (proprietário), com motivo.
 - **Testes:** `zz-livro-caixa.test.ts` (saldo acumulado, estorno, transferência, saldo negativo, Excel, permissão).
+
+## Pedido de compra em CX ou UN + impressão (2026-12-28, migração 0082)
+- **0082:** `purchase_orders.order_unit` e, em `purchase_order_lines`, `order_unit` (UN/CX), `units_per_box`, `order_qty`,
+  `order_unit_cost`. Estoque e recebimento continuam em unidades do produto (`quantity`/`unit_cost` convertidos); o pedido em
+  caixas guarda o que foi digitado (nº de caixas, preço da caixa, un/cx usado). Caixa que gera unidade fracionada é recusada.
+- Formulário do pedido: "Pedir em: Caixas/Unidades" (padrão CX) para todos os itens, com troca item a item; un/cx vem do cadastro
+  (`products.qty_per_box`) e pode ser ajustado no pedido, com opção de gravar no cadastro (products.manage, auditado). Mostra a
+  equivalência em unidades e o custo por unidade. Pedido gerado pela sugestão de compra entra em UN.
+- **Imprimir pedido**: documento com dados da empresa, fornecedor, condições, itens com quantidade em CX/UN e equivalência em
+  unidades, e linhas de assinatura. **Sem valores em reais** (o preço vem da tabela do fornecedor e pode mudar; a conferência é
+  pela nota). Os custos seguem no sistema para conferência. `order_unit_cost` oculto para quem não vê custos.
+- Compras › **Unidades por caixa**: busca, seleção em massa e aplicação da média (`POST /api/products/box-size`, products.manage,
+  auditado por produto).
+- **Testes:** `zz-pedido-caixa.test.ts`.

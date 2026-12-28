@@ -299,3 +299,19 @@ export async function listUnits() {
   const { rows } = await getPool().query('SELECT code, name, allows_fraction FROM units ORDER BY code');
   return rows;
 }
+
+/** Grava "unidades por caixa" (média) em vários produtos de uma vez. Auditado produto a produto. */
+export async function setBoxSizeBulk(productIds: string[], qtyPerBox: string | null, userId: string, ctx: AuditContext) {
+  return withTransaction(async (db) => {
+    const { rows } = await db.query<{ id: string; name: string; q: string | null }>('SELECT id, name, qty_per_box::text AS q FROM products WHERE id = ANY($1::uuid[]) FOR UPDATE', [productIds]);
+    if (rows.length !== new Set(productIds).size) throw Errors.badRequest('Produto inexistente na seleção.');
+    let changed = 0;
+    for (const r of rows) {
+      if ((r.q === null && qtyPerBox === null) || (r.q !== null && qtyPerBox !== null && Number(r.q) === Number(qtyPerBox))) continue;
+      await db.query('UPDATE products SET qty_per_box = $2 WHERE id = $1', [r.id, qtyPerBox]);
+      await writeAudit(db, { ...ctx, userId }, { action: 'product.box_size_updated', entity: 'product', entityId: r.id, before: { qty_per_box: r.q }, after: { qty_per_box: qtyPerBox }, metadata: { source: 'bulk', name: r.name } });
+      changed += 1;
+    }
+    return { changed, total: rows.length };
+  });
+}

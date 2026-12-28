@@ -35,7 +35,10 @@ const supplierSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
-const orderLine = z.object({ productId: uuidSchema, quantity: decimalSchema(3, 'Quantidade inválida.'), unitCost: unitPrice });
+const orderLine = z.object({
+  productId: uuidSchema, quantity: decimalSchema(3, 'Quantidade inválida.'), unitCost: unitPrice,
+  orderUnit: z.enum(['UN', 'CX']).nullable().optional(), unitsPerBox: decimalSchema(3, 'Unidades por caixa inválidas.').nullable().optional(), saveBoxSize: z.boolean().nullable().optional(),
+});
 const orderSchema = z.object({
   supplierId: uuidSchema,
   orderDate: date.nullable().optional(),
@@ -45,6 +48,7 @@ const orderSchema = z.object({
   paymentTerms: text(200),
   notes: text(500),
   send: z.boolean().optional(),
+  orderUnit: z.enum(['UN', 'CX']).nullable().optional(),
   lines: z.array(orderLine).min(1).max(300),
   idempotencyKey: z.string().min(8).max(100).optional(),
 });
