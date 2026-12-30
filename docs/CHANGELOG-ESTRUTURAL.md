@@ -1476,3 +1476,13 @@ com impacto e estratégia de preservação de dados.
 - Compras › **Unidades por caixa**: busca, seleção em massa e aplicação da média (`POST /api/products/box-size`, products.manage,
   auditado por produto).
 - **Testes:** `zz-pedido-caixa.test.ts`.
+
+## Caixa: aluguel de carrinho pago em partes (2026-12-30, sem migração)
+- No "Alugar carrinho" do caixa, além de **Tudo hoje, junto com a venda**, há **Parte hoje, restante depois** (como em Vendas a
+  clientes): atalhos "50% hoje / 50% na entrega", "Tudo na entrega" e "+ outra data" (até 6 datas), cada uma com valor e forma prevista.
+- `cartRental.remaining[] {dueDate, amount, methodCode}` em `POST /api/pos/sales`. A venda cobra hoje só os produtos + a parte de hoje
+  do aluguel/frete; o aluguel vira **uma** conta a receber (Aluguel de carrinhos) com parcelas: a de hoje (vence hoje; em dinheiro já é
+  baixada na gaveta do caixa) e as futuras nas datas combinadas. Recusa restante maior que o aluguel, data passada ou falta de pagamento.
+- Comprovante e **termo de locação** descrevem o pagamento em partes (valor e data de cada parcela; "pago no ato" na de hoje).
+- Cancelar a venda (Proprietário) cancela a conta do aluguel com todas as parcelas (com estorno do que entrou no caixa).
+- **Testes:** `zz-caixa-aluguel-parcelado.test.ts`.

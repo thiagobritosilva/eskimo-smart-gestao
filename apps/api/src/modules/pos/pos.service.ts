@@ -8,7 +8,7 @@ import { verifyPassword } from '../../lib/crypto.js';
 import { addDays, fromCents, toCents, todaySP } from '../../lib/money.js';
 import { OWNER_ROLE } from '../auth/permissions.js';
 import {
-  cancelCashSessionInDb, cancelTitleInDb, cashHandoverInDb, closeCashSessionInDb, externalCashInDb, type Denomination, createAccount, createTitleInDb, openCashSession, retireCashAccountInDb, reverseTransactionInDb, undoCashSaleSettlementInDb,
+  cancelCashSessionInDb, cancelTitleInDb, cashHandoverInDb, closeCashSessionInDb, externalCashInDb, type Denomination, createAccount, createTitleInDb, openCashSession, retireCashAccountInDb, reverseTransactionInDb, settleInDb, undoCashSaleSettlementInDb,
 } from '../finance/finance.service.js';
 import { allocateSale } from '../pdv/pdv.service.js';
 import { createCostOut } from '../costout/costout.service.js';
@@ -414,6 +414,8 @@ export interface PosCartRental {
   delivered?: boolean | null;
   /** legado: a forma do aluguel agora sai dos pagamentos da própria venda (pagamento único) */
   methodCode?: string | null;
+  /** restante do aluguel/frete a receber em datas futuras (ex.: metade no dia da entrega); o resto é pago hoje na venda */
+  remaining?: { dueDate: string; amount: string; methodCode?: string | null }[] | null;
   renterPhone?: string | null;
   /** pessoa física sem CPF: RG para o termo (a NFC-e sai sem CPF) */
   renterRg?: string | null;
@@ -640,9 +642,19 @@ export async function createSale(actor: Actor, input: SaleInput) {
 
     // aluguel de carrinho (+ frete): o cliente paga TUDO de uma vez (produtos + aluguel + frete). A parte do aluguel sai de
     // UM dos pagamentos (o último que a cobre inteira) e vira a conta própria do aluguel; o resto paga os produtos (NFC-e).
-    let rentalPay: { methodCode: string; cents: number } | null = null;
+    let rentalPay: { methodCode: string | null; cents: number } | null = null;
     if (input.cartRental) {
-      const rentC = toCents(input.cartRental.amount, 'valor do aluguel') + (input.cartRental.freight ? toCents(input.cartRental.freight, 'frete') : 0);
+      const totalRentC = toCents(input.cartRental.amount, 'valor do aluguel') + (input.cartRental.freight ? toCents(input.cartRental.freight, 'frete') : 0);
+      // parte do aluguel/frete que fica para depois (conta a receber com vencimento): sai do que se cobra hoje
+      const later = (input.cartRental.remaining ?? []).map((x, i) => ({ ...x, c: toCents(x.amount, `parcela ${i + 1} do aluguel`) }));
+      const laterC = later.reduce((t, x) => t + x.c, 0);
+      if (later.some((x) => x.c <= 0)) throw Errors.badRequest('Cada parcela do restante do aluguel deve ser maior que zero.');
+      if (later.some((x) => x.dueDate < todaySP())) throw Errors.badRequest('A data do restante do aluguel não pode ser no passado.');
+      if (laterC > totalRentC) throw Errors.businessRule(`O restante (R$ ${fromCents(laterC).replace('.', ',')}) é maior que o aluguel com frete (R$ ${fromCents(totalRentC).replace('.', ',')}).`);
+      const rentC = totalRentC - laterC; // o que se recebe hoje pelo aluguel
+      if (rentC === 0) {
+        rentalPay = { methodCode: later[0]?.methodCode ?? null, cents: 0 };
+      } else {
       const pays = input.payments.map((p) => ({ ...p, c: toCents(p.amount, 'valor pago') }));
       const paidAll = pays.reduce((t, p) => t + p.c, 0);
       if (paidAll < due + rentC) throw Errors.businessRule(`Falta receber R$ ${fromCents(due + rentC - paidAll).replace('.', ',')} (produtos R$ ${fromCents(due).replace('.', ',')} + aluguel/frete R$ ${fromCents(rentC).replace('.', ',')}).`);
@@ -653,6 +665,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
       pays[k]!.c -= rentC;
       input = { ...input, payments: pays.filter((p) => p.c > 0).map((p) => ({ methodCode: p.methodCode, amount: fromCents(p.c) })) };
       if (!input.payments.length && due > 0) throw Errors.businessRule('Informe a forma de pagamento dos produtos.');
+      }
     }
 
     // pagamentos: só o dinheiro pode passar do total (troco)
@@ -719,7 +732,7 @@ export async function createSale(actor: Actor, input: SaleInput) {
         [saleId, fromCents(cashKept), fromCents(change), t.id],
       );
     }
-    const rental = input.cartRental ? await rentCartAtPos(db, actor, saleId, number, terminal, input, rentalPay!.methodCode) : null;
+    const rental = input.cartRental ? await rentCartAtPos(db, actor, saleId, number, terminal, input, rentalPay!.methodCode, rentalPay!.cents) : null;
     // cliente identificado (nome + CPF/CNPJ): cadastro automático em Clientes e venda ligada a ele (nota com o destinatário)
     const finalName = input.customerName ?? null; const finalDoc = input.customerDocument ?? null;
     if (!rental && finalDoc) {
@@ -761,9 +774,10 @@ export async function createSale(actor: Actor, input: SaleInput) {
  */
 async function rentCartAtPos(
   db: Parameters<Parameters<typeof withTransaction>[0]>[0], actor: Actor, saleId: string, number: string,
-  terminal: { code: string; cash_account_id: string }, input: SaleInput, methodCode: string,
+  terminal: { code: string; cash_account_id: string }, input: SaleInput, methodCode: string | null, todayCents: number,
 ) {
   const r = { ...input.cartRental!, methodCode };
+  const later = (r.remaining ?? []).map((x) => ({ dueDate: x.dueDate, cents: toCents(x.amount, 'parcela do aluguel'), methodCode: x.methodCode ?? null }));
   const amount = toCents(r.amount, 'valor do aluguel');
   if (!(amount >= 0)) throw Errors.badRequest('Informe o valor do aluguel do carrinho (0 = cortesia).');
   const freight = r.freight ? toCents(r.freight, 'frete') : 0;
@@ -773,7 +787,8 @@ async function rentCartAtPos(
   const until = r.expectedReturn || r.startedOn;
   if (until < r.startedOn) throw Errors.badRequest('A devolução do carrinho não pode ser antes da retirada.');
   const methods = new Set((await db.query<{ code: string }>('SELECT code FROM payment_methods WHERE is_active')).rows.map((x) => x.code));
-  if (!methods.has(r.methodCode) || r.methodCode === 'troca') throw Errors.badRequest('Forma de pagamento do aluguel inválida.');
+  const okMethod = (m: string | null) => m === null || (methods.has(m) && m !== 'troca');
+  if ((todayCents > 0 && !r.methodCode) || !okMethod(r.methodCode) || later.some((x) => !okMethod(x.methodCode))) throw Errors.badRequest('Forma de pagamento do aluguel inválida.');
   const cart = (await db.query<{ code: string; status: string }>(
     `SELECT l.code, c.status FROM locations l JOIN carts c ON c.location_id = l.id WHERE l.id = $1 FOR UPDATE OF c`, [r.cartId],
   )).rows[0];
@@ -795,14 +810,28 @@ async function rentCartAtPos(
     counterparty: name.slice(0, 120), document: input.customerDocument ?? null, paymentMethodCode: r.methodCode,
     competenceDate: r.startedOn, issueDate: todaySP(), totalAmount: fromCents(amount + freight), idempotencyKey: `aluguel-caixa:${saleId}`,
     sourceType: 'aluguel_carrinho' as const, sourceId: r.cartId,
-    notes: `Locação de carrinho junto com a venda do caixa ${terminal.code} nº ${number} (fora da NFC-e): aluguel R$ ${fromCents(amount).replace('.', ',')}${freight ? ` + frete R$ ${fromCents(freight).replace('.', ',')}` : ''}.`,
+    notes: `Locação de carrinho junto com a venda do caixa ${terminal.code} nº ${number} (fora da NFC-e): aluguel R$ ${fromCents(amount).replace('.', ',')}${freight ? ` + frete R$ ${fromCents(freight).replace('.', ',')}` : ''}.${later.length ? ` Hoje: R$ ${fromCents(todayCents).replace('.', ',')}${todayCents ? ` (${r.methodCode})` : ''}. Restante: ${later.map((x) => `R$ ${fromCents(x.cents).replace('.', ',')} em ${x.dueDate.split('-').reverse().join('/')}${x.methodCode ? ` (${x.methodCode})` : ''}`).join('; ')}.` : ''}`.slice(0, 1000),
     plan: { count: 1, firstDueDate: todaySP() },
   };
   const fin = elevate(actor, 'finance.manage');
-  // cortesia (aluguel 0 e sem frete): sem conta a receber — fica a reserva e o termo
-  const t = amount + freight === 0 ? null : r.methodCode === 'dinheiro'
-    ? await createTitleInDb(db, fin, { ...base, settleNow: { accountId: terminal.cash_account_id } })
-    : await createTitleInDb(db, fin, base);
+  let t: { id: string } | null = null;
+  if (amount + freight === 0) {
+    // cortesia (aluguel 0 e sem frete): sem conta a receber — fica a reserva e o termo
+  } else if (later.length) {
+    // parte hoje (parcela 1, vence hoje) + restante nas datas combinadas, numa só conta a receber
+    const inst = [...(todayCents > 0 ? [{ dueDate: todaySP(), amount: fromCents(todayCents) }] : []), ...later.map((x) => ({ dueDate: x.dueDate, amount: fromCents(x.cents) }))];
+    // forma da conta: a do que ainda está em aberto (parte de hoje em dinheiro já entra baixada na gaveta)
+    const openMethod = todayCents > 0 && r.methodCode !== 'dinheiro' ? r.methodCode : later[0]!.methodCode ?? r.methodCode;
+    t = await createTitleInDb(db, fin, { ...base, paymentMethodCode: openMethod, plan: undefined, installments: inst });
+    if (todayCents > 0 && r.methodCode === 'dinheiro') {
+      const first = (await db.query<{ id: string }>('SELECT id FROM financial_installments WHERE title_id = $1 AND number = 1', [t.id])).rows[0]!;
+      await settleInDb(db, fin, first.id, { accountId: terminal.cash_account_id, principal: fromCents(todayCents), idempotencyKey: `aluguel-caixa:${saleId}:quitacao`, paymentMethodCode: 'dinheiro' });
+    }
+  } else {
+    t = r.methodCode === 'dinheiro'
+      ? await createTitleInDb(db, fin, { ...base, settleNow: { accountId: terminal.cash_account_id } })
+      : await createTitleInDb(db, fin, base);
+  }
   const row = (await db.query<{ id: string; number: string }>(
     `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, renter_address, started_on, expected_return, amount, billing_period,
                                title_id, notes, idempotency_key, created_by, sale_id, freight_amount, delivered, client_id, renter_rg)
@@ -811,7 +840,7 @@ async function rentCartAtPos(
       t?.id ?? null, `Venda do caixa ${terminal.code} nº ${number}${amount + freight === 0 ? ' — aluguel de cortesia' : ''}`, `venda:${saleId}`, actor.userId, saleId, fromCents(freight), delivered, clientId, rentRg],
   )).rows[0]!;
   if (clientId) await db.query('UPDATE sales SET client_id = $2 WHERE id = $1 AND client_id IS NULL', [saleId, clientId]);
-  return { rental: row.number, cart: cart.code, startedOn: r.startedOn, until, amount: fromCents(amount), freight: fromCents(freight), delivered, method: r.methodCode, clientId };
+  return { rental: row.number, cart: cart.code, startedOn: r.startedOn, until, amount: fromCents(amount), freight: fromCents(freight), delivered, method: r.methodCode, paidToday: fromCents(todayCents), remaining: later.length ? later.map((x) => ({ dueDate: x.dueDate, amount: fromCents(x.cents), methodCode: x.methodCode })) : undefined, clientId };
 }
 
 
@@ -845,7 +874,9 @@ export async function getSaleReceipt(saleId: string) {
   const cartRental = (await db.query(
     `SELECT r.id, r.number AS rental_number, l.code AS cart_code, l.name AS cart_name, k.number AS cart_number, r.started_on::text, r.expected_return::text,
             r.amount::text, r.freight_amount::text, r.delivered, r.client_id, r.renter_name, r.renter_document, r.renter_rg, r.renter_phone, r.renter_address, r.cancelled_at IS NOT NULL AS cancelled,
-            t.payment_method_code AS method_code, pm.name AS method_name, t.status AS title_status
+            t.payment_method_code AS method_code, pm.name AS method_name, t.status AS title_status,
+            (SELECT json_agg(json_build_object('number', fi.number, 'due_date', fi.due_date::text, 'amount', fi.amount::text, 'settled', fi.settled::text) ORDER BY fi.number)
+               FROM financial_installments fi WHERE fi.title_id = r.title_id) AS installments
      FROM cart_rentals r JOIN locations l ON l.id = r.cart_id LEFT JOIN carts k ON k.location_id = r.cart_id
      LEFT JOIN financial_titles t ON t.id = r.title_id LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code
      WHERE r.sale_id = $1 ORDER BY r.created_at LIMIT 1`, [saleId],

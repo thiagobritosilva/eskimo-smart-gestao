@@ -182,6 +182,12 @@ export async function posRoutes(app: FastifyInstance) {
         freight: money.nullable().optional(),
         delivered: z.boolean().nullable().optional(),
         methodCode: z.string().regex(/^[a-z_]+$/).nullable().optional(),
+        // restante do aluguel/frete a receber depois (ex.: 50% hoje no Pix e 50% no dia da entrega)
+        remaining: z.array(z.object({
+          dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data inválida.'),
+          amount: money,
+          methodCode: z.string().regex(/^[a-z_]+$/).nullable().optional(),
+        })).max(12).nullable().optional(),
         renterPhone: z.string().trim().max(30).nullable().optional(),
         renterRg: z.string().trim().max(30).nullable().optional(),
         renterAddress: z.string().trim().max(300).nullable().optional(),
