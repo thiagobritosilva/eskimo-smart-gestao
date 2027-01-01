@@ -1496,3 +1496,20 @@ com impacto e estratégia de preservação de dados.
   `installments[]` e `paymentMethodCode` em `POST /api/carts/:id/rentals` e `/api/cart-rentals/:id/replace`.
 - O aluguel continua **fora da NFC-e** (locação de bem móvel não é circulação de mercadoria; SV 31/STF; vOutro integraria a base do ICMS).
 - **Testes:** `zz-caixa-aluguel-parcelado.test.ts` (pedido pago com aluguel; Carrinhos em parcelas).
+
+## 0083_estoquista_vendas_carrinhos — Caixa: aluguel de carrinho = venda a cliente com NF-e; senha do Proprietário no caixa (2027-01-01)
+- **Caixa › Alugar carrinho (venda com NF-e):** abre o mesmo formulário de **Vendas a clientes** já com os produtos bipados, o cliente
+  (pelo CPF/CNPJ, se cadastrado) e a conta do caixa. Cadastro completo do cliente (endereço, **CEP**, IE, e-mail), produtos, carrinho,
+  datas e valor; o aluguel vai **na NF-e (modelo 55) como outras despesas acessórias** (vOutro — integra a base do ICMS/Simples) ou,
+  se escolhido, fora da nota. De Carrinhos › Lançar no caixa o pré-preenchimento (carrinho, datas, valor, frete) segue para o mesmo formulário.
+- **Entrada paga agora** na venda a prazo (`payment.downPayment {accountId, methodCode}`): a 1ª parcela vence hoje e é baixada na hora
+  (ex.: botão **50% agora / 50% na retirada**); o restante fica a receber. Validação: 1ª parcela hoje e ao menos 2 parcelas.
+- Permissão: quem tem `pos.operate` + `carts.rent` (operador do caixa) usa `/wholesale/options`, `/wholesale/clients` (listar/cadastrar),
+  `GET /wholesale/sales/:id` e `POST /wholesale/sales` **somente com carrinho** (sem carrinho: 403). A lista de vendas segue restrita.
+- **Migration 0083:** perfil **Estoquista** ganha `wholesale.manage` (Vendas a clientes), `external.operate` (Vendas externas),
+  `carts.rent` e `stock.view` (Carrinhos). Só adiciona permissões; nenhum dado é alterado.
+- **Cancelamento com a senha do Proprietário no caixa do operador** (`ownerId` + `ownerPassword` em `POST /api/pos/sales/:id/cancel`
+  e `/api/wholesale/sales/:id/cancel`): sem trocar o usuário logado; a venda fica cancelada em nome do Proprietário (`cancelled_by`),
+  a auditoria guarda `authorizedByOwner`, `requestedBy` e `viaPassword`; senha errada gera `pos.owner_password_denied`. Alterar venda
+  continua só com login de Proprietário.
+- **Testes:** `zz-caixa-aluguel-nfe.test.ts` (+ ajustes em `external.test.ts` e `zz-wholesale.test.ts` para a nova regra do Estoquista/caixa).

@@ -103,7 +103,11 @@ const addDays = (n: number) => { const d = new Date(`${todayYMD()}T12:00:00`); d
 type Tab = 'vendas' | 'clientes';
 
 /** Pedido começado em Carrinhos › Alugar: cliente já cadastrado, carrinho, datas, aluguel e frete. */
-export interface WholesalePrefill { clientId: string; delivered: boolean; freight: string; rental: { cartId: string; startedOn: string; expectedReturn: string; amount: string } }
+export interface WholesalePrefill {
+  clientId?: string | null; delivered: boolean; freight: string; rental: { cartId: string; startedOn: string; expectedReturn: string; amount: string } | null;
+  /** vindo do caixa: produtos já bipados, CPF/CNPJ do cliente (seleciona o cadastro) e a conta do caixa para a entrada/à vista */
+  items?: { productId: string; quantity: string }[]; clientDocument?: string | null; accountId?: string | null;
+}
 
 export function WholesalePage() {
   const [params, setParams] = useSearchParams();
@@ -187,7 +191,7 @@ function Sales({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 // ------------------------------------------------------------------ detalhe
-export function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleDetail) => void; onOpen: (id: string) => void }) {
+export function SaleView({ id, onEdit, onOpen }: { id: string; onEdit?: (s: SaleDetail) => void; onOpen: (id: string) => void }) {
   const qc = useQueryClient();
   const isOwner = useIsOwner();
   const q = useQuery({ queryKey: ['wholesale', 'sale', id], queryFn: () => api.get<SaleDetail>(`/wholesale/sales/${id}`) });
@@ -196,7 +200,12 @@ export function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleD
   const refresh = () => { void qc.invalidateQueries({ queryKey: ['wholesale'] }); };
   const retry = useMutation({ mutationFn: () => api.post(`/fiscal/documents/${q.data!.fiscal!.id}/retry`), onSettled: refresh });
   const emit = useMutation({ mutationFn: () => api.post(`/wholesale/sales/${id}/emit-nfe`), onSettled: refresh });
-  const doCancel = useMutation({ mutationFn: () => api.post(`/wholesale/sales/${id}/cancel`, { reason: reason.trim() }), onSuccess: () => { setCancel(false); refresh(); } });
+  // não-Proprietário: cancela com a senha do Proprietário digitada aqui (não troca o usuário logado)
+  const owners = useQuery({ queryKey: ['pos', 'owners'], queryFn: () => api.get<{ id: string; name: string }[]>('/pos/owners'), enabled: !isOwner && cancel });
+  const [ownerId, setOwnerId] = useState('');
+  const [ownerPwd, setOwnerPwd] = useState('');
+  const doCancel = useMutation({ mutationFn: () => api.post(`/wholesale/sales/${id}/cancel`, isOwner ? { reason: reason.trim() } : { reason: reason.trim(), ownerId, ownerPassword: ownerPwd }),
+    onSuccess: () => { setCancel(false); setOwnerPwd(''); refresh(); }, onError: () => setOwnerPwd('') });
   if (q.isLoading || !q.data) return <Spinner />;
   const s = q.data;
   const f = s.fiscal;
@@ -275,19 +284,25 @@ export function SaleView({ id, onEdit, onOpen }: { id: string; onEdit: (s: SaleD
           {retry.isError && <div className="mt-2"><Alert>{errorMessage(retry.error)}</Alert></div>}
         </div>
       )}
-      {isOwner && s.status !== 'cancelada' && (
+      {s.status !== 'cancelada' && (
         !cancel ? (
           <div className="flex flex-wrap gap-2">
-            <button className="btn-secondary" onClick={() => onEdit(s)}><Pencil className="h-4 w-4" /> Alterar venda</button>
+            {isOwner && onEdit && <button className="btn-secondary" onClick={() => onEdit(s)}><Pencil className="h-4 w-4" /> Alterar venda</button>}
             <button className="btn-ghost text-red-700" onClick={() => setCancel(true)}><XCircle className="h-4 w-4" /> Cancelar venda</button>
           </div>
         ) : (
           <div className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3">
             <p className="text-xs text-red-800">O cancelamento devolve o estoque, estorna o recebimento e cancela a NF-e na SEFAZ (prazo legal: em regra até 24 horas da autorização). Depois disso, use nota de devolução.</p>
             <Field label="Motivo (mínimo 15 caracteres, vai para a SEFAZ)"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={255} /></Field>
+            {!isOwner && (
+              <div className="grid gap-2 sm:grid-cols-2" data-owner-auth>
+                <Field label="Proprietário que autoriza *"><select className="input" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}><option value="">Selecione…</option>{owners.data?.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></Field>
+                <Field label="Senha do Proprietário *"><input type="password" className="input" autoComplete="off" value={ownerPwd} onChange={(e) => setOwnerPwd(e.target.value)} /></Field>
+              </div>
+            )}
             {doCancel.isError && <Alert>{errorMessage(doCancel.error)}</Alert>}
             <div className="flex gap-2">
-              <button className="btn-danger" disabled={reason.trim().length < 15 || doCancel.isPending} onClick={() => doCancel.mutate()}>Confirmar cancelamento</button>
+              <button className="btn-danger" disabled={reason.trim().length < 15 || doCancel.isPending || (!isOwner && (!ownerId || !ownerPwd))} onClick={() => doCancel.mutate()}>Confirmar cancelamento</button>
               <button className="btn-ghost" onClick={() => setCancel(false)}>Voltar</button>
             </div>
           </div>
@@ -309,8 +324,16 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
   const clients = useQuery({ queryKey: ['wholesale', 'clients'], queryFn: () => api.get<Client[]>('/wholesale/clients') });
   const [key] = useState(() => crypto.randomUUID());
   const [clientId, setClientId] = useState(edit?.client_id ?? prefill?.clientId ?? '');
+  // do caixa: seleciona o cliente pelo CPF/CNPJ informado, se já estiver cadastrado
+  useEffect(() => {
+    const doc = (prefill?.clientDocument ?? '').replace(/\D/g, '');
+    if (clientId || !doc || !clients.data) return;
+    const c = clients.data.find((x) => (x.document ?? '') === doc);
+    if (c) setClientId(c.id);
+  }, [clients.data, prefill?.clientDocument, clientId]);
   const [newClient, setNewClient] = useState(false);
-  const [lines, setLines] = useState<Line[]>(edit ? edit.items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id!, quantity: fromDec(i.quantity), unitPrice: fromDec(i.unit_price) })) : [{ productId: '', quantity: '', unitPrice: '' }]);
+  const [lines, setLines] = useState<Line[]>(edit ? edit.items.filter((i) => i.product_id).map((i) => ({ productId: i.product_id!, quantity: fromDec(i.quantity), unitPrice: fromDec(i.unit_price) }))
+    : prefill?.items?.length ? prefill.items.map((i) => ({ productId: i.productId, quantity: fromDec(i.quantity), unitPrice: '' })) : [{ productId: '', quantity: '', unitPrice: '' }]);
   const [discount, setDiscount] = useState(edit ? fromDec(edit.discount_amount) : '');
   const [locationId, setLocationId] = useState(edit?.stock_location_id ?? '');
   const [delivered, setDelivered] = useState(edit?.delivered ?? prefill?.delivered ?? true);
@@ -318,7 +341,11 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
   const [presence, setPresence] = useState<'1' | '3' | '9'>(edit?.buyer_presence ?? ((edit?.delivered ?? prefill?.delivered ?? true) ? '3' : '1'));
   const [mode, setMode] = useState<'avista' | 'prazo'>(editPrazo ? 'prazo' : 'avista');
   const [methodCode, setMethodCode] = useState(edit?.method_code ?? 'pix');
-  const [accountId, setAccountId] = useState(edit?.account_id ?? '');
+  const [accountId, setAccountId] = useState(edit?.account_id ?? prefill?.accountId ?? '');
+  // entrada: a 1ª parcela (hoje) é recebida agora — ex.: 50% no Pix hoje e 50% na retirada do carrinho
+  const [entry, setEntry] = useState(false);
+  const [entryMethod, setEntryMethod] = useState('pix');
+  const [entryAccount, setEntryAccount] = useState(prefill?.accountId ?? '');
   const [parts, setParts] = useState<{ dueDate: string; amount: string }[]>(() => {
     if (!editPrazo) return [{ dueDate: addDays(30), amount: '' }];
     // parcela = parte da venda + parte do aluguel com o mesmo vencimento (boleto único ao cliente)
@@ -333,7 +360,7 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
   const [freight, setFreight] = useState(edit ? fromDec(edit.freight_amount ?? '0') : prefill?.freight ?? '');
   // aluguel de carrinho junto com a venda (fora da NF-e)
   const er = edit?.cart_rental && !edit.cart_rental.cancelled ? edit.cart_rental : null;
-  const [rentOn, setRentOn] = useState(!!er || !!prefill);
+  const [rentOn, setRentOn] = useState(!!er || !!prefill?.rental || (!!prefill && !edit));
   const pr = prefill?.rental;
   const [rent, setRent] = useState(pr
     ? { cartId: pr.cartId, startedOn: pr.startedOn, expectedReturn: pr.expectedReturn && pr.expectedReturn !== pr.startedOn ? pr.expectedReturn : '', amount: pr.amount, inNfe: true }
@@ -373,7 +400,7 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
         idempotencyKey: key, clientId, delivered, notes: notes.trim() || null,
         stockLocationId: loc?.id ?? null, discount: discount.trim() ? toDecimal(discount) : null,
         items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity), unitPrice: l.unitPrice.trim() ? toDecimal(l.unitPrice) : null })),
-        payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })) },
+        payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })), downPayment: entry ? { accountId: entryAccount, methodCode: entryMethod } : null },
         freight: freight.trim() ? toDecimal(freight) : null,
         emitNfe: emitNow,
         buyerPresence: presence,
@@ -384,7 +411,8 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
     onSuccess: (s) => { void qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(s.id); },
   });
   if (opts.isLoading || clients.isLoading || !o) return <Spinner />;
-  const prazoOk = mode === 'avista' || (partsSum === toReceive && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()));
+  const entryOk = !entry || (!!entryAccount && parts.length >= 2 && parts[0]?.dueDate === todayYMD());
+  const prazoOk = mode === 'avista' || (partsSum === toReceive && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()) && entryOk);
   const rentOk = !rentOn || (!!rent.cartId && rent.amount.trim() !== '' && rentAll >= 0); // 0 = cortesia
   const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
@@ -491,6 +519,10 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
       <section className="space-y-2">
         <div className="text-xs font-semibold uppercase text-slate-500">Pagamento</div>
         <div className="flex flex-wrap gap-2">
+          <button type="button" data-fifty className="rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-sky-800"
+            onClick={() => { const h = Math.floor(toReceive / 2); setMode('prazo'); setMethodCode('pix'); setEntry(true); setEntryMethod('pix');
+              setParts([{ dueDate: todayYMD(), amount: brl(toReceive - h).replace('.', ',') }, { dueDate: rentOn && rent.startedOn > todayYMD() ? rent.startedOn : addDays(1), amount: brl(h).replace('.', ',') }]); }}>
+            50% agora / 50% na retirada</button>
           {(['avista', 'prazo'] as const).map((m) => (
             <button type="button" key={m} onClick={() => { setMode(m); if (m === 'prazo') { setMethodCode('boleto'); split(1); } else setMethodCode('pix'); }}
               className={clsx('rounded-lg border px-3 py-2', mode === m ? 'border-brand-600 bg-brand-50 font-medium text-brand-700' : 'border-slate-200')}>{m === 'avista' ? 'À vista (na entrega)' : 'A prazo'}</button>
@@ -511,7 +543,7 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
             </Field>
           ) : (
             <Field label="Parcelas">
-              <div className="flex gap-1">{[1, 2, 3, 4].map((n) => <button type="button" key={n} className={clsx('rounded border px-3 py-2', parts.length === n ? 'border-brand-600 bg-brand-50' : 'border-slate-200')} onClick={() => split(n)}>{n}x</button>)}</div>
+              <div className="flex flex-wrap gap-1">{[1, 2, 3, 4].map((n) => <button type="button" key={n} className={clsx('rounded border px-3 py-2', parts.length === n ? 'border-brand-600 bg-brand-50' : 'border-slate-200')} onClick={() => split(n)}>{n}x</button>)}</div>
             </Field>
           )}
         </div>
@@ -524,6 +556,17 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
                 <input className="input w-32" inputMode="decimal" value={p.amount} onChange={(e) => setParts(parts.map((x, j) => (j === i ? { ...x, amount: e.target.value } : x)))} />
               </div>
             ))}
+            <label className="flex items-center gap-2 pt-1"><input type="checkbox" checked={entry} onChange={(e) => setEntry(e.target.checked)} /> A 1ª parcela é <b>entrada paga agora</b></label>
+            {entry && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-emerald-50 p-2 text-xs text-emerald-900">
+                Entrada recebida em
+                <select className="input w-auto py-1" aria-label="Forma da entrada" value={entryMethod} onChange={(e) => setEntryMethod(e.target.value)}>{o.methods.map((m) => <option key={m.code} value={m.code}>{m.name}</option>)}</select>
+                na conta
+                <select className="input w-auto py-1" aria-label="Conta da entrada" value={entryAccount} onChange={(e) => setEntryAccount(e.target.value)}><option value="">Selecione…</option>{o.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+                {parts[0]?.dueDate !== todayYMD() && <span className="text-red-700">A 1ª parcela precisa vencer hoje.</span>}
+                {parts.length < 2 && <span className="text-red-700">Com entrada, use ao menos 2 parcelas.</span>}
+              </div>
+            )}
             {parts.some((p) => !p.dueDate || p.dueDate < todayYMD()) && <div className="text-xs text-red-700">Informe o vencimento de cada parcela (pode ser hoje, não pode ser data passada).</div>}
             {partsSum !== toReceive && <div className="text-xs text-red-700">As parcelas somam {formatMoney(partsSum / 100)}; o total a receber é {formatMoney(toReceive / 100)}{rentCents > 0 ? ` (venda ${formatMoney(net / 100)} + aluguel ${formatMoney(rentCents / 100)})` : ''}.</div>}
             {rentCents > 0 && <div className="text-xs text-slate-500">Os boletos ficam com os valores que você digitar (venda + aluguel). O aluguel sai inteiro do último boleto; o restante de cada boleto é a duplicata da NF-e (a nota não pode ter duplicatas acima do seu valor).</div>}

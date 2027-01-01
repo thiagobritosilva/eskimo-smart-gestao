@@ -914,8 +914,29 @@ export async function listSessionSales(terminalId: string) {
  * Cancelamento (somente Proprietário, com motivo): devolve o estoque, estorna o dinheiro do caixa e cancela a venda.
  * Venda com cartão/Pix já consolidada em contas a receber não é cancelada aqui (ajuste o recebível no Financeiro).
  */
+/**
+ * Proprietário autoriza no caixa de outro usuário digitando a própria senha (sem trocar de login).
+ * Devolve o ator "Proprietário" para a operação; a auditoria guarda quem pediu e quem autorizou. Senha errada também fica registrada.
+ */
+export async function ownerActorByPassword(actor: Actor, ownerId: string, password: string, what: string): Promise<Actor> {
+  const db = getPool();
+  const u = (await db.query<{ id: string; name: string; password_hash: string; locked_until: Date | null; ok: boolean }>(
+    `SELECT u.id, u.name, u.password_hash, u.locked_until, (u.is_active AND u.deleted_at IS NULL AND r.code = $2) AS ok
+     FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = $1`, [ownerId, OWNER_ROLE],
+  )).rows[0];
+  if (!u || !u.ok) throw Errors.badRequest('Escolha um Proprietário ativo.');
+  if (u.locked_until && u.locked_until > new Date()) throw Errors.locked('O acesso deste Proprietário está bloqueado por tentativas erradas. Tente mais tarde.');
+  if (!(await verifyPassword(u.password_hash, password))) {
+    await writeAudit(db, actor.audit, { action: 'pos.owner_password_denied', entity: 'user', entityId: u.id, metadata: { what } });
+    throw Errors.businessRule('Senha do Proprietário incorreta.');
+  }
+  return { userId: u.id, roleCode: OWNER_ROLE, permissions: [...new Set([...actor.permissions, 'finance.manage', 'stock.adjust'])],
+    audit: actor.audit, authorizedFor: { userId: actor.userId, what } } as Actor;
+}
+
 export async function cancelSale(actor: Actor, saleId: string, reason: string) {
-  requireOwnerActor(actor, 'Somente o Proprietário pode cancelar vendas.');
+  requireOwnerActor(actor, 'Somente o Proprietário pode cancelar vendas (no caixa, peça a senha do Proprietário).');
+  const requestedBy = (actor as Actor & { authorizedFor?: { userId: string } }).authorizedFor?.userId ?? null;
   return withTransaction(async (db) => {
     const s = (await db.query(
       `SELECT id, status, stock_status, stock_movement_id, consolidated_at, document_number, cash_session_id, net_amount::text, pos_order_id
@@ -979,7 +1000,8 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
     );
     // NFC-e autorizada: cancela também na SEFAZ (por último, para não desfazer a venda se a SEFAZ recusar)
     const fiscal = await cancelDocumentInDb(db, saleId, reason, actor.userId);
-    await writeAudit(db, actor.audit, { action: 'pos.sale_cancelled', entity: 'sale', entityId: saleId, metadata: { number: s.document_number, total: s.net_amount, reason, fiscal } });
+    await writeAudit(db, actor.audit, { action: 'pos.sale_cancelled', entity: 'sale', entityId: saleId,
+      metadata: { number: s.document_number, total: s.net_amount, reason, fiscal, ...(requestedBy ? { authorizedByOwner: actor.userId, requestedBy, viaPassword: true } : {}) } });
     return { cancelled: true };
   });
 }

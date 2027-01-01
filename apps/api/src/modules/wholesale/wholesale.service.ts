@@ -5,7 +5,7 @@ import { writeAudit } from '../../lib/audit.js';
 import { Errors } from '../../lib/errors.js';
 import { isValidCnpj, isValidCpf } from '../../lib/document.js';
 import { fromCents, toCents, todaySP } from '../../lib/money.js';
-import { cancelTitleInDb, createTitleInDb, reverseTransactionInDb } from '../finance/finance.service.js';
+import { cancelTitleInDb, createTitleInDb, reverseTransactionInDb, settleInDb } from '../finance/finance.service.js';
 import { cancelNfeInDb, emitNfeForSale } from '../fiscal/nfe.service.js';
 import { documentForSale } from '../fiscal/nfce.service.js';
 import { allocateSale } from '../pdv/pdv.service.js';
@@ -114,7 +114,7 @@ export interface WholesaleInput {
   discount?: string | null;
   stockLocationId?: string | null;
   delivered: boolean;
-  payment: { mode: 'avista'; methodCode: string; accountId: string } | { mode: 'prazo'; methodCode: string; installments: { dueDate: string; amount: string }[] };
+  payment: { mode: 'avista'; methodCode: string; accountId: string } | { mode: 'prazo'; methodCode: string; installments: { dueDate: string; amount: string }[]; downPayment?: { accountId: string; methodCode: string } | null };
   notes?: string | null;
   /** frete cobrado do cliente (integra a NF-e) */
   freight?: string | null;
@@ -192,6 +192,7 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
           : `A soma das parcelas (${brl(sum)}) deve ser igual ao total da venda com frete (${brl(net)}).`);
       }
       if (inst.some((i) => i.dueDate < todaySP())) throw Errors.badRequest('Venda a prazo: o vencimento não pode ser anterior a hoje.');
+      if (input.payment.downPayment && (inst[0]!.dueDate !== todaySP() || inst.length < 2)) throw Errors.badRequest('Entrada: a 1ª parcela deve vencer hoje e haver ao menos mais uma parcela.');
       if (rentC && sum === net + rentC) {
         // boletos ficam como o usuário digitou; o aluguel sai inteiro dos últimos boletos (de trás para frente),
         // assim os primeiros boletos coincidem com as duplicatas da nota
@@ -235,6 +236,13 @@ async function createWholesaleSaleInDb(db: Tx, actor: Actor, input: WholesaleInp
     const t = input.payment.mode === 'avista'
       ? await createTitleInDb(db, elevate(actor, 'finance.manage'), { ...base, plan: { count: 1, firstDueDate: todaySP() }, settleNow: { accountId: input.payment.accountId } })
       : await createTitleInDb(db, elevate(actor, 'finance.manage'), { ...base, installments: saleInst });
+    // entrada recebida agora: baixa a 1ª parcela da venda na conta escolhida (o restante fica a receber nas datas)
+    if (input.payment.mode === 'prazo' && input.payment.downPayment) {
+      const first = (await db.query<{ id: string; amount: string; due_date: string }>('SELECT id, amount::text, due_date::text FROM financial_installments WHERE title_id = $1 ORDER BY number LIMIT 1', [t.id])).rows[0]!;
+      if (first.due_date === todaySP()) {
+        await settleInDb(db, elevate(actor, 'finance.manage'), first.id, { accountId: input.payment.downPayment.accountId, principal: first.amount, idempotencyKey: `atacado:${saleId}:entrada`, paymentMethodCode: input.payment.downPayment.methodCode });
+      }
+    }
     await db.query(
       `INSERT INTO sale_payments (sale_id, nfce_code, method_code, amount, change_amount, settled_title_id) VALUES ($1, $2, $3, $4, 0, $5)`,
       [saleId, NFCE[input.payment.methodCode] ?? '99', input.payment.methodCode, fromCents(net), t.id],
@@ -420,7 +428,9 @@ async function cancelWholesaleSaleInDb(db: Tx, actor: Actor, saleId: string, rea
     await db.query(`UPDATE sales SET status = 'cancelada', cancelled_at = now(), cancel_reason = $2, cancelled_by = $3 WHERE id = $1`, [saleId, reason, actor.userId]);
     // NF-e autorizada: cancela na SEFAZ por último (se a SEFAZ recusar, nada é desfeito)
     const fiscal = cancelFiscal ? await cancelNfeInDb(db, saleId, reason, actor.userId) : 'depois';
-    await writeAudit(db, actor.audit, { action: 'wholesale.sale_cancelled', entity: 'sale', entityId: saleId, metadata: { number: s.document_number, total: s.net_amount, reason, fiscal } });
+    const requestedBy = (actor as Actor & { authorizedFor?: { userId: string } }).authorizedFor?.userId ?? null;
+    await writeAudit(db, actor.audit, { action: 'wholesale.sale_cancelled', entity: 'sale', entityId: saleId,
+      metadata: { number: s.document_number, total: s.net_amount, reason, fiscal, ...(requestedBy ? { authorizedByOwner: actor.userId, requestedBy, viaPassword: true } : {}) } });
 }
 
 /**

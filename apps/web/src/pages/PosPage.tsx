@@ -17,9 +17,10 @@ import { printHtml } from '../lib/print';
 import { printCartRentalTerm } from '../components/cart-rental-term';
 import { ClientPicker, clientNoteName } from '../components/pos-client-picker';
 import type { MirrorSale } from '../components/sale-mirror';
+import { SaleForm, SaleView, type WholesalePrefill } from './WholesalePage';
 
 // ------------------------------------------------------------------ tipos
-interface Terminal { id: string; code: string; name: string; is_active: boolean; location_codes: string[] | null; open_session: { id: string; number: string; opened_at: string; opened_by: string; opened_by_id: string } | null }
+interface Terminal { id: string; code: string; name: string; is_active: boolean; cash_account_id?: string; location_codes: string[] | null; open_session: { id: string; number: string; opened_at: string; opened_by: string; opened_by_id: string } | null }
 interface State { terminal: Terminal; session: { id: string; number: string; opened_at: string; opened_by: string; opened_by_name: string | null } | null; summary: { sales: number; total: string; cancelled: number; byMethod: { method_code: string; method_name: string; amount: string; count: number }[]; ifood?: { count: number; amount: string } } | null }
 interface Product { id: string; internal_code: string; barcode: string | null; name: string; unit_code: string; sale_price: string | null; is_active: boolean; stock: string }
 interface CartLine { product: Product; qty: number }
@@ -487,8 +488,11 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const [msg, setMsg] = useState<{ kind: 'error' | 'warning'; text: string } | null>(null);
   const [discount, setDiscount] = useState<{ value: string; reason: string } | null>(null);
   const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
-  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders' | 'exchange' | 'rental'>(null);
+  const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders' | 'exchange' | 'rental' | 'rentSale' | 'rentSaleDone'>(null);
   const [rental, setRental] = useState<RentalDraft | null>(null);
+  // aluguel de carrinho pelo caixa = venda a cliente com NF-e (produtos + carrinho na mesma nota), igual a Vendas a clientes
+  const [rentPrefill, setRentPrefill] = useState<WholesalePrefill | null>(null);
+  const [rentSaleId, setRentSaleId] = useState<string | null>(null);
   const [rentalBack, setRentalBack] = useState(false); // ajustar o aluguel a partir da tela de pagamento: volta para ela
   const [exch, setExch] = useState<Exchange | null>(null);
   const [exchSaleId, setExchSaleId] = useState<string | null>(null);
@@ -500,7 +504,13 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const navigate = useNavigate();
   useEffect(() => {
     const h = (routerLoc.state as { posRental?: PosRentalHandoff } | null)?.posRental;
-    if (h) { setRental(h.rental); setCustomer(h.customer); navigate('/caixa', { replace: true, state: null }); }
+    if (h) {
+      // vindo de Carrinhos › Lançar no caixa: abre a venda com NF-e já com o carrinho, as datas, o valor e o frete
+      setRentPrefill({ delivered: h.rental.delivered, freight: h.rental.delivered ? h.rental.freight : '', clientDocument: h.customer.document || null,
+        rental: { cartId: h.rental.cartId, startedOn: h.rental.startedOn, expectedReturn: h.rental.expectedReturn, amount: h.rental.amount } });
+      setDialog('rentSale');
+      navigate('/caixa', { replace: true, state: null });
+    }
   }, [routerLoc.state, navigate]);
   // resultado do fechamento: fica na tela mesmo depois que a atualização automática perceber o caixa fechado
   const [closed, setClosed] = useState<{ result: CloseResult; other?: boolean } | null>(null);
@@ -800,7 +810,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
             <button className="btn-secondary" disabled={!cart.length} onClick={() => { if (confirm(order ? `Tirar o pedido nº ${order.number} do caixa? (O pedido continua separado; cancele em Pedidos se o cliente desistiu.)` : 'Cancelar esta venda (limpar os itens)?')) { setCart([]); setDiscount(null); setOwnerDisc(null); setMsg(null); setOrder(null); setCustomer(null); setExch(null); setRental(null); } }}>Limpar venda</button>
             <button className={clsx('btn-secondary col-span-2', ownerDisc && 'border-brand-400 text-brand-700')} disabled={!!order || !!exch} onClick={() => setDialog('ownerDiscount')}><Tag className="h-4 w-4" /> {ownerDisc ? `${ownerDisc.mode === 'degustacao' ? 'Degustação' : 'Desconto sócios'} ativo (${ownerDisc.ownerName})` : 'Desconto sócios (preço de custo)'}</button>
             <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!discount || !!exch} onClick={() => setDialog('newOrder')} title="Recebe o pagamento agora, separa a mercadoria e a nota fiscal sai na entrega"><ClipboardList className="h-4 w-4" /> Gerar pedido pago</button>
-            <button className={clsx('btn-secondary col-span-2', rental && 'border-sky-400 text-sky-700')} disabled={!!ownerDisc || !!order || !!exch} onClick={() => setDialog('rental')} title="Aluga um carrinho junto com esta venda e imprime o termo de locação"><ShoppingCart className="h-4 w-4" /> {rental ? `Carrinho ${rental.cartCode} alugado nesta venda` : 'Alugar carrinho'}</button>
+            <button className="btn-secondary col-span-2" disabled={!!ownerDisc || !!order || !!exch} onClick={() => { setRentPrefill({ delivered: false, freight: '', rental: null, items: cart.map((l) => ({ productId: l.product.id, quantity: String(l.qty) })), clientDocument: customer?.document || null, accountId: state.data?.terminal.cash_account_id ?? null }); setDialog('rentSale'); }} title="Venda com NF-e: cliente completo (com CEP), produtos e aluguel do carrinho na mesma nota"><ShoppingCart className="h-4 w-4" /> Alugar carrinho (venda com NF-e)</button>
             {can('ifood.operate') && <button className="btn-secondary col-span-2" disabled={!cart.length || !!ownerDisc || !!order || !!exch || !!rental} onClick={() => setDialog('ifoodCart')}><Bike className="h-4 w-4" /> Finalizar como pedido iFood</button>}
           </div>
           {st.summary && (
@@ -831,6 +841,12 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
           </div>
         )}
         {dialog === 'pay' && <PaymentDialog total={exch ? due : total + rentalCents(rental)} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
+      </Modal>
+      <Modal open={dialog === 'rentSale'} size="xl" title="Alugar carrinho — venda com NF-e (produtos + aluguel)" dismissible={false} onClose={() => setDialog(null)}>
+        {dialog === 'rentSale' && rentPrefill && <SaleForm prefill={rentPrefill} onDone={(id) => { setRentSaleId(id); setCart([]); setCustomer(null); setDiscount(null); setRentPrefill(null); setDialog('rentSaleDone'); setMsg({ kind: 'warning', text: 'Aluguel lançado como venda a cliente com NF-e (produtos + carrinho). Imprima o termo de locação e a nota na tela da venda.' }); void qc.invalidateQueries({ queryKey: ['pos'] }); }} />}
+      </Modal>
+      <Modal open={dialog === 'rentSaleDone'} size="xl" title="Venda com aluguel de carrinho" onClose={() => setDialog(null)}>
+        {dialog === 'rentSaleDone' && rentSaleId && <SaleView id={rentSaleId} onOpen={(id) => setRentSaleId(id)} />}
       </Modal>
       <Modal open={dialog === 'rental'} size="lg" title="Alugar carrinho com esta venda" onClose={() => setDialog(null)}>
         {dialog === 'rental' && <RentalForm initial={rental} customer={customer} onDone={(d, c) => { if (d && c) { setRental(d); setCustomer(c); } if (rentalBack) { sale.reset(); setDialog('pay'); } else setDialog(null); setRentalBack(false); }} />}
@@ -1486,9 +1502,14 @@ function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; o
   const [cancelId, setCancelId] = useState<string | null>(null);
   const [noteFor, setNoteFor] = useState<{ id: string; number: string } | null>(null);
   const [reason, setReason] = useState('');
+  // operador: o Proprietário digita a própria senha aqui mesmo (fica na auditoria com o nome dele e o motivo)
+  const owners = useQuery({ queryKey: ['pos', 'owners'], queryFn: () => api.get<{ id: string; name: string }[]>('/pos/owners'), enabled: !owner });
+  const [ownerId, setOwnerId] = useState('');
+  const [ownerPwd, setOwnerPwd] = useState('');
   const cancel = useMutation({
-    mutationFn: () => api.post(`/pos/sales/${cancelId}/cancel`, { reason }),
-    onSuccess: () => { setCancelId(null); setReason(''); void qc.invalidateQueries({ queryKey: ['pos'] }); },
+    mutationFn: () => api.post(`/pos/sales/${cancelId}/cancel`, owner ? { reason } : { reason, ownerId, ownerPassword: ownerPwd }),
+    onSuccess: () => { setCancelId(null); setReason(''); setOwnerPwd(''); void qc.invalidateQueries({ queryKey: ['pos'] }); },
+    onError: () => setOwnerPwd(''),
   });
   const reprint = async (id: string) => printReceipt(await api.get<ReceiptData>(`/pos/sales/${id}`), true);
   return (
@@ -1497,8 +1518,19 @@ function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; o
       {cancelId && (
         <form className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3" onSubmit={(e) => { e.preventDefault(); cancel.mutate(); }}>
           <Field label="Motivo do cancelamento *"><input autoFocus className="input" required minLength={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
-          <p className="text-xs text-red-800">O estoque volta e o dinheiro é estornado do caixa. Nada é apagado: a venda fica registrada como cancelada.</p>
-          <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setCancelId(null)}>Voltar</button><button className="btn-danger" disabled={cancel.isPending}>Cancelar venda</button></div>
+          {!owner && (
+            <div className="grid gap-2 sm:grid-cols-2" data-owner-auth>
+              <Field label="Proprietário que autoriza *">
+                <select className="input" required value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
+                  <option value="">Selecione…</option>
+                  {owners.data?.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                </select>
+              </Field>
+              <Field label="Senha do Proprietário *"><input type="password" className="input" required autoComplete="off" value={ownerPwd} onChange={(e) => setOwnerPwd(e.target.value)} /></Field>
+            </div>
+          )}
+          <p className="text-xs text-red-800">O estoque volta e o dinheiro é estornado do caixa. Nada é apagado: a venda fica registrada como cancelada{!owner && ', em nome do Proprietário que autorizou (a senha não troca o usuário logado)'}.</p>
+          <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => { setCancelId(null); setOwnerPwd(''); }}>Voltar</button><button className="btn-danger" disabled={cancel.isPending || (!owner && (!ownerId || !ownerPwd))}>Cancelar venda</button></div>
         </form>
       )}
       {noteFor && <SaleNoteForm saleId={noteFor.id} saleNumber={noteFor.number} onDone={() => setNoteFor(null)} />}
@@ -1519,7 +1551,7 @@ function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; o
                   <button className="btn-ghost px-2 py-1 text-xs" onClick={() => void reprint(s.id)}>2ª via</button>
                   {s.cart_code && <button className="btn-ghost px-2 py-1 text-xs text-sky-700" onClick={() => void api.get<ReceiptData>(`/pos/sales/${s.id}`).then(printPosRentalTerm)}>Termo {s.cart_code}</button>}
                   {onExchange && s.status === 'concluida' && !s.order_number && <button className="btn-ghost px-2 py-1 text-xs text-violet-700" onClick={() => onExchange(s.id)}>Trocar produto</button>}
-                  {owner && s.status === 'concluida' && <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => setCancelId(s.id)}>Cancelar</button>}
+                  {s.status === 'concluida' && <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => setCancelId(s.id)} title={owner ? undefined : 'Pede a senha do Proprietário'}>Cancelar</button>}
                 </td>
               </tr>
             ))}
@@ -1527,7 +1559,7 @@ function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; o
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-slate-500">Registrou a forma de pagamento errada (ex.: débito no lugar de crédito)? Use <strong>Comentar</strong>: o financeiro vê e corrige. Cliente quer trocar um produto já pago? Use <strong>Trocar produto</strong>. {!owner && 'Cancelar venda: somente o Proprietário.'}</p>
+      <p className="text-xs text-slate-500">Registrou a forma de pagamento errada (ex.: débito no lugar de crédito)? Use <strong>Comentar</strong>: o financeiro vê e corrige. Cliente quer trocar um produto já pago? Use <strong>Trocar produto</strong>. {!owner && 'Cancelar venda: com a senha do Proprietário.'}</p>
     </div>
   );
 }

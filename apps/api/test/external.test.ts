@@ -67,8 +67,11 @@ describe('vendedor externo', () => {
     expect((await req(seller.cookie, 'POST', `/external/visits/${v.id}/cancel`, { reason: 'erro' })).statusCode).toBe(403);
     expect((await req(owner.cookie, 'POST', `/external/visits/${v.id}/cancel`, { reason: 'lançado no ponto errado' })).statusCode).toBe(200);
     await expect(getPool().query('UPDATE ext_visits SET sale_amount = 1 WHERE id = $1', [v.id])).rejects.toThrow(/imutável/);
+    // desde a migration 0083 o Estoquista também faz vendas externas (pedido do Proprietário); o Funcionário (só caixa) não
     const est = await asRole(app, 'ESTOQUISTA');
-    expect((await req(est.cookie, 'GET', '/external/visits')).statusCode).toBe(403);
+    expect((await req(est.cookie, 'GET', '/external/visits')).statusCode).toBe(200);
+    const func = await asRole(app, 'FUNCIONARIO');
+    expect((await req(func.cookie, 'GET', '/external/visits')).statusCode).toBe(403);
   });
 });
 

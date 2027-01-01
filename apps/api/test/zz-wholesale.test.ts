@@ -96,7 +96,8 @@ afterAll(async () => {
 describe('Vendas a clientes (NF-e modelo 55)', () => {
   it('permissões: funcionário não acessa; gerente e proprietário acessam', async () => {
     expect((await call(func.cookie, 'GET', '/wholesale/sales')).statusCode).toBe(403);
-    expect((await call(func.cookie, 'POST', '/wholesale/clients', { name: 'X Teste' })).statusCode).toBe(403);
+    // o caixa cadastra o cliente do aluguel de carrinho (venda com NF-e), mas não vê a lista de vendas nem vende sem carrinho
+    expect((await call(func.cookie, 'PUT', `/wholesale/clients/${randomUUID()}`, { name: 'X Teste' })).statusCode).toBe(403);
     expect((await call(gerente.cookie, 'GET', '/wholesale/sales')).statusCode).toBe(200);
     const o = (await call(gerente.cookie, 'GET', '/wholesale/options')).json();
     expect(o.products.find((p: { id: string }) => p.id === prod)).toMatchObject({ fiscal_ok: true, sale_price: '5.00' });

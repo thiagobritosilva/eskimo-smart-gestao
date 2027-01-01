@@ -6,6 +6,7 @@ import { getPool } from '../../db/pool.js';
 import { Errors } from '../../lib/errors.js';
 import { parse, uuidSchema } from '../../lib/validation.js';
 import * as svc from './pos.service.js';
+import { OWNER_ROLE } from '../auth/permissions.js';
 import { searchPosClients } from './clients.js';
 import * as orders from './orders.service.js';
 import * as exchange from './exchange.service.js';
@@ -248,8 +249,13 @@ export async function posRoutes(app: FastifyInstance) {
   });
   app.post('/pos/sales/:id/cancel', { preHandler: operate }, async (req) => {
     const { id } = parse(idParams, req.params);
-    const { reason } = parse(z.object({ reason: z.string().trim().min(3, 'Informe o motivo do cancelamento.').max(300) }), req.body);
-    return svc.cancelSale(actorOf(req), id, reason);
+    const b = parse(z.object({ reason: z.string().trim().min(3, 'Informe o motivo do cancelamento.').max(300),
+      ownerId: uuidSchema.optional(), ownerPassword: z.string().min(1).max(200).optional() }), req.body);
+    const actor = actorOf(req);
+    // operador (ex.: Estoquista): o Proprietário digita a própria senha no caixa dele
+    const who = actor.roleCode !== OWNER_ROLE && b.ownerId && b.ownerPassword
+      ? await svc.ownerActorByPassword(actor, b.ownerId, b.ownerPassword, `cancelar venda do caixa`) : actor;
+    return svc.cancelSale(who, id, b.reason);
   });
 
   // comentário do caixa na venda (ex.: "registrei débito, passou crédito") — operador da sessão, financeiro ou gerente
