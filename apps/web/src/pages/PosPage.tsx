@@ -1332,10 +1332,17 @@ export function printPosRentalTerm(r: ReceiptData) {
     items: r.items.map((i) => ({ ...i, unit: i.unit ?? 'UN' })), installments: [], fiscal: null,
     company: { name: r.company.name, tradeName: r.company.tradeName, document: r.company.document, stateRegistration: r.company.stateRegistration, address: r.company.address, city: r.company.city, phone: r.company.phone },
   };
-  const method = k.method_name ?? k.method_code ?? '';
+  const method = k.paid_at_pos_method_name ?? k.method_name ?? k.method_code ?? '';
+  const kp = rentalCustomerPaid(k);
+  const kAll = cents(k.amount) + (Number(k.freight_amount ?? 0) > 0 ? cents(k.freight_amount!) : 0);
+  const prodPaid = r.payments.reduce((t, p) => t + cents(p.amount), 0);
+  const paidDetail = [...r.payments.map((p) => `${p.method_name} R$ ${(cents(p.amount) / 100).toFixed(2).replace('.', ',')}`),
+    ...(kp.pos > 0 ? [`${k.paid_at_pos_method_name ?? 'aluguel'} R$ ${(kp.pos / 100).toFixed(2).replace('.', ',')} (locação)`] : []),
+    ...kp.others.map((o) => `${o.method ?? 'locação'} R$ ${(o.amount / 100).toFixed(2).replace('.', ',')} (locação, ${ymdBR(o.due)})`)].join(' + ');
   printCartRentalTerm(s, {
     docLabel: 'venda do caixa', address: k.renter_address, rg: k.renter_rg ?? null,
-    payText: rentalSplitText(k) ?? (Number(k.amount ?? 0) + Number(k.freight_amount ?? 0) === 0 ? 'Cortesia: cessão do carrinho sem cobrança de aluguel.' : k.title_status === 'quitado'
+    paid: r.status === 'cancelada' ? null : { cents: prodPaid + kp.paid, detail: paidDetail },
+    payText: rentalSplitText(k) ?? (kAll === 0 ? 'Cortesia: cessão do carrinho sem cobrança de aluguel.' : (k.title_status === 'quitado' || kp.paid >= kAll)
       ? `Pagamento à vista${Number(k.freight_amount ?? 0) > 0 ? ' (locação + frete)' : ''}, em ${method.toLowerCase()}, recebido no ato, no caixa da loja (cobrado à parte da nota fiscal dos produtos).`
       : `Pagamento à vista${Number(k.freight_amount ?? 0) > 0 ? ' (locação + frete)' : ''}, em ${method.toLowerCase()}, no caixa da loja, a confirmar no recebimento (cobrado à parte da nota fiscal dos produtos).`),
   });

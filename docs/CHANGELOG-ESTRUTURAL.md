@@ -1532,3 +1532,9 @@ com impacto e estratégia de preservação de dados.
   (baixa em Contas a receber, quem tem `finance.manage`) apenas para o restante combinado.
 - `GET /api/pos/sales/:id` → `cartRental.paid_at_pos`, `paid_at_pos_method_name` e, por parcela, `id` e `paid_method`.
 - **Testes:** `zz-caixa-aluguel-nfe.test.ts` (débito no caixa conta como pago; baixa de restante com a forma real).
+
+## Termo de locação com o valor total de tudo (2027-01-01, sem migração)
+- Termo de entrega e locação de carrinho (caixa, Vendas a clientes e Carrinhos): novo quadro **Valor total (produtos + locação)** com
+  produtos, locação, frete e **TOTAL GERAL** (por extenso). Na NF-e com o carrinho na nota, o total da venda já inclui a locação.
+- Termo da venda do caixa: "Pago pelo(a) locatário(a)" com as formas (produtos + locação) e "A pagar" só se houver restante;
+  aluguel pago em cartão/Pix no caixa aparece como **recebido no ato** (antes: "a confirmar no recebimento").

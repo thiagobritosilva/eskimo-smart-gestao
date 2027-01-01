@@ -41,7 +41,7 @@ export function reaisPorExtenso(v: string | number): string {
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000) + 1;
 
 /** Opções para o termo gerado no caixa (venda do caixa, em vez de pedido de venda a cliente). */
-export interface TermOptions { docLabel?: string; payText?: string; address?: string | null; rg?: string | null }
+export interface TermOptions { docLabel?: string; payText?: string; address?: string | null; rg?: string | null; /** pago pelo cliente (produtos + aluguel), quando se sabe: ex. venda do caixa */ paid?: { cents: number; detail: string } | null }
 
 export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
   const rent = s.cart_rental;
@@ -132,6 +132,25 @@ export function printCartRentalTerm(s: MirrorSale, opts: TermOptions = {}) {
     <table class="items"><thead><tr><th class="c" style="width:5%">#</th><th>Produto</th><th class="c" style="width:7%">Un.</th><th class="r" style="width:10%">Qtd.</th><th class="r" style="width:14%">Total (R$)</th></tr></thead>
       <tbody>${items}</tbody>
       <tfoot><tr><td colspan="4" class="r"><b>Total ${de} ${esc(label)} nº ${esc(s.number)}</b></td><td class="r"><b>${money(s.net_amount)}</b></td></tr></tfoot></table>
+
+    ${(() => {
+      // valor total de tudo: produtos + aluguel + frete (na NF-e com o carrinho dentro da nota, o total da venda já inclui o aluguel)
+      const rc = Math.round(Number(rent.amount ?? 0) * 100); const fc = Math.round(Number(rent.freight ?? 0) * 100);
+      const vc = Math.round(Number(s.net_amount ?? 0) * 100);
+      const prodC = rent.in_nfe ? Math.max(vc - rc - fc, 0) : vc;
+      const totalC = rent.in_nfe ? vc : vc + rc + fc;
+      const br = (c: number) => (c / 100).toFixed(2);
+      return `<h2>Valor total (produtos + locação)</h2>
+    <table class="items" data-term-total><tbody>
+      <tr><td>Produtos ${opts.docLabel ? 'da venda vinculada' : 'do pedido vinculado'}</td><td class="r">R$ ${money(br(prodC))}</td></tr>
+      <tr><td>Locação do carrinho${rent.in_nfe ? ' (na nota fiscal, como outras despesas)' : ''}</td><td class="r">R$ ${money(br(rc))}</td></tr>
+      ${fc > 0 ? `<tr><td>Frete (entrega e retirada)</td><td class="r">R$ ${money(br(fc))}</td></tr>` : ''}
+      <tr><td><b>TOTAL GERAL</b></td><td class="r"><b>R$ ${money(br(totalC))}</b></td></tr>
+      ${opts.paid ? `<tr><td>Pago pelo(a) locatário(a)${opts.paid.detail ? ` — ${esc(opts.paid.detail)}` : ''}</td><td class="r"><b>R$ ${money(br(opts.paid.cents))}</b></td></tr>
+        ${totalC - opts.paid.cents > 0 ? `<tr><td>A pagar</td><td class="r"><b>R$ ${money(br(totalC - opts.paid.cents))}</b></td></tr>` : ''}` : ''}
+    </tbody></table>
+    <div style="margin-top:2px">Total geral: <b>R$ ${money(br(totalC))}</b> (${esc(reaisPorExtenso(br(totalC)))}).</div>`;
+    })()}
 
     <h2>Condições</h2>
     <ol>
