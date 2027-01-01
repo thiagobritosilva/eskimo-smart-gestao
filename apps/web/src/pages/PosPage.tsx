@@ -47,7 +47,9 @@ interface PosRental {
   renter_name: string; renter_document: string | null; renter_rg?: string | null; renter_phone: string | null; renter_address: string | null; cancelled: boolean;
   method_code: string | null; method_name: string | null; title_status: string | null;
   freight_amount?: string | null; delivered?: boolean | null;
-  installments?: { number: number; due_date: string; amount: string; settled: string }[] | null;
+  installments?: { id?: string; number: number; due_date: string; amount: string; settled: string; paid_method?: string | null }[] | null;
+  /** quanto o cliente pagou do aluguel no caixa, junto com os produtos (cartão/Pix: repasse da operadora fica a receber) */
+  paid_at_pos?: string | null; paid_at_pos_method_name?: string | null;
 }
 /** aluguel em montagem no caixa: o pagamento sai do mesmo pagamento da venda (total = produtos + aluguel + frete) */
 export interface RentalDetails { tradeName?: string | null; legalName?: string | null; email?: string | null; cep?: string | null; street?: string | null; streetNumber?: string | null; complement?: string | null; district?: string | null; city?: string | null; uf?: string | null; ieIndicator?: string | null; ie?: string | null }
@@ -56,6 +58,12 @@ export interface RentalLater { dueDate: string; amount: string; methodCode: stri
 export interface RentalDraft { cartId: string; cartCode: string; startedOn: string; expectedReturn: string; amount: string; delivered: boolean; freight: string; phone: string; address: string; rg?: string; details?: RentalDetails | null; remaining?: RentalLater[] }
 /** Aluguel começado na tela Carrinhos e levado ao caixa para bipar os produtos e faturar. */
 export interface PosRentalHandoff { rental: RentalDraft; customer: { name: string; document: string } }
+/** aluguel pago pelo CLIENTE: o que pagou no caixa + baixas das demais parcelas (a parcela paga no caixa é a 1ª) */
+function rentalCustomerPaid(k: PosRental): { pos: number; others: { amount: number; method: string | null; due: string }[]; paid: number } {
+  const pos = cents(k.paid_at_pos ?? '0');
+  const others = (k.installments ?? []).filter((i) => (pos > 0 ? i.number > 1 : true) && cents(i.settled) > 0).map((i) => ({ amount: cents(i.settled), method: i.paid_method ?? null, due: i.due_date }));
+  return { pos, others, paid: pos + others.reduce((t, o) => t + o.amount, 0) };
+}
 const rentalTotalCents = (r: RentalDraft | null) => (r ? cents(toDecimal(r.amount)) + (r.delivered ? cents(toDecimal(r.freight) || '0') : 0) : 0);
 const laterCents = (r: RentalDraft | null) => (r?.remaining ?? []).reduce((t, x) => t + cents(toDecimal(x.amount) || '0'), 0);
 /** o que se cobra HOJE pelo aluguel/frete (o restante fica a receber nas datas combinadas) */
@@ -112,6 +120,7 @@ export function printReceipt(r: ReceiptData, copy = false, opts: { order?: boole
   const kFreight = k && Number(k.freight_amount ?? 0) > 0 ? cents(k.freight_amount!) : 0;
   const kAll = k ? cents(k.amount) + kFreight : 0;
   const kInst = k?.installments ?? [];
+  const kPaid = k ? rentalCustomerPaid(k) : null;
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
   const c = r.company;
   const qtyItems = r.items.reduce((s, i) => s + Number(i.quantity), 0);
@@ -149,11 +158,14 @@ export function printReceipt(r: ReceiptData, copy = false, opts: { order?: boole
       ${opts.order && k ? `<tr><td>Aluguel carrinho ${esc(k.cart_code)} (${esc(ymdBR(k.started_on))}${k.expected_return && k.expected_return !== k.started_on ? ` a ${esc(ymdBR(k.expected_return))}` : ''})</td><td class="r">R$ ${num(k.amount)}</td></tr>
         ${kFreight ? `<tr><td>Frete (entrega do carrinho)</td><td class="r">R$ ${num(kFreight / 100)}</td></tr>` : ''}
         <tr class="b"><td>TOTAL DO PEDIDO</td><td class="r">R$ ${num((cents(r.net_amount) + kAll) / 100)}</td></tr>
-        ${kInst.length ? `<tr><td colspan="2" class="sm">Aluguel${kFreight ? ' + frete' : ''}: ${kInst.map((i) => `R$ ${num(i.amount)} em ${esc(ymdBR(i.due_date))}${cents(i.settled) >= cents(i.amount) ? ' (pago)' : ' (a pagar)'}`).join('; ')}</td></tr>` : ''}`
+        ${kInst.length > 1 || (kPaid && kAll - kPaid.paid > 0) ? `<tr><td colspan="2" class="sm">Aluguel${kFreight ? ' + frete' : ''}: ${kInst.map((i) => `R$ ${num(i.amount)} em ${esc(ymdBR(i.due_date))}${(kPaid!.pos > 0 && i.number === 1) || cents(i.settled) >= cents(i.amount) ? ' (pago)' : ' (a pagar)'}`).join('; ')}</td></tr>` : ''}`
       : r.cartRental && !r.cartRental.cancelled ? `<tr><td>Aluguel carrinho ${esc(r.cartRental.cart_code)}${Number(r.cartRental.freight_amount ?? 0) > 0 ? ' + frete' : ''} (hoje)</td><td class="r">R$ ${num(rentalToday(r.cartRental) / 100)}</td></tr><tr class="b"><td>TOTAL COBRADO</td><td class="r">R$ ${num((cents(r.net_amount) + rentalToday(r.cartRental)) / 100)}</td></tr>` : ''}
       <tr class="b"><td>FORMA DE PAGAMENTO</td><td class="r">VALOR PAGO</td></tr>
       ${pays}
-      ${opts.order && k ? kInst.filter((i) => cents(i.settled) > 0).map((i) => `<tr><td>Aluguel${kFreight ? ' + frete' : ''}${k.method_name ? ` (${esc(k.method_name)})` : ''} — ${esc(ymdBR(i.due_date))}</td><td class="r">R$ ${num(i.settled)}</td></tr>`).join('') : ''}
+      ${opts.order && kPaid ? `${kPaid.pos > 0 ? `<tr><td>${esc(k!.paid_at_pos_method_name ?? 'Aluguel')} (aluguel${kFreight ? ' + frete' : ''})</td><td class="r">R$ ${num(kPaid.pos / 100)}</td></tr>` : ''}
+        ${kPaid.others.map((o) => `<tr><td>${esc(o.method ?? 'Aluguel')} (aluguel, ${esc(ymdBR(o.due))})</td><td class="r">R$ ${num(o.amount / 100)}</td></tr>`).join('')}
+        ${kAll - kPaid.paid > 0 ? `<tr><td>A pagar (aluguel)</td><td class="r">R$ ${num((kAll - kPaid.paid) / 100)}</td></tr>` : ''}
+        <tr class="b"><td>TOTAL PAGO</td><td class="r">R$ ${num((r.payments.reduce((t, p) => t + cents(p.amount), 0) + kPaid.paid) / 100)}</td></tr>` : ''}
       ${change > 0 ? `<tr><td>Troco</td><td class="r">R$ ${num(change)}</td></tr>` : ''}
     </table>
     ${r.exchange ? `<hr><div class="b">TROCA nº ${esc(r.exchange.number)} — da venda nº ${esc(r.exchange.original_number)}</div>
@@ -1232,11 +1244,33 @@ function DiscountForm({ gross, owner, initial, onSave }: { gross: number; owner:
 /** Venda do caixa ligada a um aluguel de carrinho (aberta pela tela Carrinhos): total com o aluguel e impressões. */
 export function CaixaSaleSummary({ id }: { id: string }) {
   const q = useQuery({ queryKey: ['pos', 'sale', id], queryFn: () => api.get<ReceiptData>(`/pos/sales/${id}`) });
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  // aluguel que ficou "a pagar" mas o cliente já pagou: baixa na conta a receber do carrinho (com forma e conta, auditado)
+  const canSettle = can('finance.manage');
+  const accounts = useQuery({ queryKey: ['finance', 'accounts', 'settle'], enabled: canSettle, queryFn: () => api.get<{ id: string; name: string; is_active?: boolean }[]>('/finance/accounts') });
+  const [payOpen, setPayOpen] = useState(false);
+  const [payMethod, setPayMethod] = useState('debito');
+  const [payAccount, setPayAccount] = useState('');
+  const [payKey] = useState(() => crypto.randomUUID());
+  const settle = useMutation({
+    mutationFn: async () => {
+      const kk = q.data?.cartRental; const posPaid = cents(kk?.paid_at_pos ?? '0') > 0;
+      const open = (kk?.installments ?? []).filter((i) => i.id && !(posPaid && i.number === 1) && cents(i.settled) < cents(i.amount));
+      for (const [n, i] of open.entries()) {
+        await api.post(`/finance/installments/${i.id}/settle`, { accountId: payAccount, principal: ((cents(i.amount) - cents(i.settled)) / 100).toFixed(2), paymentMethodCode: payMethod, idempotencyKey: `${payKey}:${n}` });
+      }
+    },
+    onSuccess: () => { setPayOpen(false); void qc.invalidateQueries({ queryKey: ['pos', 'sale', id] }); void qc.invalidateQueries({ queryKey: ['finance'] }); },
+  });
   if (q.isError) return <Alert>{errorMessage(q.error)}</Alert>;
   if (!q.data) return <Spinner />;
   const r = q.data;
   const k = r.cartRental && !r.cartRental.cancelled ? r.cartRental : null;
   const kAll = k ? cents(k.amount) + (Number(k.freight_amount ?? 0) > 0 ? cents(k.freight_amount!) : 0) : 0;
+  const kPaid = k ? rentalCustomerPaid(k) : null;
+  const kDue = k && kPaid ? Math.max(kAll - kPaid.paid, 0) : 0;
+  const prodPaid = r.payments.reduce((t, p) => t + cents(p.amount), 0);
   return (
     <div className="space-y-3 text-sm" data-caixa-sale>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1254,7 +1288,28 @@ export function CaixaSaleSummary({ id }: { id: string }) {
           <tr className="text-base font-bold"><td className="py-1" data-caixa-total>Total do pedido</td><td /><td className="text-right">{formatMoney((cents(r.net_amount) + kAll) / 100)}</td></tr>
         </tbody>
       </table>
-      {k?.installments?.length ? <div className="text-xs text-slate-600">Aluguel: {k.installments.map((i) => `${formatMoney(i.amount)} em ${ymdBR(i.due_date)}${cents(i.settled) >= cents(i.amount) ? ' (pago)' : ' (a pagar)'}`).join(' · ')}</div> : null}
+      {k && kPaid && (
+        <div className="text-xs text-slate-600" data-caixa-paid>
+          Pago pelo cliente: <b>{formatMoney((prodPaid + kPaid.paid) / 100)}</b> ({r.payments.map((p) => `${p.method_name} ${formatMoney(p.amount)}`).join(' + ')}{kPaid.pos > 0 ? ` + ${k.paid_at_pos_method_name ?? 'aluguel'} ${formatMoney(kPaid.pos / 100)} (aluguel)` : ''}{kPaid.others.map((o) => ` + ${o.method ?? 'aluguel'} ${formatMoney(o.amount / 100)} (aluguel, ${ymdBR(o.due)})`).join('')})
+          {kDue > 0 ? <> · <span className="font-semibold text-amber-800">aluguel a pagar: {formatMoney(kDue / 100)}</span></> : ' · aluguel quitado pelo cliente'}
+          {kPaid.pos > 0 && k.paid_at_pos_method_name && !/dinheiro/i.test(k.paid_at_pos_method_name) && <div className="text-slate-500">Em cartão/Pix o repasse da operadora fica em Contas a receber até cair na conta (igual às vendas do caixa).</div>}
+        </div>
+      )}
+      {k && r.status !== 'cancelada' && kDue > 0 && (
+        canSettle ? (
+          !payOpen ? <button className="btn-secondary" data-settle-open onClick={() => setPayOpen(true)}><Banknote className="h-4 w-4" /> Registrar recebimento do aluguel</button> : (
+            <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3" data-settle>
+              <div className="text-xs text-emerald-900">O cliente pagou o restante do aluguel? Dá baixa em {formatMoney(kDue / 100)} na conta a receber do carrinho (fica no Financeiro e na auditoria).</div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Field label="Forma de pagamento"><select className="input" value={payMethod} onChange={(e) => setPayMethod(e.target.value)}>{Object.entries(METHODS_LABEL).map(([c, n]) => <option key={c} value={c}>{n}</option>)}</select></Field>
+                <Field label="Entrou na conta"><select className="input" value={payAccount} onChange={(e) => setPayAccount(e.target.value)}><option value="">Selecione…</option>{(accounts.data ?? []).filter((a) => a.is_active !== false).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></Field>
+              </div>
+              {settle.isError && <Alert>{errorMessage(settle.error)}</Alert>}
+              <div className="flex gap-2"><button className="btn-primary" disabled={!payAccount || settle.isPending} onClick={() => settle.mutate()}>{settle.isPending ? 'Registrando…' : 'Confirmar recebimento'}</button><button className="btn-ghost" onClick={() => setPayOpen(false)}>Voltar</button></div>
+            </div>
+          )
+        ) : <div className="text-xs text-amber-800">Aluguel ainda a receber. Se o cliente já pagou, peça ao financeiro (ou ao Proprietário) para dar baixa.</div>
+      )}
       <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3">
         <button className="btn-primary" onClick={() => printReceipt(r, false, { order: true })}><Printer className="h-4 w-4" /> Imprimir pedido (produtos + aluguel)</button>
         {r.fiscal && (r.fiscal.status === 'autorizada' || r.fiscal.status === 'cancelada') && <button className="btn-secondary" onClick={() => void printNfce({ ...r, fiscal: r.fiscal! }, true)}><Receipt className="h-4 w-4" /> Imprimir NFC-e (produtos)</button>}

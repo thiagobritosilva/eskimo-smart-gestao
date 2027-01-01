@@ -1521,3 +1521,14 @@ com impacto e estratégia de preservação de dados.
   **Imprimir pedido (produtos + aluguel)** — documento não fiscal com os produtos, o aluguel inteiro, o frete, as parcelas e o total —,
   a NFC-e (só produtos) e o termo de locação. A NFC-e continua sem o aluguel (locação de bem móvel; SV 31/STF).
 - **Testes:** `zz-caixa-aluguel-nfe.test.ts` (total da venda do caixa no card do carrinho).
+
+## 0084_aluguel_pago_no_caixa — pedido impresso com o valor pago completo (2027-01-01)
+- No caixa o aluguel é pago **junto com os produtos, na hora**. Em débito/crédito/Pix a conta a receber do aluguel continua em aberto
+  como **repasse da operadora** (igual às vendas em cartão do caixa), mas o pedido mostrava "a pagar" e VALOR PAGO só dos produtos.
+- **Migration 0084:** `cart_rentals.paid_at_pos` e `paid_at_pos_method` (quanto do aluguel o cliente pagou no caixa e a forma).
+  Só adiciona colunas; aluguéis antigos são lidos pela observação da conta (sem "Restante" combinado = pago inteiro no caixa).
+- Pedido impresso (Carrinhos › Venda / imprimir): forma de pagamento dos produtos **e do aluguel**, **TOTAL PAGO**, e "A pagar (aluguel)"
+  só quando houve restante combinado. Resumo da venda: "Pago pelo cliente" e botão **Registrar recebimento do aluguel**
+  (baixa em Contas a receber, quem tem `finance.manage`) apenas para o restante combinado.
+- `GET /api/pos/sales/:id` → `cartRental.paid_at_pos`, `paid_at_pos_method_name` e, por parcela, `id` e `paid_method`.
+- **Testes:** `zz-caixa-aluguel-nfe.test.ts` (débito no caixa conta como pago; baixa de restante com a forma real).

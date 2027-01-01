@@ -835,10 +835,11 @@ async function rentCartAtPos(
   }
   const row = (await db.query<{ id: string; number: string }>(
     `INSERT INTO cart_rentals (cart_id, renter_name, renter_document, renter_phone, renter_address, started_on, expected_return, amount, billing_period,
-                               title_id, notes, idempotency_key, created_by, sale_id, freight_amount, delivered, client_id, renter_rg)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'avulso', $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING id, number::text`,
+                               title_id, notes, idempotency_key, created_by, sale_id, freight_amount, delivered, client_id, renter_rg, paid_at_pos, paid_at_pos_method)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'avulso', $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19) RETURNING id, number::text`,
     [r.cartId, name, input.customerDocument ?? null, r.renterPhone?.trim() || null, r.renterAddress?.trim() || null, r.startedOn, until, fromCents(amount),
-      t?.id ?? null, `Venda do caixa ${terminal.code} nº ${number}${amount + freight === 0 ? ' — aluguel de cortesia' : ''}`, `venda:${saleId}`, actor.userId, saleId, fromCents(freight), delivered, clientId, rentRg],
+      t?.id ?? null, `Venda do caixa ${terminal.code} nº ${number}${amount + freight === 0 ? ' — aluguel de cortesia' : ''}`, `venda:${saleId}`, actor.userId, saleId, fromCents(freight), delivered, clientId, rentRg,
+      fromCents(todayCents), todayCents > 0 ? r.methodCode : null],
   )).rows[0]!;
   if (clientId) await db.query('UPDATE sales SET client_id = $2 WHERE id = $1 AND client_id IS NULL', [saleId, clientId]);
   return { rental: row.number, cart: cart.code, startedOn: r.startedOn, until, amount: fromCents(amount), freight: fromCents(freight), delivered, method: r.methodCode, paidToday: fromCents(todayCents), remaining: later.length ? later.map((x) => ({ dueDate: x.dueDate, amount: fromCents(x.cents), methodCode: x.methodCode })) : undefined, clientId };
@@ -876,7 +877,13 @@ export async function getSaleReceipt(saleId: string) {
     `SELECT r.id, r.number AS rental_number, l.code AS cart_code, l.name AS cart_name, k.number AS cart_number, r.started_on::text, r.expected_return::text,
             r.amount::text, r.freight_amount::text, r.delivered, r.client_id, r.renter_name, r.renter_document, r.renter_rg, r.renter_phone, r.renter_address, r.cancelled_at IS NOT NULL AS cancelled,
             t.payment_method_code AS method_code, pm.name AS method_name, t.status AS title_status,
-            (SELECT json_agg(json_build_object('number', fi.number, 'due_date', fi.due_date::text, 'amount', fi.amount::text, 'settled', fi.settled::text) ORDER BY fi.number)
+            -- pago pelo cliente no caixa (junto com os produtos); aluguéis antigos: tudo, se não havia "restante" combinado
+            coalesce(r.paid_at_pos, CASE WHEN t.id IS NOT NULL AND coalesce(t.notes, '') NOT LIKE '%Restante:%' THEN t.total_amount END, 0)::text AS paid_at_pos,
+            coalesce((SELECT name FROM payment_methods WHERE code = r.paid_at_pos_method), pm.name) AS paid_at_pos_method_name,
+            (SELECT json_agg(json_build_object('id', fi.id, 'number', fi.number, 'due_date', fi.due_date::text, 'amount', fi.amount::text, 'settled', fi.settled::text,
+                    'paid_method', (SELECT pm2.name FROM installment_settlements st JOIN financial_transactions ft ON ft.id = st.transaction_id
+                                      JOIN payment_methods pm2 ON pm2.code = ft.payment_method_code
+                                     WHERE st.installment_id = fi.id ORDER BY st.created_at DESC LIMIT 1)) ORDER BY fi.number)
                FROM financial_installments fi WHERE fi.title_id = r.title_id) AS installments
      FROM cart_rentals r JOIN locations l ON l.id = r.cart_id LEFT JOIN carts k ON k.location_id = r.cart_id
      LEFT JOIN financial_titles t ON t.id = r.title_id LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code

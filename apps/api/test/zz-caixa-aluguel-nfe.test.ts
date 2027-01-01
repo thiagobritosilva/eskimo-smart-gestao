@@ -142,4 +142,36 @@ describe('tela Carrinhos: venda ligada ao aluguel', () => {
     const r = await call(operador.cookie, 'GET', `/pos/sales/${s.json().id}`);
     expect(r.json().cartRental).toMatchObject({ amount: '119.00', cart_code: expect.any(String) });
   });
+
+  it('aluguel que ficou a pagar: baixa com a forma real (débito) e o comprovante passa a mostrar o pago', async () => {
+    const nc = await call(owner.cookie, 'POST', '/carts', { ownership: 'proprio', notes: 'Carrinho ficticio baixa aluguel' });
+    const cart = nc.json().id;
+    const s = await call(operador.cookie, 'POST', '/pos/sales', {
+      terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '5' }], payments: [{ methodCode: 'debito', amount: '20.00' }],
+      customerName: 'Cliente Ficticia Baixa', customerDocument: CPF,
+      cartRental: { cartId: cart, startedOn: today(), expectedReturn: today(), amount: '119.00', renterPhone: '(61) 90000-1313', renterAddress: 'Rua Ficticia 2, Brasília/DF',
+        remaining: [{ dueDate: today(), amount: '119.00', methodCode: 'debito' }] },
+    });
+    expect(s.statusCode, s.body).toBe(201);
+    const before = (await call(owner.cookie, 'GET', `/pos/sales/${s.json().id}`)).json().cartRental.installments;
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({ amount: '119.00', settled: '0.00', paid_method: null, id: expect.any(String) });
+    const st = await call(owner.cookie, 'POST', `/finance/installments/${before[0].id}/settle`, { accountId: acc, principal: '119.00', paymentMethodCode: 'debito', idempotencyKey: randomUUID() });
+    expect(st.statusCode, st.body).toBeLessThan(300);
+    const after = (await call(owner.cookie, 'GET', `/pos/sales/${s.json().id}`)).json().cartRental.installments[0];
+    expect(after).toMatchObject({ settled: '119.00', paid_method: expect.stringMatching(/d[ée]bito/i) });
+  });
+
+  it('caixa: aluguel pago no débito junto com os produtos conta como pago pelo cliente (repasse da operadora a receber)', async () => {
+    const nc = await call(owner.cookie, 'POST', '/carts', { ownership: 'proprio', notes: 'Carrinho ficticio debito' });
+    const s = await call(operador.cookie, 'POST', '/pos/sales', {
+      terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '5' }], payments: [{ methodCode: 'debito', amount: '139.00' }],
+      customerName: 'Cliente Ficticia Debito', customerDocument: CPF,
+      cartRental: { cartId: nc.json().id, startedOn: today(), expectedReturn: today(), amount: '119.00', renterPhone: '(61) 90000-1414', renterAddress: 'Rua Ficticia 3, Brasília/DF' },
+    });
+    expect(s.statusCode, s.body).toBe(201);
+    const k = (await call(owner.cookie, 'GET', `/pos/sales/${s.json().id}`)).json().cartRental;
+    expect(k).toMatchObject({ paid_at_pos: '119.00', paid_at_pos_method_name: expect.stringMatching(/d[ée]bito/i) });
+    expect(k.installments).toEqual([expect.objectContaining({ amount: '119.00', settled: '0.00' })]); // repasse da operadora ainda a receber
+  });
 });
