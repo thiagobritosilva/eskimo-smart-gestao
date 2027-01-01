@@ -122,3 +122,24 @@ describe('perfil Estoquista e cancelamento com a senha do Proprietário', () => 
     expect(a.metadata).toMatchObject({ authorizedByOwner: owner.id, requestedBy: operador.id, viaPassword: true, reason: 'Cliente desistiu' });
   });
 });
+
+describe('tela Carrinhos: venda ligada ao aluguel', () => {
+  it('card do carrinho traz o total da venda do caixa (produtos) para somar ao aluguel e abrir a impressão', async () => {
+    // carrinho novo só deste teste (os outros podem ter aluguel aberto de outros arquivos de teste)
+    const nc = await call(owner.cookie, 'POST', '/carts', { ownership: 'proprio', notes: 'Carrinho ficticio do teste do card' });
+    expect(nc.statusCode, nc.body).toBe(201);
+    const cart = nc.json().id ?? nc.json().location_id;
+    const s = await call(operador.cookie, 'POST', '/pos/sales', {
+      terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '10' }], payments: [{ methodCode: 'dinheiro', amount: '159.00' }],
+      customerName: 'Cliente Ficticia Card', customerDocument: CPF,
+      cartRental: { cartId: cart, startedOn: today(), expectedReturn: today(), amount: '119.00', renterPhone: '(61) 90000-1212', renterAddress: 'Rua Ficticia 1, Brasília/DF' },
+    });
+    expect(s.statusCode, s.body).toBe(201);
+    const list = await call(owner.cookie, 'GET', '/carts');
+    expect(list.statusCode).toBe(200);
+    const c = list.json().find((x: { id: string }) => x.id === cart);
+    expect(c.open_rental).toMatchObject({ sale_id: s.json().id, sale_model: 'CAIXA', sale_total: '40.00', amount: '119.00' }); // 10 × 4,00 + aluguel 119,00 = 159,00
+    const r = await call(operador.cookie, 'GET', `/pos/sales/${s.json().id}`);
+    expect(r.json().cartRental).toMatchObject({ amount: '119.00', cart_code: expect.any(String) });
+  });
+});

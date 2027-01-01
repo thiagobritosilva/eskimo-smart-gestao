@@ -42,7 +42,8 @@ export async function listCarts() {
             (SELECT to_jsonb(r) - 'idempotency_key' FROM (
                SELECT r.id, r.number, r.renter_name, r.renter_document, r.renter_rg, r.renter_phone, r.started_on::text, r.expected_return::text,
                       r.amount::text, r.billing_period, r.title_id, r.notes, r.created_by, r.freight_amount::text, r.delivered, r.sale_id,
-                      (SELECT document_model FROM sales WHERE id = r.sale_id) AS sale_model, (SELECT document_number FROM sales WHERE id = r.sale_id) AS sale_number
+                      (SELECT document_model FROM sales WHERE id = r.sale_id) AS sale_model, (SELECT document_number FROM sales WHERE id = r.sale_id) AS sale_number,
+                      (SELECT net_amount::text FROM sales WHERE id = r.sale_id) AS sale_total, (SELECT other_amount::text FROM sales WHERE id = r.sale_id) AS sale_other
                FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
                  AND r.started_on <= (now() AT TIME ZONE 'America/Sao_Paulo')::date
                ORDER BY r.started_on LIMIT 1) r) AS open_rental,
@@ -52,7 +53,9 @@ export async function listCarts() {
                                                          'billing_period', r.billing_period, 'title_id', r.title_id, 'notes', r.notes,
                                                          'freight_amount', r.freight_amount::text, 'delivered', r.delivered, 'sale_id', r.sale_id,
                                                          'sale_model', (SELECT document_model FROM sales WHERE id = r.sale_id),
-                                                         'sale_number', (SELECT document_number FROM sales WHERE id = r.sale_id)) ORDER BY r.started_on)
+                                                         'sale_number', (SELECT document_number FROM sales WHERE id = r.sale_id),
+                                                         'sale_total', (SELECT net_amount::text FROM sales WHERE id = r.sale_id),
+                                                         'sale_other', (SELECT other_amount::text FROM sales WHERE id = r.sale_id)) ORDER BY r.started_on)
                       FROM cart_rentals r WHERE r.cart_id = l.id AND r.returned_on IS NULL AND r.cancelled_at IS NULL
                         AND r.started_on > (now() AT TIME ZONE 'America/Sao_Paulo')::date), '[]') AS upcoming,
             (SELECT count(*)::int FROM cart_rentals r WHERE r.cart_id = l.id) AS rentals_count
@@ -455,7 +458,7 @@ export function maskRentalValues<T>(rows: T, actor: { userId: string; permission
   if (actor.permissions.includes('finance.view')) return rows;
   const strip = (r: Record<string, unknown> | null) => {
     if (!r || r.created_by === actor.userId) return r;
-    const { amount: _a, title_id: _t, title_number: _n, title_status: _s, ...rest } = r;
+    const { amount: _a, title_id: _t, title_number: _n, title_status: _s, sale_total: _st, sale_other: _so, ...rest } = r;
     return rest;
   };
   return (rows as unknown as Record<string, unknown>[]).map((r) => ('open_rental' in r

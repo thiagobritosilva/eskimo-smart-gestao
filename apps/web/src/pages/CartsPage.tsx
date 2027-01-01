@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, History, IceCreamCone, KeyRound, Pencil, Plus, ShoppingCart, Undo2, Wrench } from 'lucide-react';
+import { FileText, History, IceCreamCone, KeyRound, Pencil, Plus, Printer, ShoppingCart, Undo2, Wrench } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
@@ -9,7 +9,7 @@ import { formatDate, formatMoney, formatQty, todayYMD, toDecimal } from '../lib/
 import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { ClientPicker, formatDoc, type PosClient } from '../components/pos-client-picker';
-import type { PosRentalHandoff } from './PosPage';
+import { CaixaSaleSummary, type PosRentalHandoff } from './PosPage';
 import { RentalSplit, splitPayload, type SplitRow } from '../components/rental-split';
 import { SaleForm, SaleView, type WholesalePrefill } from './WholesalePage';
 
@@ -17,6 +17,7 @@ interface OpenRental {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_phone: string | null;
   started_on: string; expected_return: string | null; amount: string | null; billing_period: string | null; title_id: string | null; notes: string | null;
   freight_amount?: string | null; delivered?: boolean | null; sale_id?: string | null; sale_model?: 'NFE' | 'CAIXA' | null; sale_number?: string | null;
+  sale_total?: string | null; sale_other?: string | null;
 }
 interface Cart {
   id: string; code: string; name: string; number: number; ownership: 'eskimo' | 'proprio'; physical_location: string | null;
@@ -373,7 +374,7 @@ function EditCart({ cart, onDone }: { cart?: Cart; onDone: () => void }) {
   );
 }
 
-type Dialog = { kind: 'rent' | 'return' | 'history' | 'edit'; cart: Cart } | { kind: 'change'; cart: Cart; rental: AnyRental } | { kind: 'order'; cart: Cart; prefill: WholesalePrefill } | { kind: 'sale'; cart: Cart; saleId: string } | { kind: 'new' } | null;
+type Dialog = { kind: 'rent' | 'return' | 'history' | 'edit'; cart: Cart } | { kind: 'change'; cart: Cart; rental: AnyRental } | { kind: 'order'; cart: Cart; prefill: WholesalePrefill } | { kind: 'sale'; cart: Cart; saleId: string } | { kind: 'posSale'; cart: Cart; saleId: string } | { kind: 'new' } | null;
 
 /** Cancelar reserva futura (com motivo). */
 /** Alterar aluguel: a reserva atual é cancelada com o motivo e outra é lançada com os novos dados (ligada à original). */
@@ -506,7 +507,7 @@ export function CartsPage() {
   const off = carts.filter((c) => c.status !== 'operando');
   const late = carts.filter((c) => c.open_rental?.expected_return && c.open_rental.expected_return < today);
   const close = () => setDialog(null);
-  const titles = { rent: 'Alugar', return: 'Devolução', history: 'Histórico de aluguéis', edit: 'Editar', order: 'Aluguel com produtos — pedido e NF-e', sale: 'Pedido faturado', change: 'Alterar aluguel' } as const;
+  const titles = { rent: 'Alugar', return: 'Devolução', history: 'Histórico de aluguéis', edit: 'Editar', order: 'Aluguel com produtos — pedido e NF-e', sale: 'Pedido faturado', posSale: 'Venda com aluguel — pedido e nota', change: 'Alterar aluguel' } as const;
 
   return (
     <>
@@ -545,7 +546,21 @@ export function CartsPage() {
                   <>
                     <div className="font-medium text-ink-900">{r.renter_name}</div>
                     <div className="text-xs text-slate-500">desde {formatDate(r.started_on)}{r.expected_return && ` · devolve ${formatDate(r.expected_return)}`}</div>
-                    {r.amount && <div className="text-xs text-slate-500">{formatMoney(r.amount)}{r.billing_period && ` · ${BILLING[r.billing_period]?.toLowerCase()}`}</div>}
+                    {r.amount && <div className="text-xs text-slate-500">{r.sale_id ? 'Aluguel ' : ''}{formatMoney(r.amount)}{Number(r.freight_amount ?? 0) > 0 && r.delivered ? ` + frete ${formatMoney(r.freight_amount!)}` : ''}{!r.sale_id && r.billing_period && ` · ${BILLING[r.billing_period]?.toLowerCase()}`}</div>}
+                    {r.sale_id && r.sale_total != null && (() => {
+                      // venda ligada: no caixa a venda (NFC-e) é só dos produtos; na venda a cliente (NF-e) o carrinho pode estar dentro da nota
+                      const rentC = Math.round(Number(r.amount ?? 0) * 100) + (r.delivered ? Math.round(Number(r.freight_amount ?? 0) * 100) : 0);
+                      const saleC = Math.round(Number(r.sale_total) * 100);
+                      const inNote = r.sale_model === 'NFE' && Number(r.sale_other ?? 0) > 0;
+                      const prodC = inNote ? saleC - Math.round(Number(r.sale_other) * 100) : saleC;
+                      const totalC = inNote ? saleC : saleC + rentC;
+                      return (
+                        <div className="mt-1 rounded-md bg-sky-50 p-1.5 text-xs text-sky-900" data-cart-sale>
+                          <div>{r.sale_model === 'NFE' ? 'Venda a cliente' : 'Venda do caixa'} nº {r.sale_number}: produtos {formatMoney(prodC / 100)} + aluguel {formatMoney(rentC / 100)}</div>
+                          <div className="font-semibold">Total do pedido: {formatMoney(totalC / 100)}</div>
+                        </div>
+                      );
+                    })()}
                   </>
                 ) : c.status === 'manutencao' ? (
                   <div className="flex items-center gap-1 text-amber-700"><Wrench className="h-4 w-4" /> {c.notes ?? 'Em manutenção'}</div>
@@ -574,6 +589,7 @@ export function CartsPage() {
                 {rent && c.status === 'operando' && !onDay && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'rent', cart: c })}><KeyRound className="h-3.5 w-3.5" /> Alugar{day !== today ? ` ${formatDate(day).slice(0, 5)}` : ''}</button>}
                 {rent && r && <button className="btn-primary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'return', cart: c })}><Undo2 className="h-3.5 w-3.5" /> Devolução</button>}
                 {rent && r && <button className="btn-secondary px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'change', cart: c, rental: r })}><Pencil className="h-3.5 w-3.5" /> Alterar aluguel</button>}
+                {r?.sale_id && <button className="btn-secondary px-2.5 py-1.5 text-xs" title="Pedido com produtos + aluguel e a nota fiscal" onClick={() => setDialog(r.sale_model === 'NFE' ? { kind: 'sale', cart: c, saleId: r.sale_id! } : { kind: 'posSale', cart: c, saleId: r.sale_id! })}><Printer className="h-3.5 w-3.5" /> Venda / imprimir</button>}
                 <button className="btn-ghost px-2.5 py-1.5 text-xs" onClick={() => setDialog({ kind: 'history', cart: c })}><History className="h-3.5 w-3.5" /> {c.rentals_count}</button>
                 {manage && <button className="btn-ghost px-2.5 py-1.5 text-xs" title="Editar" onClick={() => setDialog({ kind: 'edit', cart: c })}><Pencil className="h-3.5 w-3.5" /></button>}
               </div>
@@ -585,13 +601,14 @@ export function CartsPage() {
         open={!!dialog}
         title={dialog?.kind === 'new' ? 'Novo carrinho' : dialog ? `${titles[dialog.kind]} · ${dialog.cart.code}` : ''}
         onClose={close}
-        size={dialog?.kind === 'order' || dialog?.kind === 'sale' || (dialog?.kind === 'change' && dialog.rental.sale_model === 'NFE') ? 'xl' : dialog?.kind === 'change' ? 'lg' : undefined}
+        size={dialog?.kind === 'order' || dialog?.kind === 'sale' || dialog?.kind === 'posSale' || (dialog?.kind === 'change' && dialog.rental.sale_model === 'NFE') ? 'xl' : dialog?.kind === 'change' ? 'lg' : undefined}
         dismissible={dialog?.kind !== 'order' && dialog?.kind !== 'change'}
       >
         {dialog?.kind === 'rent' && <RentForm cart={dialog.cart} date={day} onDone={close} onOrder={(prefill) => setDialog({ kind: 'order', cart: dialog.cart, prefill })} />}
         {dialog?.kind === 'order' && <SaleForm prefill={dialog.prefill} onDone={(saleId) => { invalidate(qc); setDialog({ kind: 'sale', cart: dialog.cart, saleId }); }} />}
         {dialog?.kind === 'change' && <ChangeRental rental={dialog.rental} cart={dialog.cart} carts={carts} onDone={close} onSale={(saleId) => { invalidate(qc); setDialog({ kind: 'sale', cart: dialog.cart, saleId }); }} />}
         {dialog?.kind === 'sale' && <SaleView id={dialog.saleId} onOpen={(saleId) => setDialog({ kind: 'sale', cart: dialog.cart, saleId })} onEdit={() => navigate('/vendas-clientes')} />}
+        {dialog?.kind === 'posSale' && <CaixaSaleSummary id={dialog.saleId} />}
         {dialog?.kind === 'return' && <ReturnForm cart={dialog.cart} onDone={close} />}
         {dialog?.kind === 'history' && <HistoryView cart={dialog.cart} />}
         {dialog?.kind === 'edit' && <EditCart cart={dialog.cart} onDone={close} />}

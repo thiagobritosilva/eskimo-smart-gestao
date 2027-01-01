@@ -104,9 +104,14 @@ export const saveAutoPrint = (v: boolean) => { try { localStorage.setItem(AUTO_P
  * Recibo de venda no mesmo formato prático do cupom do caixa (impressora térmica 80 mm).
  * NÃO é documento fiscal: não traz chave de acesso, QR Code da SEFAZ, protocolo nem a palavra "DANFE".
  */
-export function printReceipt(r: ReceiptData, copy = false) {
-  // com NFC-e autorizada (ou cancelada) imprime o DANFE NFC-e com QR Code; sem nota, o recibo simples
-  if (r.fiscal && (r.fiscal.status === 'autorizada' || r.fiscal.status === 'cancelada')) { void printNfce({ ...r, fiscal: r.fiscal }, copy); return; }
+export function printReceipt(r: ReceiptData, copy = false, opts: { order?: boolean } = {}) {
+  // com NFC-e autorizada (ou cancelada) imprime o DANFE NFC-e com QR Code; sem nota, o recibo simples.
+  // order: PEDIDO (não fiscal) com produtos + aluguel INTEIRO do carrinho (e frete) e o total cobrado do cliente
+  if (!opts.order && r.fiscal && (r.fiscal.status === 'autorizada' || r.fiscal.status === 'cancelada')) { void printNfce({ ...r, fiscal: r.fiscal }, copy); return; }
+  const k = r.cartRental && !r.cartRental.cancelled ? r.cartRental : null;
+  const kFreight = k && Number(k.freight_amount ?? 0) > 0 ? cents(k.freight_amount!) : 0;
+  const kAll = k ? cents(k.amount) + kFreight : 0;
+  const kInst = k?.installments ?? [];
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
   const c = r.company;
   const qtyItems = r.items.reduce((s, i) => s + Number(i.quantity), 0);
@@ -132,7 +137,7 @@ export function printReceipt(r: ReceiptData, copy = false) {
     ${c.stateRegistration || c.municipalRegistration ? `<div>IE: ${esc(c.stateRegistration ?? '-')}${c.municipalRegistration ? ` - IM: ${esc(c.municipalRegistration)}` : ''}</div>` : ''}
     ${c.address ? `<div>${esc(c.address)}</div>` : ''}
     ${c.city || c.phone ? `<div>${esc([c.city, c.phone].filter(Boolean).join(' - '))}</div>` : ''}
-    <div class="t">RECIBO DE VENDA${copy ? ' — 2ª VIA' : ''}</div>
+    <div class="t">${opts.order ? 'PEDIDO — PRODUTOS + ALUGUEL DE CARRINHO' : 'RECIBO DE VENDA'}${copy ? ' — 2ª VIA' : ''}</div>
     <div class="nf">NÃO É DOCUMENTO FISCAL</div>
     <table><thead><tr><th>CÓD.</th><th>DESCRIÇÃO</th><th class="r">QT</th><th>UN</th><th class="r">VALOR</th><th class="r">TOTAL</th></tr></thead><tbody>${items}</tbody></table>
     <hr>
@@ -141,9 +146,14 @@ export function printReceipt(r: ReceiptData, copy = false) {
       <tr><td>Total de produtos</td><td class="r">R$ ${num(r.gross_amount)}</td></tr>
       <tr><td>Descontos${r.owner_discount_name ? ' (sócios — preço de custo)' : ''}</td><td class="r">R$ ${num(r.discount_amount)}</td></tr>
       <tr class="b"><td>${r.cartRental && !r.cartRental.cancelled ? 'TOTAL PRODUTOS' : 'TOTAL'}</td><td class="r">R$ ${num(r.net_amount)}</td></tr>
-      ${r.cartRental && !r.cartRental.cancelled ? `<tr><td>Aluguel carrinho ${esc(r.cartRental.cart_code)}${Number(r.cartRental.freight_amount ?? 0) > 0 ? ' + frete' : ''} (hoje)</td><td class="r">R$ ${num(rentalToday(r.cartRental) / 100)}</td></tr><tr class="b"><td>TOTAL COBRADO</td><td class="r">R$ ${num((cents(r.net_amount) + rentalToday(r.cartRental)) / 100)}</td></tr>` : ''}
+      ${opts.order && k ? `<tr><td>Aluguel carrinho ${esc(k.cart_code)} (${esc(ymdBR(k.started_on))}${k.expected_return && k.expected_return !== k.started_on ? ` a ${esc(ymdBR(k.expected_return))}` : ''})</td><td class="r">R$ ${num(k.amount)}</td></tr>
+        ${kFreight ? `<tr><td>Frete (entrega do carrinho)</td><td class="r">R$ ${num(kFreight / 100)}</td></tr>` : ''}
+        <tr class="b"><td>TOTAL DO PEDIDO</td><td class="r">R$ ${num((cents(r.net_amount) + kAll) / 100)}</td></tr>
+        ${kInst.length ? `<tr><td colspan="2" class="sm">Aluguel${kFreight ? ' + frete' : ''}: ${kInst.map((i) => `R$ ${num(i.amount)} em ${esc(ymdBR(i.due_date))}${cents(i.settled) >= cents(i.amount) ? ' (pago)' : ' (a pagar)'}`).join('; ')}</td></tr>` : ''}`
+      : r.cartRental && !r.cartRental.cancelled ? `<tr><td>Aluguel carrinho ${esc(r.cartRental.cart_code)}${Number(r.cartRental.freight_amount ?? 0) > 0 ? ' + frete' : ''} (hoje)</td><td class="r">R$ ${num(rentalToday(r.cartRental) / 100)}</td></tr><tr class="b"><td>TOTAL COBRADO</td><td class="r">R$ ${num((cents(r.net_amount) + rentalToday(r.cartRental)) / 100)}</td></tr>` : ''}
       <tr class="b"><td>FORMA DE PAGAMENTO</td><td class="r">VALOR PAGO</td></tr>
       ${pays}
+      ${opts.order && k ? kInst.filter((i) => cents(i.settled) > 0).map((i) => `<tr><td>Aluguel${kFreight ? ' + frete' : ''}${k.method_name ? ` (${esc(k.method_name)})` : ''} — ${esc(ymdBR(i.due_date))}</td><td class="r">R$ ${num(i.settled)}</td></tr>`).join('') : ''}
       ${change > 0 ? `<tr><td>Troco</td><td class="r">R$ ${num(change)}</td></tr>` : ''}
     </table>
     ${r.exchange ? `<hr><div class="b">TROCA nº ${esc(r.exchange.number)} — da venda nº ${esc(r.exchange.original_number)}</div>
@@ -157,7 +167,7 @@ export function printReceipt(r: ReceiptData, copy = false) {
     <div class="c">${r.customer_name || r.customer_document ? esc([r.customer_name, r.customer_document ? `CPF/CNPJ ${fmtDoc(r.customer_document)}` : null].filter(Boolean).join(' · ')) : 'Consumidor não identificado'}</div>
     ${r.status === 'cancelada' ? '<div class="nf">VENDA CANCELADA</div>' : ''}
     <hr><div class="c sm">${esc(c.receiptMessage || 'Obrigado pela preferência!')}</div>
-    <div class="c sm">Este recibo comprova a compra e não substitui a nota fiscal.</div>
+    <div class="c sm">${opts.order ? `Produtos: ${r.fiscal?.status === 'autorizada' ? `NFC-e nº ${esc(String(r.fiscal.number ?? ''))}` : 'nota fiscal da venda'}. Aluguel do carrinho: locação de bem móvel, cobrada à parte da nota (termo de locação).` : 'Este recibo comprova a compra e não substitui a nota fiscal.'}</div>
     <script>window.onload = () => { window.print(); setTimeout(() => window.close(), 500); };</script>
   </body></html>`;
   printHtml(html);
@@ -1219,6 +1229,42 @@ function DiscountForm({ gross, owner, initial, onSave }: { gross: number; owner:
 }
 
 /** Termo de locação do carrinho a partir da venda do caixa (mesmo modelo de Vendas a clientes, com sombrite e base). */
+/** Venda do caixa ligada a um aluguel de carrinho (aberta pela tela Carrinhos): total com o aluguel e impressões. */
+export function CaixaSaleSummary({ id }: { id: string }) {
+  const q = useQuery({ queryKey: ['pos', 'sale', id], queryFn: () => api.get<ReceiptData>(`/pos/sales/${id}`) });
+  if (q.isError) return <Alert>{errorMessage(q.error)}</Alert>;
+  if (!q.data) return <Spinner />;
+  const r = q.data;
+  const k = r.cartRental && !r.cartRental.cancelled ? r.cartRental : null;
+  const kAll = k ? cents(k.amount) + (Number(k.freight_amount ?? 0) > 0 ? cents(k.freight_amount!) : 0) : 0;
+  return (
+    <div className="space-y-3 text-sm" data-caixa-sale>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div><div className="font-semibold text-ink-900">Venda do caixa nº {r.number} — {r.customer_name || 'Consumidor'}</div>
+          <div className="text-xs text-slate-500">{formatDateTime(r.sold_at)} · {r.terminal}{r.operator_name ? ` · ${r.operator_name}` : ''}</div></div>
+        <span className={clsx('badge', r.status === 'cancelada' ? 'bg-red-100 text-red-800' : r.fiscal?.status === 'autorizada' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900')}>
+          {r.status === 'cancelada' ? 'Cancelada' : r.fiscal?.status === 'autorizada' ? `NFC-e nº ${r.fiscal.number ?? ''} autorizada` : `NFC-e: ${r.fiscal?.status ?? 'não emitida'}`}</span>
+      </div>
+      <table className="min-w-full text-sm">
+        <thead className="text-xs uppercase text-slate-500"><tr><th className="text-left">Produto</th><th className="text-right">Qtd</th><th className="text-right">Total</th></tr></thead>
+        <tbody className="divide-y divide-slate-100">
+          {r.items.map((i, n) => <tr key={n}><td className="py-1">{i.description}</td><td className="text-right">{formatQty(i.quantity)} {i.unit ?? 'UN'}</td><td className="text-right">{formatMoney(i.net_amount)}</td></tr>)}
+          <tr className="font-medium"><td className="py-1">Produtos (NFC-e)</td><td /><td className="text-right">{formatMoney(r.net_amount)}</td></tr>
+          {k && <tr><td className="py-1">Aluguel do carrinho {k.cart_code}{Number(k.freight_amount ?? 0) > 0 ? ' + frete' : ''} (termo, fora da nota)</td><td /><td className="text-right">{formatMoney(kAll / 100)}</td></tr>}
+          <tr className="text-base font-bold"><td className="py-1" data-caixa-total>Total do pedido</td><td /><td className="text-right">{formatMoney((cents(r.net_amount) + kAll) / 100)}</td></tr>
+        </tbody>
+      </table>
+      {k?.installments?.length ? <div className="text-xs text-slate-600">Aluguel: {k.installments.map((i) => `${formatMoney(i.amount)} em ${ymdBR(i.due_date)}${cents(i.settled) >= cents(i.amount) ? ' (pago)' : ' (a pagar)'}`).join(' · ')}</div> : null}
+      <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3">
+        <button className="btn-primary" onClick={() => printReceipt(r, false, { order: true })}><Printer className="h-4 w-4" /> Imprimir pedido (produtos + aluguel)</button>
+        {r.fiscal && (r.fiscal.status === 'autorizada' || r.fiscal.status === 'cancelada') && <button className="btn-secondary" onClick={() => void printNfce({ ...r, fiscal: r.fiscal! }, true)}><Receipt className="h-4 w-4" /> Imprimir NFC-e (produtos)</button>}
+        {k && <button className="btn-secondary" onClick={() => printPosRentalTerm(r)}><Printer className="h-4 w-4" /> Termo de locação</button>}
+      </div>
+      <p className="text-xs text-slate-500">A NFC-e (cupom do consumidor) traz só os produtos: o aluguel do carrinho é locação de bem móvel e não entra nesse cupom. Para ter produtos e carrinho na <b>mesma nota</b>, use no caixa <b>Alugar carrinho (venda com NF-e)</b>, que emite NF-e modelo 55.</p>
+    </div>
+  );
+}
+
 export function printPosRentalTerm(r: ReceiptData) {
   const k = r.cartRental;
   if (!k) return;

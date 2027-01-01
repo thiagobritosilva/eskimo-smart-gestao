@@ -1513,3 +1513,11 @@ com impacto e estratégia de preservação de dados.
   a auditoria guarda `authorizedByOwner`, `requestedBy` e `viaPassword`; senha errada gera `pos.owner_password_denied`. Alterar venda
   continua só com login de Proprietário.
 - **Testes:** `zz-caixa-aluguel-nfe.test.ts` (+ ajustes em `external.test.ts` e `zz-wholesale.test.ts` para a nova regra do Estoquista/caixa).
+
+## Carrinhos: venda ligada ao aluguel no card, com pedido completo e nota (2027-01-01, sem migração)
+- Card do carrinho alugado mostra a venda ligada: **produtos + aluguel (+ frete) = Total do pedido** (venda do caixa ou venda a cliente).
+  `GET /api/carts` traz `sale_total` e `sale_other` no aluguel; para quem não vê o financeiro, ocultos como o valor do aluguel de terceiros.
+- Botão **Venda / imprimir**: venda a cliente abre a venda (espelho da NF-e, pedido, termo, NF-e); venda do caixa abre o resumo com
+  **Imprimir pedido (produtos + aluguel)** — documento não fiscal com os produtos, o aluguel inteiro, o frete, as parcelas e o total —,
+  a NFC-e (só produtos) e o termo de locação. A NFC-e continua sem o aluguel (locação de bem móvel; SV 31/STF).
+- **Testes:** `zz-caixa-aluguel-nfe.test.ts` (total da venda do caixa no card do carrinho).
