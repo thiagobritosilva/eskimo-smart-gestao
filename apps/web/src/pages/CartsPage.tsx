@@ -10,6 +10,7 @@ import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
 import { ClientPicker, formatDoc, type PosClient } from '../components/pos-client-picker';
 import type { PosRentalHandoff } from './PosPage';
+import { RentalSplit, splitPayload, type SplitRow } from '../components/rental-split';
 import { SaleForm, SaleView, type WholesalePrefill } from './WholesalePage';
 
 interface OpenRental {
@@ -76,8 +77,11 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
   const [handoffErr, setHandoffErr] = useState<string | null>(null);
   const [clientId, setClientId] = useState<string | null>(null);
   const [receivable, setReceivable] = useState(canFinance);
+  const [split, setSplit] = useState(false);
+  const [rows, setRows] = useState<SplitRow[]>([]);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const hasAmount = !!f.amount.trim();
+  const rentTotalC = Math.round(Number(toDecimal(f.amount) || 0) * 100) + (delivered ? Math.round(Number(toDecimal(freight) || 0) * 100) : 0);
   const pj = kind === 'PJ';
   const pick = (c: PosClient) => {
     const isPj = c.person_type === 'PJ' || (c.document ?? '').length === 14;
@@ -93,7 +97,12 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
     }));
   };
   const m = useMutation({
-    mutationFn: () => api.post(`/carts/${cart.id}/rentals`, {
+    mutationFn: () => {
+      const willReceive = (hasAmount || (delivered && !!freight.trim())) && receivable;
+      const sp = willReceive && split ? splitPayload(rows, rentTotalC) : null;
+      if (typeof sp === 'string') throw new Error(sp);
+      return api.post(`/carts/${cart.id}/rentals`, {
+      installments: sp?.installments ?? null, paymentMethodCode: sp?.methodCode ?? null,
       idempotencyKey, renterName: f.renterName, renterDocument: f.renterDocument || null, renterRg: pj ? null : f.renterRg || null, renterPhone: f.renterPhone || null,
       clientId,
       // no cadastro de Clientes: "nome" = como é conhecido (fantasia, se PJ); "razão social / nome completo" = legal_name
@@ -104,7 +113,8 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
       startedOn: f.startedOn, expectedReturn: f.expectedReturn || null, amount: hasAmount ? toDecimal(f.amount) : null,
       billingPeriod: f.billingPeriod || null, createReceivable: (hasAmount || (delivered && !!freight.trim())) && receivable, notes: f.notes || null,
       delivered, freight: delivered && freight.trim() ? toDecimal(freight) : null,
-    }),
+    });
+    },
     onSuccess: () => { invalidate(qc); qc.invalidateQueries({ queryKey: ['wholesale'] }); onDone(); },
   });
   // pedido em Vendas a clientes (NF-e): cadastra/atualiza o cliente e abre a venda já com o aluguel e o frete
@@ -245,12 +255,13 @@ function RentForm({ cart, onDone, date, onOrder }: { cart: Cart; onDone: () => v
         canFinance ? (
           <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3 text-sm">
             <input type="checkbox" className="mt-0.5" checked={receivable} onChange={(e) => setReceivable(e.target.checked)} />
-            <span>Lançar como <strong>conta a receber</strong> (categoria “Aluguel de carrinhos”, outras receitas no DRE), com vencimento na devolução prevista ou, sem ela, na retirada.</span>
+            <span>Lançar como <strong>conta a receber</strong> (categoria “Aluguel de carrinhos”, outras receitas no DRE), com vencimento na devolução prevista ou, sem ela, na retirada — ou em partes, abaixo.</span>
           </label>
         ) : (
           <Alert kind="info">O valor fica registrado no aluguel. Para lançá-lo como conta a receber, peça a quem tem acesso ao financeiro.</Alert>
         )
       )}
+      {canFinance && receivable && rentTotalC > 0 && <RentalSplit totalCents={rentTotalC} today={todayYMD()} pickup={f.startedOn} split={split} onSplit={setSplit} rows={rows} onRows={setRows} />}
       <Field label="Observações" hint="Ex.: estado do carrinho, acessórios entregues."><textarea className="input" rows={2} maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
       {(can('wholesale.manage') || can('pos.operate')) && (
         <div className="space-y-1 rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
@@ -378,15 +389,23 @@ function ChangeRental({ rental, cart, carts, onDone, onSale }: { rental: AnyRent
   const [delivered, setDelivered] = useState(!!rental.delivered);
   const [freight, setFreight] = useState(dec(rental.freight_amount));
   const [receivable, setReceivable] = useState(!!rental.title_id && fin);
+  const [split, setSplit] = useState(false);
+  const [rows, setRows] = useState<SplitRow[]>([]);
+  const rentTotalC = Math.round(Number(toDecimal(f.amount) || 0) * 100) + (delivered ? Math.round(Number(toDecimal(freight) || 0) * 100) : 0);
   const [key] = useState(() => crypto.randomUUID());
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const order = useQuery({ queryKey: ['wholesale-sale', rental.sale_id], enabled: rental.sale_model === 'NFE', queryFn: () => api.get<SaleEdit>(`/wholesale/sales/${rental.sale_id}`) });
   const m = useMutation({
-    mutationFn: () => api.post(`/cart-rentals/${rental.id}/replace`, {
+    mutationFn: () => {
+      const sp = receivable && split && rentTotalC > 0 ? splitPayload(rows, rentTotalC) : null;
+      if (typeof sp === 'string') throw new Error(sp);
+      return api.post(`/cart-rentals/${rental.id}/replace`, {
+      installments: sp?.installments ?? null, paymentMethodCode: sp?.methodCode ?? null,
       cartId: f.cartId, startedOn: f.startedOn, expectedReturn: f.expectedReturn || null, amount: f.amount ? toDecimal(f.amount) : null,
       billingPeriod: f.billingPeriod || null, delivered, freight: delivered && freight ? toDecimal(freight) : null, renterPhone: f.phone || null,
       notes: f.notes || null, createReceivable: receivable, reason: f.reason.trim(), idempotencyKey: key,
-    }),
+    });
+    },
     onSuccess: () => { invalidate(qc); void qc.invalidateQueries({ queryKey: ['calendar'] }); onDone(); },
   });
   if (rental.sale_model === 'CAIXA') {
@@ -427,6 +446,7 @@ function ChangeRental({ rental, cart, carts, onDone, onSale }: { rental: AnyRent
       </div>
       <Field label="Observações"><input className="input" maxLength={500} value={f.notes} onChange={set('notes')} /></Field>
       {fin && <label className="flex items-center gap-2"><input type="checkbox" checked={receivable} onChange={(e) => setReceivable(e.target.checked)} /> Lançar o valor como conta a receber</label>}
+      {fin && receivable && rentTotalC > 0 && <RentalSplit totalCents={rentTotalC} today={todayYMD()} pickup={f.startedOn} split={split} onSplit={setSplit} rows={rows} onRows={setRows} />}
       {!fin && rental.title_id && <Alert kind="warning">Este aluguel tem conta a receber: a alteração precisa de alguém do financeiro (ou do Proprietário).</Alert>}
       <Field label="Motivo da alteração *"><input className="input" required minLength={5} maxLength={240} value={f.reason} onChange={set('reason')} placeholder="Ex.: cliente pediu para mudar a data" /></Field>
       {m.error && <Alert>{errorMessage(m.error)}</Alert>}

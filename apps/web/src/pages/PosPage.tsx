@@ -61,7 +61,9 @@ const laterCents = (r: RentalDraft | null) => (r?.remaining ?? []).reduce((t, x)
 const rentalCents = (r: RentalDraft | null) => rentalTotalCents(r) - laterCents(r);
 const ymdBR = (d: string) => d.split('-').reverse().join('/');
 const methodLabel = (c: string | null | undefined) => METHODS_LABEL[c ?? ''] ?? c ?? '';
-const METHODS_LABEL: Record<string, string> = { dinheiro: 'Dinheiro', pix: 'Pix', debito: 'Débito', credito: 'Crédito' };
+const METHODS_LABEL: Record<string, string> = { dinheiro: 'Dinheiro', pix: 'Pix', debito: 'Débito', credito: 'Crédito', boleto: 'Boleto', transferencia: 'Transferência' };
+/** formas previstas para o restante do aluguel (pago depois) */
+const LATER_METHODS = Object.entries(METHODS_LABEL).map(([code, label]) => ({ code, label }));
 /** Troca depois do pagamento: itens devolvidos de uma venda anterior viram crédito na nova venda */
 interface Exchange { saleId: string; saleNumber: string; returns: { productId: string; name: string; quantity: string; amountCents: number }[]; reason: string; credit: number }
 interface Returnable {
@@ -137,7 +139,8 @@ export function printReceipt(r: ReceiptData, copy = false) {
       <tr><td>Qtd. total de itens</td><td class="r">${num(qtyItems, qtyItems % 1 ? 3 : 0)}</td></tr>
       <tr><td>Total de produtos</td><td class="r">R$ ${num(r.gross_amount)}</td></tr>
       <tr><td>Descontos${r.owner_discount_name ? ' (sócios — preço de custo)' : ''}</td><td class="r">R$ ${num(r.discount_amount)}</td></tr>
-      <tr class="b"><td>TOTAL</td><td class="r">R$ ${num(r.net_amount)}</td></tr>
+      <tr class="b"><td>${r.cartRental && !r.cartRental.cancelled ? 'TOTAL PRODUTOS' : 'TOTAL'}</td><td class="r">R$ ${num(r.net_amount)}</td></tr>
+      ${r.cartRental && !r.cartRental.cancelled ? `<tr><td>Aluguel carrinho ${esc(r.cartRental.cart_code)}${Number(r.cartRental.freight_amount ?? 0) > 0 ? ' + frete' : ''} (hoje)</td><td class="r">R$ ${num(rentalToday(r.cartRental) / 100)}</td></tr><tr class="b"><td>TOTAL COBRADO</td><td class="r">R$ ${num((cents(r.net_amount) + rentalToday(r.cartRental)) / 100)}</td></tr>` : ''}
       <tr class="b"><td>FORMA DE PAGAMENTO</td><td class="r">VALOR PAGO</td></tr>
       ${pays}
       ${change > 0 ? `<tr><td>Troco</td><td class="r">R$ ${num(change)}</td></tr>` : ''}
@@ -486,6 +489,7 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
   const [ownerDisc, setOwnerDisc] = useState<OwnerDiscount | null>(null);
   const [dialog, setDialog] = useState<null | 'pay' | 'cpf' | 'search' | 'discount' | 'ownerDiscount' | 'close' | 'sales' | 'receipt' | 'customer' | 'price' | 'cancelOpening' | 'ifood' | 'ifoodCart' | 'newOrder' | 'orders' | 'exchange' | 'rental'>(null);
   const [rental, setRental] = useState<RentalDraft | null>(null);
+  const [rentalBack, setRentalBack] = useState(false); // ajustar o aluguel a partir da tela de pagamento: volta para ela
   const [exch, setExch] = useState<Exchange | null>(null);
   const [exchSaleId, setExchSaleId] = useState<string | null>(null);
   // pedido aprovado carregado no caixa: itens e preços travados (do pedido)
@@ -606,6 +610,8 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         // pedido pago: comprovante do pedido para o cliente; a nota sai na entrega (Pedidos › Emitir nota)
         const num = order.number;
         void api.get<PosOrder>(`/pos/orders/${order.id}`).then(printOrder).catch(() => null);
+        if (r.cartRental) setTimeout(() => printPosRentalTerm(r), 1500);
+        setRental(null);
         setMsg({ kind: 'warning', text: `Pedido nº ${num} PAGO: pagamento recebido. Nota fiscal pendente — emita na entrega da mercadoria em Pedidos › Emitir nota.` });
         setOrder(null); setCart([]); setDiscount(null); setOwnerDisc(null); setCustomer(null); setSaleKey(crypto.randomUUID()); setDialog(null);
         void qc.invalidateQueries({ queryKey: ['pos'] });
@@ -817,10 +823,17 @@ function Register({ terminalId, onChangeTerminal, onPick }: { terminalId: string
         {dialog === 'cpf' && <CpfPrompt onDone={(document, name) => { if (document) setCustomer({ name: name ?? customer?.name ?? '', document }); setDialog('pay'); }} />}
       </Modal>
       <Modal open={dialog === 'pay'} size="lg" title="Pagamento" onClose={() => setDialog(null)}>
+        {dialog === 'pay' && rental && !exch && (
+          <div className="mb-3 rounded-lg border border-sky-300 bg-sky-50 p-2 text-sm text-sky-900" data-pay-rental>
+            <div>Inclui o <b>aluguel do carrinho {rental.cartCode}</b>{rental.delivered ? ' + frete' : ''}: {brl(rentalTotalCents(rental))}
+              {rental.remaining?.length ? <> — hoje {brl(rentalCents(rental))}; restante {rental.remaining.map((x) => `${brl(cents(toDecimal(x.amount)))} em ${ymdBR(x.dueDate)} (${methodLabel(x.methodCode)})`).join(', ')}</> : <> — tudo hoje</>}.</div>
+            <button type="button" className="mt-1 font-semibold underline" onClick={() => { setRentalBack(true); setDialog('rental'); }}>Ajustar pagamento do aluguel (50% agora e 50% na retirada, 2x no boleto…)</button>
+          </div>
+        )}
         {dialog === 'pay' && <PaymentDialog total={exch ? due : total + rentalCents(rental)} busy={sale.isPending} error={sale.error ? errorMessage(sale.error) : null} onCancel={() => setDialog(null)} onConfirm={(p) => sale.mutate(p)} />}
       </Modal>
       <Modal open={dialog === 'rental'} size="lg" title="Alugar carrinho com esta venda" onClose={() => setDialog(null)}>
-        {dialog === 'rental' && <RentalForm initial={rental} customer={customer} onDone={(d, c) => { if (d && c) { setRental(d); setCustomer(c); } setDialog(null); }} />}
+        {dialog === 'rental' && <RentalForm initial={rental} customer={customer} onDone={(d, c) => { if (d && c) { setRental(d); setCustomer(c); } if (rentalBack) { sale.reset(); setDialog('pay'); } else setDialog(null); setRentalBack(false); }} />}
       </Modal>
       <Modal open={dialog === 'search'} size="lg" title="Buscar produto" onClose={() => setDialog(null)}>
         {dialog === 'search' && <ProductSearch onPick={(p) => { addProduct(p, 1); setDialog(null); }} />}
@@ -1211,6 +1224,14 @@ export function printPosRentalTerm(r: ReceiptData) {
   });
 }
 
+/** Aluguel/frete cobrado HOJE junto com a venda (o restante, com data futura, fica a receber). */
+function rentalToday(k: PosRental): number {
+  if (k.cancelled) return 0;
+  const inst = k.installments ?? [];
+  if (!inst.length) return cents(k.amount) + cents(k.freight_amount ?? '0');
+  return inst.filter((i) => i.due_date <= todayYMD()).reduce((t, i) => t + cents(i.amount), 0);
+}
+
 /** Pagamento em partes (parte no ato, restante nas datas combinadas): texto para o termo e o comprovante. */
 function rentalSplitText(k: PosRental): string | null {
   const inst = k.installments ?? [];
@@ -1315,6 +1336,7 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
               <div className="flex flex-wrap gap-2 text-xs">
                 <button type="button" className="rounded border border-slate-300 px-2 py-1 hover:bg-slate-50" onClick={half}>50% hoje / 50% na entrega</button>
                 <button type="button" className="rounded border border-slate-300 px-2 py-1 hover:bg-slate-50" onClick={() => setLater([{ dueDate: from, amount: (totalC / 100).toFixed(2).replace('.', ','), methodCode: later[0]?.methodCode ?? 'pix' }])}>Tudo na entrega</button>
+                <button type="button" className="rounded border border-slate-300 px-2 py-1 hover:bg-slate-50" onClick={() => { const h = Math.floor(totalC / 2); const d2 = new Date(`${from}T12:00:00`); d2.setMonth(d2.getMonth() + 1); setLater([{ dueDate: from, amount: (h / 100).toFixed(2).replace('.', ','), methodCode: 'boleto' }, { dueDate: d2.toISOString().slice(0, 10), amount: ((totalC - h) / 100).toFixed(2).replace('.', ','), methodCode: 'boleto' }]); }}>2x no boleto (nada hoje)</button>
                 <button type="button" className="rounded border border-slate-300 px-2 py-1 hover:bg-slate-50" disabled={later.length >= 6} onClick={() => setLater((l) => [...l, { dueDate: to, amount: '', methodCode: 'pix' }])}>+ outra data</button>
               </div>
               {later.map((x, i) => (
@@ -1322,7 +1344,7 @@ function RentalForm({ initial, customer, onDone }: { initial: RentalDraft | null
                   <input type="date" className="input" aria-label={`Data do restante ${i + 1}`} value={x.dueDate} min={todayYMD()} onChange={(e) => setLater((l) => l.map((y, j) => (j === i ? { ...y, dueDate: e.target.value } : y)))} />
                   <input className="input" aria-label={`Valor do restante ${i + 1}`} inputMode="decimal" placeholder="R$" value={x.amount} onChange={(e) => setLater((l) => l.map((y, j) => (j === i ? { ...y, amount: e.target.value } : y)))} />
                   <select className="input" aria-label={`Forma do restante ${i + 1}`} value={x.methodCode} onChange={(e) => setLater((l) => l.map((y, j) => (j === i ? { ...y, methodCode: e.target.value } : y)))}>
-                    {METHODS.map((m) => <option key={m.code} value={m.code}>{m.label}</option>)}
+                    {LATER_METHODS.map((m) => <option key={m.code} value={m.code}>{m.label}</option>)}
                   </select>
                   <button type="button" className="text-xs text-red-700" onClick={() => setLater((l) => l.filter((_, j) => j !== i))}>remover</button>
                 </div>
@@ -1359,7 +1381,13 @@ function ReceiptView({ r, onClose }: { r: ReceiptData; onClose: () => void }) {
   return (
     <div className="space-y-3 text-center">
       <div className="text-sm text-slate-500">Venda nº {r.number}</div>
-      <div className="text-4xl font-extrabold">{formatMoney(r.net_amount)}</div>
+      {r.cartRental && !r.cartRental.cancelled ? (
+        <div data-receipt-total>
+          <div className="text-xs uppercase text-slate-500">Total cobrado do cliente</div>
+          <div className="text-4xl font-extrabold">{brl(cents(r.net_amount) + rentalToday(r.cartRental))}</div>
+          <div className="text-sm text-slate-600">Produtos {formatMoney(r.net_amount)} (nota fiscal) + aluguel{Number(r.cartRental.freight_amount ?? 0) > 0 ? '/frete' : ''} {brl(rentalToday(r.cartRental))} (termo de locação, fora da nota)</div>
+        </div>
+      ) : <div className="text-4xl font-extrabold">{formatMoney(r.net_amount)}</div>}
       {change > 0 && <div className="rounded-lg bg-emerald-50 p-3 text-2xl font-bold text-emerald-700">Troco: {brl(change)}</div>}
       {r.exchange && <div className="rounded-lg bg-violet-50 p-2 text-sm text-violet-900">Troca nº {r.exchange.number} da venda nº {r.exchange.original_number}: crédito de {formatMoney(r.exchange.credit_amount)} usado. Produto devolvido voltou ao estoque.</div>}
       {r.cartRental && <div className="rounded-lg bg-sky-50 p-2 text-sm text-sky-900">Carrinho <b>{r.cartRental.cart_code}</b> alugado para {r.cartRental.renter_name}: aluguel {formatMoney(r.cartRental.amount)}{Number(r.cartRental.freight_amount ?? 0) > 0 ? ` + frete ${formatMoney(r.cartRental.freight_amount!)}` : r.cartRental.delivered ? ' (frete grátis)' : ' (sem frete)'}{rentalSplitText(r.cartRental) ? <>. {rentalSplitText(r.cartRental)!.replace(/\.$/, '')}</> : <> em {(r.cartRental.method_name ?? r.cartRental.method_code ?? '').toLowerCase()}{r.cartRental.title_status === 'quitado' ? ', recebido' : ', a receber'}. Total pago pelo cliente: <b>{formatMoney(((cents(r.net_amount) + cents(r.cartRental.amount) + cents(r.cartRental.freight_amount ?? '0')) / 100).toFixed(2))}</b></>}. Colha a assinatura no termo (reimprima pelo botão abaixo, se preciso).</div>}

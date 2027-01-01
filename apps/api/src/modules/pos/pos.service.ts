@@ -541,7 +541,8 @@ export async function createSale(actor: Actor, input: SaleInput) {
   }
   if (!input.payments.length && !input.exchange) throw Errors.badRequest('Informe a forma de pagamento.');
   if (input.cartRental) {
-    if (input.late || input.exchange || input.orderId) throw Errors.businessRule('Aluguel de carrinho não se combina com troca, pedido ou venda depois do fechamento.');
+    // pedido pago (entrega futura) pode levar o aluguel: a reserva e a conta do aluguel nascem com a venda do pedido
+    if (input.late || input.exchange) throw Errors.businessRule('Aluguel de carrinho não se combina com troca ou venda depois do fechamento.');
     if (!input.customerName?.trim() || (!input.customerDocument && !normRg(input.cartRental.renterRg))) {
       throw Errors.badRequest('Para alugar o carrinho, informe o nome e o CPF/CNPJ do locatário (pessoa física pode informar o RG).');
     }

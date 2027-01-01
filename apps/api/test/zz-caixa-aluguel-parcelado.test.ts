@@ -94,4 +94,36 @@ describe('caixa: aluguel de carrinho pago em partes', () => {
     const r = (await getPool().query('SELECT r.cancelled_at IS NOT NULL AS cancelled, t.status FROM cart_rentals r JOIN financial_titles t ON t.id = r.title_id WHERE r.sale_id = $1', [saleId])).rows[0];
     expect(r).toEqual({ cancelled: true, status: 'cancelado' });
   });
+
+  it('pedido pago com aluguel (caso da operadora): produtos + aluguel no total, 50% hoje e 50% na retirada, aluguel no comprovante do pedido', async () => {
+    const o = await call(operador.cookie, 'POST', '/pos/orders', { terminalId, idempotencyKey: randomUUID(), items: [{ productId: prod, quantity: '10' }], ...who });
+    expect(o.statusCode, o.body).toBe(201);
+    expect(o.json().total_amount).toBe('40.00');
+    // 40 de picolés + 119 de aluguel = 159; hoje 40 + 59,50; restante 59,50 na retirada
+    const short = await call(operador.cookie, 'POST', '/pos/sales', { terminalId, idempotencyKey: randomUUID(), orderId: o.json().id, fiscalDeferred: true, items: [{ productId: prod, quantity: '10' }], ...who,
+      payments: [{ methodCode: 'pix', amount: '40.00' }], cartRental: { cartId: cart.id, startedOn: '2034-07-01', amount: '119.00', remaining: [{ dueDate: '2034-07-01', amount: '59.50', methodCode: 'pix' }] } });
+    expect(short.statusCode).toBe(422);
+    expect(short.json().error.message).toMatch(/Falta receber R\$ 59,50/);
+    const v = await call(operador.cookie, 'POST', '/pos/sales', { terminalId, idempotencyKey: randomUUID(), orderId: o.json().id, fiscalDeferred: true, items: [{ productId: prod, quantity: '10' }], ...who,
+      payments: [{ methodCode: 'pix', amount: '99.50' }], cartRental: { cartId: cart.id, startedOn: '2034-07-01', amount: '119.00', remaining: [{ dueDate: '2034-07-01', amount: '59.50', methodCode: 'pix' }] } });
+    expect(v.statusCode, v.body).toBe(201);
+    expect(v.json().net_amount).toBe('40.00');
+    expect(v.json().cartRental).toMatchObject({ amount: '119.00' });
+    const od = (await call(operador.cookie, 'GET', `/pos/orders/${o.json().id}`)).json();
+    expect(od.status).toBe('vendido');
+    expect(od.cartRental).toMatchObject({ cart_code: cart.code, amount: '119.00', cancelled: false });
+    expect(od.cartRental.installments.map((i: { amount: string }) => i.amount)).toEqual(['59.50', '59.50']);
+  });
+
+  it('Carrinhos: aluguel com conta a receber em partes (50%/50% ou 2x no boleto); soma tem de bater', async () => {
+    const base = { renterName: 'Locataria Ficticia Carrinhos', startedOn: '2034-08-01', amount: '119.00', createReceivable: true };
+    const bad = await call(owner.cookie, 'POST', `/carts/${cart.id}/rentals`, { ...base, idempotencyKey: randomUUID(), installments: [{ dueDate: '2034-07-20', amount: '50.00' }, { dueDate: '2034-08-01', amount: '50.00' }] });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error.message).toMatch(/soma das parcelas/i);
+    const ok = await call(owner.cookie, 'POST', `/carts/${cart.id}/rentals`, { ...base, idempotencyKey: randomUUID(), paymentMethodCode: 'boleto', installments: [{ dueDate: '2034-08-01', amount: '59.50' }, { dueDate: '2034-09-01', amount: '59.50' }] });
+    expect(ok.statusCode, ok.body).toBe(201);
+    const t = (await getPool().query(`SELECT t.payment_method_code, array_agg(i.due_date::text || '=' || i.amount::text ORDER BY i.number) AS inst
+      FROM financial_titles t JOIN financial_installments i ON i.title_id = t.id WHERE t.id = $1 GROUP BY t.payment_method_code`, [ok.json().titleId])).rows[0];
+    expect(t).toEqual({ payment_method_code: 'boleto', inst: ['2034-08-01=59.50', '2034-09-01=59.50'] });
+  });
 });

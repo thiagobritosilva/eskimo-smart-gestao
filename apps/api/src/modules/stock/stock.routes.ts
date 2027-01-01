@@ -225,6 +225,8 @@ export async function stockRoutes(app: FastifyInstance) {
         amount: optionalDecimal(2),
         billingPeriod: z.enum(['diaria', 'semanal', 'quinzenal', 'mensal', 'avulso']).nullable().optional(),
         createReceivable: z.boolean().optional(),
+        installments: z.array(z.object({ dueDate: dateStr, amount: decimalSchema(2) })).max(24).nullable().optional(),
+        paymentMethodCode: z.string().regex(/^[a-z_]+$/).nullable().optional(),
         notes: z.string().trim().max(500).nullable().optional(),
         idempotencyKey: z.string().min(8).max(100),
       }),
@@ -242,6 +244,9 @@ export async function stockRoutes(app: FastifyInstance) {
       billingPeriod: z.enum(['diaria', 'semanal', 'quinzenal', 'mensal', 'avulso']).nullable().optional(),
       delivered: z.boolean().nullable().optional(), freight: optionalDecimal(2), renterPhone: z.string().trim().max(30).nullable().optional(),
       notes: z.string().trim().max(500).nullable().optional(), createReceivable: z.boolean().optional(),
+      installments: z.array(z.object({ dueDate: dateStr, amount: decimalSchema(2) })).max(24).nullable().optional(),
+      paymentMethodCode: z.string().regex(/^[a-z_]+$/).nullable().optional(),
+      
       reason: z.string().trim().min(5, 'Informe o motivo da alteração.').max(240), idempotencyKey: z.string().min(8).max(100),
     }), req.body);
     const r = await carts.replaceRental(actorOf(req), id, body);

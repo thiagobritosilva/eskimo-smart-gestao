@@ -126,8 +126,15 @@ async function getOrderTx(db: { query: Db['query'] }, id: string) {
   const payments = o.sale_id ? (await db.query(
     `SELECT pm.name AS method_name, p.amount::text, p.change_amount::text FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = $1 ORDER BY pm.sort_order`, [o.sale_id],
   )).rows : [];
+  // aluguel de carrinho feito junto com o pedido pago (fora da nota fiscal, mas no comprovante e no total cobrado)
+  const cartRental = o.sale_id ? (await db.query(
+    `SELECT l.code AS cart_code, r.started_on::text, r.expected_return::text, r.amount::text, r.freight_amount::text, r.delivered, r.cancelled_at IS NOT NULL AS cancelled,
+            (SELECT json_agg(json_build_object('due_date', fi.due_date::text, 'amount', fi.amount::text, 'settled', fi.settled::text) ORDER BY fi.number)
+               FROM financial_installments fi WHERE fi.title_id = r.title_id) AS installments
+     FROM cart_rentals r JOIN locations l ON l.id = r.cart_id WHERE r.sale_id = $1 ORDER BY r.created_at LIMIT 1`, [o.sale_id],
+  )).rows[0] ?? null : null;
   const c = (await db.query<{ value: Record<string, string | null | undefined> }>(`SELECT value FROM app_settings WHERE key = 'company.profile'`)).rows[0]?.value ?? {};
-  return { ...o, items, payments, company: { name: c.legalName || c.tradeName || null, tradeName: c.tradeName ?? null, document: c.document ?? null, stateRegistration: c.stateRegistration ?? null, address: c.address ?? null, city: c.city ?? null, phone: c.phone ?? null } };
+  return { ...o, items, payments, cartRental, company: { name: c.legalName || c.tradeName || null, tradeName: c.tradeName ?? null, document: c.document ?? null, stateRegistration: c.stateRegistration ?? null, address: c.address ?? null, city: c.city ?? null, phone: c.phone ?? null } };
 }
 
 export async function getOrder(id: string) { return getOrderTx(getPool(), id); }

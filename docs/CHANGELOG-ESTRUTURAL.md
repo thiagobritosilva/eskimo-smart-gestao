@@ -1486,3 +1486,13 @@ com impacto e estratégia de preservação de dados.
 - Comprovante e **termo de locação** descrevem o pagamento em partes (valor e data de cada parcela; "pago no ato" na de hoje).
 - Cancelar a venda (Proprietário) cancela a conta do aluguel com todas as parcelas (com estorno do que entrou no caixa).
 - **Testes:** `zz-caixa-aluguel-parcelado.test.ts`.
+
+## Caixa e Carrinhos: aluguel mais claro e pagamento em partes em todo lugar (2027-01-01, sem migração)
+- Caixa: a tela de pagamento mostra o aluguel incluído (total, parte de hoje e restante) com o botão **Ajustar pagamento do aluguel**
+  (volta ao pagamento). Restante aceita Boleto e Transferência; atalho **2x no boleto (nada hoje)**.
+- Comprovante na tela e recibo impresso: **TOTAL COBRADO** = produtos (nota fiscal) + aluguel/frete de hoje (termo, fora da nota).
+- **Pedido pago** aceita aluguel (antes o servidor recusava): o comprovante do pedido mostra o aluguel, o frete, as parcelas e o total.
+- Carrinhos › Alugar / Alterar aluguel: conta a receber **em partes** (50% agora / 50% na retirada, 2x no boleto, várias parcelas) —
+  `installments[]` e `paymentMethodCode` em `POST /api/carts/:id/rentals` e `/api/cart-rentals/:id/replace`.
+- O aluguel continua **fora da NFC-e** (locação de bem móvel não é circulação de mercadoria; SV 31/STF; vOutro integraria a base do ICMS).
+- **Testes:** `zz-caixa-aluguel-parcelado.test.ts` (pedido pago com aluguel; Carrinhos em parcelas).

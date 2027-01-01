@@ -181,6 +181,9 @@ export interface RentalInput {
   billingPeriod?: 'diaria' | 'semanal' | 'quinzenal' | 'mensal' | 'avulso' | null;
   /** Lança o valor como conta a receber (exige permissão do financeiro). */
   createReceivable?: boolean;
+  /** conta a receber em partes (ex.: 50% na reserva e 50% na retirada; boleto em 2x) — soma = aluguel + frete */
+  installments?: { dueDate: string; amount: string }[] | null;
+  paymentMethodCode?: string | null;
   notes?: string | null;
   idempotencyKey: string;
 }
@@ -303,7 +306,8 @@ async function startRentalInDb(db: PoolClient, actor: Actor, cartId: string, inp
         competenceDate: input.startedOn,
         issueDate: input.startedOn,
         totalAmount: fromCents(toCents(amount ?? '0') + toCents(freight ?? '0')),
-        plan: { count: 1, firstDueDate: input.expectedReturn ?? input.startedOn },
+        ...(input.installments?.length ? { installments: input.installments } : { plan: { count: 1, firstDueDate: input.expectedReturn ?? input.startedOn } }),
+        paymentMethodCode: input.paymentMethodCode ?? null,
         idempotencyKey: `aluguel-carrinho:${input.idempotencyKey}`,
         sourceType: 'aluguel_carrinho',
         sourceId: cartId,
@@ -381,6 +385,7 @@ export interface RentalChange {
   cartId: string; startedOn: string; expectedReturn?: string | null; amount?: string | null;
   billingPeriod?: RentalInput['billingPeriod']; delivered?: boolean | null; freight?: string | null;
   renterPhone?: string | null; notes?: string | null; createReceivable?: boolean; reason: string; idempotencyKey: string;
+  installments?: RentalInput['installments']; paymentMethodCode?: string | null;
 }
 
 /**
@@ -411,6 +416,7 @@ export async function replaceRental(actor: Actor, rentalId: string, input: Renta
       renterName: old.renter_name, renterDocument: old.renter_document, renterRg: old.renter_rg, renterPhone: input.renterPhone ?? old.renter_phone, clientId: old.client_id,
       startedOn: input.startedOn, expectedReturn: input.expectedReturn, amount: input.amount, billingPeriod: input.billingPeriod,
       delivered: input.delivered, freight: input.freight, createReceivable: input.createReceivable, notes: input.notes ?? old.notes,
+      installments: input.installments, paymentMethodCode: input.paymentMethodCode,
       idempotencyKey: input.idempotencyKey,
     }, { address: old.renter_address, replacesId: rentalId });
     await writeAudit(db, actor.audit, { action: 'cart.rental_replaced', entity: 'cart', entityId: input.cartId, metadata: { replaces: rentalId, oldNumber: old.number, newRental: r.id, reason } });

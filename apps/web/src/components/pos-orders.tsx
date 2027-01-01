@@ -17,6 +17,8 @@ export interface PosOrder {
   items: { line_no: number; product_id: string; name: string; internal_code: string; unit_code: string; quantity: string; unit_price: string; total: string }[];
   company: { name: string | null; tradeName: string | null; document: string | null; address: string | null; city: string | null; phone: string | null };
   payments?: { method_name: string; amount: string; change_amount: string }[];
+  /** aluguel de carrinho feito junto com o pedido pago (fora da nota fiscal) */
+  cartRental?: { cart_code: string; started_on: string; expected_return: string | null; amount: string; freight_amount: string | null; delivered: boolean; cancelled: boolean; installments: { due_date: string; amount: string; settled: string }[] | null } | null;
 }
 interface OrderRow { id: string; number: string; status: string; customer_name: string | null; total_amount: string; created_at: string; expected_payment_date: string | null; terminal_code: string; created_by_name: string; sale_number: string | null; sale_id: string | null; sale_status: string | null; fiscal_deferred: boolean | null; fiscal_status: string | null; items_count: number }
 
@@ -33,6 +35,14 @@ export function printOrder(o: PosOrder) {
   const items = o.items.map((i) => `<tr><td class="cod">${esc(i.internal_code)}</td><td class="desc">${esc(i.name)}</td><td class="r">${qty(i.quantity)}</td><td>${esc(i.unit_code)}</td><td class="r">${m2(i.unit_price)}</td><td class="r">${m2(i.total)}</td></tr>`).join('');
   const pays = (o.payments ?? []).map((p) => `<tr><td>${esc(p.method_name)}</td><td class="r">R$ ${m2(Number(p.amount) + Number(p.change_amount))}</td></tr>`).join('');
   const change = (o.payments ?? []).reduce((t, p) => t + Number(p.change_amount), 0);
+  const k = o.cartRental && !o.cartRental.cancelled ? o.cartRental : null;
+  const rentTotal = k ? Number(k.amount) + Number(k.freight_amount ?? 0) : 0;
+  const br = (d: string) => d.split('-').reverse().join('/');
+  const rentBlock = k ? `<hr><div class="b">ALUGUEL DE CARRINHO ${esc(k.cart_code)}</div>
+    <div class="sm">${br(k.started_on)}${k.expected_return && k.expected_return !== k.started_on ? ` a ${br(k.expected_return)}` : ''}${k.delivered ? ' · entrega pela loja' : ' · retirada na loja'}</div>
+    <table><tr><td>Aluguel</td><td class="r">R$ ${m2(k.amount)}</td></tr>${Number(k.freight_amount ?? 0) > 0 ? `<tr><td>Frete</td><td class="r">R$ ${m2(k.freight_amount!)}</td></tr>` : ''}
+    ${(k.installments ?? []).map((i) => `<tr><td>${Number(i.settled) >= Number(i.amount) ? 'Pago em' : 'A pagar em'} ${br(i.due_date)}</td><td class="r">R$ ${m2(i.amount)}</td></tr>`).join('')}</table>
+    <div class="sm">Locação de bem móvel: cobrada à parte, fora da nota fiscal dos produtos (termo de locação assinado).</div>` : '';
   printHtml(`<!doctype html><html><head><meta charset="utf-8"><title>Pedido ${esc(o.number)}</title><style>
     @page { size: 80mm auto; margin: 2mm 3mm; }
     body { font: 11px/1.3 "Times New Roman", Times, serif; width: 72mm; margin: 0; color: #000; }
@@ -58,9 +68,11 @@ export function printOrder(o: PosOrder) {
     <hr>
     <table>
       <tr><td>Qtd. total de itens</td><td class="r">${qty(String(qtyItems))}</td></tr>
-      <tr class="b"><td>TOTAL DO PEDIDO</td><td class="r">R$ ${m2(o.total_amount)}</td></tr>
+      <tr class="b"><td>${k ? 'PRODUTOS' : 'TOTAL DO PEDIDO'}</td><td class="r">R$ ${m2(o.total_amount)}</td></tr>
+      ${k ? `<tr><td>Aluguel do carrinho${Number(k.freight_amount ?? 0) > 0 ? ' + frete' : ''}</td><td class="r">R$ ${m2(rentTotal)}</td></tr><tr class="b"><td>TOTAL (PRODUTOS + ALUGUEL)</td><td class="r">R$ ${m2(Number(o.total_amount) + rentTotal)}</td></tr>` : ''}
       ${pays ? `<tr class="b"><td>FORMA DE PAGAMENTO</td><td class="r">VALOR PAGO</td></tr>${pays}${change > 0 ? `<tr><td>Troco</td><td class="r">R$ ${m2(change)}</td></tr>` : ''}` : ''}
     </table>
+    ${rentBlock}
     <hr>
     <div class="c b">${paid ? 'PAGAMENTO RECEBIDO' : 'AGUARDANDO PAGAMENTO'}</div>
     <div class="c sm">${paid ? 'A nota fiscal é emitida e entregue junto com a mercadoria.' : 'Mercadoria separada. A nota fiscal sai na finalização da venda.'}</div>
