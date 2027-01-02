@@ -6,6 +6,7 @@ import { fromCents, toCents } from '../../lib/money.js';
 import { cancelTitleInDb, createTitleInDb } from '../finance/finance.service.js';
 import { createMovement, type Actor } from './stock.service.js';
 import { isValidCnpj, isValidCpf } from '../../lib/document.js';
+import { requireOwnerActor } from '../../lib/actor.js';
 import { addressLine, fillClientBlanks, normRg, upsertPosClient, type ClientDetails } from '../pos/clients.js';
 
 /**
@@ -93,7 +94,10 @@ export async function listRentals(cartId: string) {
   const { rows } = await getPool().query(
     `SELECT r.id, r.number, r.renter_name, r.renter_document, r.renter_phone, r.started_on::text, r.expected_return::text,
             r.returned_on::text, r.amount::text, r.billing_period, r.notes, r.return_notes, r.title_id, t.number AS title_number,
-            t.status AS title_status, r.created_by, u1.name AS created_by_name, u2.name AS returned_by_name, r.created_at
+            t.status AS title_status, r.created_by, u1.name AS created_by_name, u2.name AS returned_by_name, r.created_at,
+            r.cancelled_at, r.cancel_reason, r.sale_id, (SELECT document_number FROM sales WHERE id = r.sale_id) AS sale_number,
+            (SELECT json_agg(json_build_object('returned_on', x.returned_on::text, 'reason', x.reason, 'at', x.undone_at, 'by', uu.name) ORDER BY x.undone_at)
+               FROM cart_rental_return_undos x LEFT JOIN users uu ON uu.id = x.undone_by WHERE x.rental_id = r.id) AS return_undos
      FROM cart_rentals r
      LEFT JOIN financial_titles t ON t.id = r.title_id
      LEFT JOIN users u1 ON u1.id = r.created_by
@@ -357,20 +361,75 @@ export async function returnRental(actor: Actor, rentalId: string, input: { retu
   });
 }
 
-/** Cancela uma reserva ainda não devolvida (com motivo). Com conta a receber lançada: só o financeiro, e a conta é cancelada junto. */
+/**
+ * Cancela uma reserva (com motivo). Com conta a receber lançada: só o financeiro, e a conta é cancelada junto.
+ * Aluguel já DEVOLVIDO: só o Proprietário — a devolução é desfeita (e guardada) e o aluguel é cancelado, na mesma transação.
+ */
 export async function cancelRental(actor: Actor, rentalId: string, reason: string) {
   need(actor, 'carts.rent');
-  return withTransaction(async (db) => cancelRentalInDb(db, actor, rentalId, reason, 'cart.rental_cancelled'));
+  return withTransaction(async (db) => {
+    const r = (await db.query<{ returned_on: string | null; cancelled_at: string | null }>(
+      'SELECT returned_on::text, cancelled_at FROM cart_rentals WHERE id = $1 FOR UPDATE', [rentalId],
+    )).rows[0];
+    if (r?.returned_on && !r.cancelled_at) {
+      requireOwnerActor(actor, 'Aluguel já devolvido: somente o Proprietário pode cancelar.');
+      // guarda a devolução; o cancelamento limpa a devolução no mesmo comando (cancelado não ocupa o carrinho)
+      await undoReturnInDb(db, actor, rentalId, `Cancelamento do aluguel devolvido: ${reason}`, { recordOnly: true });
+      return cancelRentalInDb(db, actor, rentalId, reason, 'cart.rental_cancelled', true);
+    }
+    return cancelRentalInDb(db, actor, rentalId, reason, 'cart.rental_cancelled');
+  });
 }
 
-async function cancelRentalInDb(db: PoolClient, actor: Actor, rentalId: string, reason: string, action: string) {
+/**
+ * Desfazer devolução registrada por engano (só o Proprietário). O aluguel volta a "em aberto" (carrinho alugado até a
+ * devolução prevista); a devolução desfeita fica guardada em cart_rental_return_undos, com motivo e auditoria.
+ */
+export async function undoReturn(actor: Actor, rentalId: string, reason: string) {
+  need(actor, 'carts.rent');
+  requireOwnerActor(actor, 'Somente o Proprietário pode desfazer a devolução de um carrinho.');
+  return withTransaction(async (db) => undoReturnInDb(db, actor, rentalId, reason, {}));
+}
+
+async function undoReturnInDb(db: PoolClient, actor: Actor, rentalId: string, reason: string, opts: { recordOnly?: boolean }) {
+  reason = reason.trim();
+  if (reason.length < 5) throw Errors.badRequest('Informe o motivo (mínimo 5 caracteres).');
+  const r = (await db.query<{ cart_id: string; number: string; started_on: string; expected_return: string | null; returned_on: string | null; return_notes: string | null; returned_by: string | null; returned_at: string | null; cancelled_at: string | null }>(
+    `SELECT cart_id, number::text, started_on::text, expected_return::text, returned_on::text, return_notes, returned_by, returned_at, cancelled_at
+     FROM cart_rentals WHERE id = $1 FOR UPDATE`, [rentalId],
+  )).rows[0];
+  if (!r) throw Errors.notFound('Aluguel não encontrado.');
+  if (r.cancelled_at) throw Errors.conflict('Esta reserva foi cancelada.');
+  if (!r.returned_on) throw Errors.businessRule('Este aluguel não tem devolução registrada.');
+  if (!opts.recordOnly) {
+    // sem devolução, o carrinho fica ocupado até a devolução prevista (ou em aberto): não pode colidir com outro aluguel
+    const other = (await db.query<{ number: string; renter_name: string; started_on: string }>(
+      `SELECT number::text, renter_name, started_on::text FROM cart_rentals
+       WHERE cart_id = $1 AND id <> $2 AND cancelled_at IS NULL
+         AND daterange(started_on, coalesce(returned_on, expected_return, 'infinity'::date), '[]')
+             && daterange($3::date, coalesce(greatest($4::date, $5::date), 'infinity'::date), '[]')
+       ORDER BY started_on LIMIT 1`, [r.cart_id, rentalId, r.started_on, r.expected_return, r.returned_on],
+    )).rows[0];
+    if (other) throw Errors.businessRule(`O carrinho já foi alugado de novo (locação nº ${other.number}, ${other.renter_name}, a partir de ${other.started_on.split('-').reverse().join('/')}). Cancele ou altere aquela locação antes de desfazer esta devolução.`);
+  }
+  await db.query(
+    `INSERT INTO cart_rental_return_undos (rental_id, returned_on, return_notes, returned_by, returned_at, reason, undone_by) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [rentalId, r.returned_on, r.return_notes, r.returned_by, r.returned_at, reason, actor.userId],
+  );
+  if (!opts.recordOnly) await db.query('UPDATE cart_rentals SET returned_on = NULL, return_notes = NULL, returned_by = NULL, returned_at = NULL WHERE id = $1', [rentalId]);
+  await writeAudit(db, actor.audit, { action: 'cart.return_undone', entity: 'cart', entityId: r.cart_id,
+    before: { rentalId, returnedOn: r.returned_on, returnNotes: r.return_notes }, metadata: { rentalId, number: r.number, reason } });
+  return { id: rentalId, undone: true };
+}
+
+async function cancelRentalInDb(db: PoolClient, actor: Actor, rentalId: string, reason: string, action: string, returnUndone = false) {
   {
     const r = (await db.query<{ cart_id: string; returned_on: string | null; cancelled_at: string | null; title_id: string | null; renter_name: string }>(
       'SELECT cart_id, returned_on::text, cancelled_at, title_id, renter_name FROM cart_rentals WHERE id = $1 FOR UPDATE', [rentalId],
     )).rows[0];
     if (!r) throw Errors.notFound('Aluguel não encontrado.');
     if (r.cancelled_at) throw Errors.conflict('Reserva já cancelada.');
-    if (r.returned_on) throw Errors.businessRule('Aluguel já devolvido não pode ser cancelado nem alterado.');
+    if (r.returned_on && !returnUndone) throw Errors.businessRule('Aluguel já devolvido não pode ser cancelado nem alterado (o Proprietário pode cancelar ou desfazer a devolução).');
     const sale = (await db.query<{ n: string | null }>('SELECT (SELECT document_number FROM sales WHERE id = r.sale_id) AS n FROM cart_rentals r WHERE r.id = $1', [rentalId])).rows[0]?.n;
     if (sale) throw Errors.businessRule(`Este aluguel faz parte da venda a cliente nº ${sale}: altere ou cancele pela venda (Vendas a clientes ou caixa).`);
     if (r.title_id) {
@@ -378,7 +437,10 @@ async function cancelRentalInDb(db: PoolClient, actor: Actor, rentalId: string, 
       const t = (await db.query<{ status: string }>('SELECT status FROM financial_titles WHERE id = $1', [r.title_id])).rows[0];
       if (t && t.status !== 'cancelado') await cancelTitleInDb(db as never, actor, r.title_id, `${action === 'cart.rental_cancelled' ? 'Reserva de carrinho cancelada' : 'Aluguel de carrinho alterado'}: ${reason}`);
     }
-    await db.query('UPDATE cart_rentals SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3 WHERE id = $1', [rentalId, actor.userId, reason.trim()]);
+    await db.query(
+      `UPDATE cart_rentals SET cancelled_at = now(), cancelled_by = $2, cancel_reason = $3${returnUndone ? ', returned_on = NULL, return_notes = NULL, returned_by = NULL, returned_at = NULL' : ''} WHERE id = $1`,
+      [rentalId, actor.userId, reason.trim()],
+    );
     await writeAudit(db, actor.audit, { action, entity: 'cart', entityId: r.cart_id, metadata: { rentalId, renter: r.renter_name, reason } });
     return { cancelled: true };
   }

@@ -1538,3 +1538,17 @@ com impacto e estratégia de preservação de dados.
   produtos, locação, frete e **TOTAL GERAL** (por extenso). Na NF-e com o carrinho na nota, o total da venda já inclui a locação.
 - Termo da venda do caixa: "Pago pelo(a) locatário(a)" com as formas (produtos + locação) e "A pagar" só se houver restante;
   aluguel pago em cartão/Pix no caixa aparece como **recebido no ato** (antes: "a confirmar no recebimento").
+
+## 0085_proprietario_corrige_cancelamentos — Proprietário destrava duas correções (2027-01-02)
+- **Venda do caixa em cartão/Pix já consolidada** em Contas a receber: antes o cancelamento era recusado. Agora o Proprietário
+  cancela (no caixa ou em **Vendas PDV › Vendas › detalhe › Cancelar venda (Proprietário)**); o recebível consolidado do dia
+  **não é alterado** (imutável) e é lançada uma **conta a pagar de devolução ao cliente** por forma de pagamento — categoria
+  "Devoluções e cancelamentos de vendas" (grupo **Deduções** do DRE), contraparte "Clientes — PDV", vencimento no repasse da
+  operadora, idempotente (`pdv` / `cancel:<venda>:<forma>`). Estoque, dinheiro, aluguel junto e NFC-e seguem o cancelamento normal.
+  Auditoria `pos.sale_cancelled` com `refundsAfterConsolidation`.
+- **Carrinho com devolução registrada por engano:** `POST /api/cart-rentals/:id/undo-return` (só Proprietário, motivo ≥ 5) e
+  cancelamento de aluguel **já devolvido** (só Proprietário; aluguel de venda continua sendo cancelado pela venda). A devolução
+  desfeita fica em **`cart_rental_return_undos`** (imutável); o gatilho `cart_rentals_guard` só aceita limpar a devolução se esse
+  registro foi gravado na mesma transação. Desfazer é recusado se o carrinho já foi alugado de novo no período.
+  Tela: Carrinhos › Histórico de aluguéis (botões "Desfazer devolução" / "Cancelar aluguel" e a linha "Devolução … desfeita por …").
+- **Testes:** `zz-proprietario-corrige.test.ts` (3).

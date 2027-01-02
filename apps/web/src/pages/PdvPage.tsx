@@ -4,7 +4,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import { ArrowDown, ArrowUp, CheckCircle2, FileUp, Hourglass, Link2, Plug, RefreshCw, Trash2, X } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage, qs } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useAuth, useIsOwner } from '../lib/auth';
 import { firstDayOfMonthYMD, formatDate, formatDateTime, formatMoney, formatQty, todayYMD } from '../lib/format';
 import { invalidateFinance } from '../lib/finance';
 import type { Category, LocationSummary } from '../lib/types';
@@ -246,7 +246,7 @@ function ImportTab() {
 interface SaleRow { id: string; document_number: string; document_series: string; sold_at: string; net_amount: string; status: string; stock_status: string; stock_pending_reason: string | null; consolidated_at: string | null; items_count: number; payment_methods: string | null }
 interface SaleDetail {
   id: string; document_number: string; document_series: string; external_id: string; sold_at: string; gross_amount: string; discount_amount: string; net_amount: string;
-  status: string; stock_status: string; stock_pending_reason: string | null; cancelled_at: string | null; consolidated_at: string | null; stock_movement_number: string | null; stock_reverse_movement_number: string | null;
+  status: string; document_model?: string; cancel_reason?: string | null; stock_status: string; stock_pending_reason: string | null; cancelled_at: string | null; consolidated_at: string | null; stock_movement_number: string | null; stock_reverse_movement_number: string | null;
   items: { id: string; line_no: number; external_code: string; description: string; quantity: string; unit_price: string; net_amount: string; product_id: string | null; product_name: string | null }[];
   payments: { method_name: string; amount: string; card_brand: string | null }[];
 }
@@ -260,6 +260,14 @@ function SaleView({ id, onClose }: { id: string; onClose: () => void }) {
   const m = useMutation({
     mutationFn: () => api.post(`/pdv/sales/${id}/allocate`, { allocations: Object.entries(alloc).map(([saleItemId, locationId]) => ({ saleItemId, locationId })) }),
     onSuccess: () => { invalidatePdv(qc); onClose(); },
+  });
+  const isOwner = useIsOwner();
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [refunds, setRefunds] = useState<{ method: string; amount: string; titleNumber: string }[] | null>(null);
+  const cancel = useMutation({
+    mutationFn: () => api.post<{ refunds?: { method: string; amount: string; titleNumber: string }[] }>(`/pos/sales/${id}/cancel`, { reason: reason.trim() }),
+    onSuccess: (r) => { setRefunds(r.refunds ?? []); setCancelOpen(false); invalidatePdv(qc); void qc.invalidateQueries({ queryKey: ['pdv', 'sale', id] }); void qc.invalidateQueries({ queryKey: ['pos'] }); },
   });
   if (!data) return <Spinner />;
   const pending = data.status === 'concluida' && data.stock_status === 'pendente';
@@ -309,6 +317,25 @@ function SaleView({ id, onClose }: { id: string; onClose: () => void }) {
         <div className="flex justify-end"><button className="btn-primary" disabled={m.isPending || Object.keys(alloc).length !== data.items.length} onClick={() => m.mutate()}>Baixar estoque destas localizações</button></div>
       )}
       {pending && !allLinked && <Alert kind="info">Vincule os produtos na aba Pendências; a baixa é refeita automaticamente.</Alert>}
+      {data.status === 'cancelada' && data.cancel_reason && <Alert kind="warning">Cancelada: {data.cancel_reason}</Alert>}
+      {refunds && refunds.length > 0 && (
+        <Alert kind="info">Venda cancelada. Como ela já estava consolidada em Contas a receber, foi lançada a devolução ao cliente em Contas a pagar:{' '}
+          {refunds.map((f) => `nº ${f.titleNumber} — ${f.method} ${formatMoney(f.amount)}`).join('; ')}. Estorne na maquininha/Pix e dê baixa quando a operadora abater do repasse ou o valor for devolvido.</Alert>
+      )}
+      {isOwner && data.document_model === 'CAIXA' && data.status !== 'cancelada' && (
+        cancelOpen ? (
+          <form className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3" data-pdv-cancel onSubmit={(e) => { e.preventDefault(); cancel.mutate(); }}>
+            {cancel.error && <Alert>{errorMessage(cancel.error)}</Alert>}
+            <Field label="Motivo do cancelamento *"><input autoFocus className="input" required minLength={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+            <p className="text-xs text-red-800">
+              O estoque volta, o dinheiro é estornado, o aluguel de carrinho junto é cancelado e a NFC-e é cancelada na SEFAZ (se autorizada e dentro do prazo).
+              {data.consolidated_at && ' Esta venda já está consolidada em Contas a receber: o cartão/Pix dela vira uma conta a pagar de devolução ao cliente (Deduções do DRE), a abater do repasse da operadora.'}
+              {' '}Nada é apagado: a venda fica registrada como cancelada, com o motivo e o seu nome.
+            </p>
+            <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setCancelOpen(false)}>Voltar</button><button className="btn-danger" disabled={cancel.isPending || reason.trim().length < 3}>Cancelar venda</button></div>
+          </form>
+        ) : <div className="flex justify-end"><button className="btn-secondary text-red-700" onClick={() => setCancelOpen(true)}>Cancelar venda (Proprietário)</button></div>
+      )}
     </div>
   );
 }

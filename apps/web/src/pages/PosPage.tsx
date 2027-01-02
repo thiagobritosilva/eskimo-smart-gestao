@@ -1614,15 +1614,17 @@ function SessionSales({ terminalId, owner, onExchange }: { terminalId: string; o
   const owners = useQuery({ queryKey: ['pos', 'owners'], queryFn: () => api.get<{ id: string; name: string }[]>('/pos/owners'), enabled: !owner });
   const [ownerId, setOwnerId] = useState('');
   const [ownerPwd, setOwnerPwd] = useState('');
+  const [refunds, setRefunds] = useState<{ method: string; amount: string; titleNumber: string }[]>([]);
   const cancel = useMutation({
-    mutationFn: () => api.post(`/pos/sales/${cancelId}/cancel`, owner ? { reason } : { reason, ownerId, ownerPassword: ownerPwd }),
-    onSuccess: () => { setCancelId(null); setReason(''); setOwnerPwd(''); void qc.invalidateQueries({ queryKey: ['pos'] }); },
+    mutationFn: () => api.post<{ refunds?: { method: string; amount: string; titleNumber: string }[] }>(`/pos/sales/${cancelId}/cancel`, owner ? { reason } : { reason, ownerId, ownerPassword: ownerPwd }),
+    onSuccess: (r) => { setRefunds(r.refunds ?? []); setCancelId(null); setReason(''); setOwnerPwd(''); void qc.invalidateQueries({ queryKey: ['pos'] }); },
     onError: () => setOwnerPwd(''),
   });
   const reprint = async (id: string) => printReceipt(await api.get<ReceiptData>(`/pos/sales/${id}`), true);
   return (
     <div className="space-y-3">
       {cancel.error && <Alert>{errorMessage(cancel.error)}</Alert>}
+      {refunds.length > 0 && <Alert kind="info">Venda cancelada. Ela já estava consolidada em Contas a receber: lançada a devolução ao cliente em Contas a pagar ({refunds.map((f) => `nº ${f.titleNumber} — ${f.method} ${formatMoney(f.amount)}`).join('; ')}). Estorne na maquininha/Pix.</Alert>}
       {cancelId && (
         <form className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-3" onSubmit={(e) => { e.preventDefault(); cancel.mutate(); }}>
           <Field label="Motivo do cancelamento *"><input autoFocus className="input" required minLength={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileText, History, IceCreamCone, KeyRound, Pencil, Plus, Printer, ShoppingCart, Undo2, Wrench } from 'lucide-react';
 import clsx from 'clsx';
 import { api, errorMessage } from '../lib/api';
-import { useAuth } from '../lib/auth';
+import { useAuth, useIsOwner } from '../lib/auth';
 import { formatDate, formatMoney, formatQty, todayYMD, toDecimal } from '../lib/format';
 import { invalidateFinance } from '../lib/finance';
 import { Alert, Field, Modal, PageHeader, Spinner } from '../components/ui';
@@ -45,6 +45,8 @@ interface RentalRow {
   id: string; number: number; renter_name: string; renter_document: string | null; renter_rg?: string | null; renter_phone: string | null; started_on: string;
   expected_return: string | null; returned_on: string | null; amount: string | null; billing_period: string | null; notes: string | null;
   return_notes: string | null; title_number: string | null; title_status: string | null; created_by_name: string | null; returned_by_name: string | null;
+  cancelled_at?: string | null; cancel_reason?: string | null; sale_id?: string | null; sale_number?: string | null;
+  return_undos?: { returned_on: string; reason: string; at: string; by: string | null }[] | null;
 }
 
 const BILLING: Record<string, string> = { diaria: 'Diária', semanal: 'Semanal', quinzenal: 'Quinzenal', mensal: 'Mensal', avulso: 'Avulso' };
@@ -315,7 +317,16 @@ function ReturnForm({ cart, onDone }: { cart: Cart; onDone: () => void }) {
 }
 
 function HistoryView({ cart }: { cart: Cart }) {
+  const qc = useQueryClient();
+  const isOwner = useIsOwner();
   const q = useQuery({ queryKey: ['cart-rentals', cart.id], queryFn: () => api.get<RentalRow[]>(`/carts/${cart.id}/rentals`) });
+  // Proprietário: corrigir devolução registrada por engano (desfazer) ou cancelar o aluguel já devolvido — com motivo, nada é apagado
+  const [fix, setFix] = useState<{ r: RentalRow; kind: 'undo' | 'cancel' } | null>(null);
+  const [reason, setReason] = useState('');
+  const m = useMutation({
+    mutationFn: () => api.post(`/cart-rentals/${fix!.r.id}/${fix!.kind === 'undo' ? 'undo-return' : 'cancel'}`, { reason: reason.trim() }),
+    onSuccess: () => { setFix(null); setReason(''); invalidate(qc); invalidateFinance(qc); void qc.invalidateQueries({ queryKey: ['cart-rentals', cart.id] }); void qc.invalidateQueries({ queryKey: ['calendar'] }); },
+  });
   if (q.isLoading) return <Spinner />;
   if (!q.data?.length) return <p className="text-sm text-slate-500">Nenhum aluguel registrado para este carrinho.</p>;
   return (
@@ -332,6 +343,29 @@ function HistoryView({ cart }: { cart: Cart }) {
           {r.notes && <div className="mt-1 text-xs text-slate-500">Retirada: {r.notes}</div>}
           {r.return_notes && <div className="text-xs text-slate-500">Devolução: {r.return_notes}</div>}
           <div className="mt-1 text-[11px] text-slate-400">Registrado por {r.created_by_name ?? '—'}{r.returned_by_name && ` · devolução por ${r.returned_by_name}`}</div>
+          {r.cancelled_at && <div className="mt-1 text-xs font-medium text-red-700">Cancelado: {r.cancel_reason}</div>}
+          {r.return_undos?.map((u, k) => <div key={k} className="text-[11px] text-amber-800">Devolução de {formatDate(u.returned_on)} desfeita por {u.by ?? '—'}: {u.reason}</div>)}
+          {isOwner && r.returned_on && !r.cancelled_at && (
+            fix?.r.id === r.id ? (
+              <form className="mt-2 space-y-2 rounded border border-red-200 bg-red-50 p-2" data-rental-fix onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+                {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+                <Field label={fix.kind === 'undo' ? 'Motivo para desfazer a devolução *' : 'Motivo do cancelamento do aluguel *'}>
+                  <input autoFocus className="input" required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} />
+                </Field>
+                <p className="text-xs text-red-800">{fix.kind === 'undo'
+                  ? 'O aluguel volta a "em aberto" (carrinho alugado até a devolução prevista) e você registra a devolução certa depois. A devolução desfeita fica guardada no histórico.'
+                  : 'O aluguel fica cancelado (a devolução fica guardada no histórico) e a conta a receber em aberto é cancelada. Recebimento já registrado: estorne no Financeiro antes.'}</p>
+                <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setFix(null)}>Voltar</button><button className="btn-danger" disabled={m.isPending || reason.trim().length < 5}>{fix.kind === 'undo' ? 'Desfazer devolução' : 'Cancelar aluguel'}</button></div>
+              </form>
+            ) : (
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button className="btn-ghost px-2 py-1 text-xs text-amber-800" onClick={() => { setFix({ r, kind: 'undo' }); setReason(''); }}>Desfazer devolução</button>
+                {r.sale_id
+                  ? <span className="text-xs text-slate-500">Faz parte da venda nº {r.sale_number}: para cancelar o aluguel, cancele a venda.</span>
+                  : <button className="btn-ghost px-2 py-1 text-xs text-red-700" onClick={() => { setFix({ r, kind: 'cancel' }); setReason(''); }}>Cancelar aluguel</button>}
+              </div>
+            )
+          )}
         </div>
       ))}
     </div>

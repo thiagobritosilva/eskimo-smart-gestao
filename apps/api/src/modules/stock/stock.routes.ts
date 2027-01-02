@@ -253,6 +253,12 @@ export async function stockRoutes(app: FastifyInstance) {
     reply.code(r.duplicate ? 200 : 201);
     return r;
   });
+  // desfazer devolução registrada por engano (só o Proprietário; a devolução desfeita fica guardada)
+  app.post('/cart-rentals/:id/undo-return', { preHandler: requirePermission('carts.rent') }, async (req) => {
+    const { id } = parse(idParams, req.params);
+    const { reason } = parse(z.object({ reason: z.string().trim().min(5, 'Informe o motivo (mínimo 5 caracteres).').max(300) }), req.body);
+    return carts.undoReturn(actorOf(req), id, reason);
+  });
   app.post('/cart-rentals/:id/return', { preHandler: requirePermission('carts.rent') }, async (req) => {
     const { id } = parse(idParams, req.params);
     const body = parse(z.object({ returnedOn: dateStr, returnNotes: z.string().trim().max(500).nullable().optional() }), req.body);

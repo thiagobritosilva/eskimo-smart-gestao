@@ -946,7 +946,8 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
   const requestedBy = (actor as Actor & { authorizedFor?: { userId: string } }).authorizedFor?.userId ?? null;
   return withTransaction(async (db) => {
     const s = (await db.query(
-      `SELECT id, status, stock_status, stock_movement_id, consolidated_at, document_number, cash_session_id, net_amount::text, pos_order_id
+      `SELECT id, status, stock_status, stock_movement_id, consolidated_at, document_number, cash_session_id, net_amount::text, pos_order_id,
+              connector_id, (sold_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS sale_date
        FROM sales WHERE id = $1 AND document_model = 'CAIXA' FOR UPDATE`, [saleId],
     )).rows[0];
     if (!s) throw Errors.notFound('Venda não encontrada.');
@@ -958,14 +959,52 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
     if (ex) throw Errors.businessRule(ex.side === 'original'
       ? `Esta venda já teve troca (nº ${ex.number}): os itens trocados voltaram ao estoque e o valor virou crédito de outra venda. Ela não pode mais ser cancelada; se o cliente desistir de vez, faça uma nova troca ou registre a devolução de dinheiro no Financeiro.`
       : `Esta venda foi gerada pela troca nº ${ex.number} (paga com crédito de troca) e não pode ser cancelada. Se o cliente quiser outro produto, faça uma nova troca a partir desta venda.`);
-    const pays = (await db.query<{ method_code: string; settled_title_id: string | null }>(
-      'SELECT method_code, settled_title_id FROM sale_payments WHERE sale_id = $1', [saleId],
+    const pays = (await db.query<{ method_code: string; method_name: string; amount: string; settled_title_id: string | null }>(
+      'SELECT p.method_code, pm.name AS method_name, p.amount::text, p.settled_title_id FROM sale_payments p JOIN payment_methods pm ON pm.code = p.method_code WHERE p.sale_id = $1', [saleId],
     )).rows;
-    if (s.consolidated_at && pays.some((p) => !p.settled_title_id)) {
-      throw Errors.businessRule('Esta venda (cartão/Pix) já foi consolidada em Contas a receber. Ajuste o recebível no Financeiro.');
-    }
     const why = `Cancelamento da venda do caixa nº ${s.document_number}: ${reason}`;
     const owner = elevate(actor, 'finance.manage', 'stock.adjust');
+    // cartão/Pix já consolidado em Contas a receber (o recebível da operadora junta as vendas do dia): não se mexe nele.
+    // Lança uma conta a PAGAR de devolução ao cliente (Deduções do DRE), com vencimento no repasse, para abater/estornar.
+    const refunds: { method: string; amount: string; titleNumber: string }[] = [];
+    if (s.consolidated_at) {
+      const cat = (await db.query<{ id: string }>(
+        `SELECT id FROM financial_categories WHERE kind = 'despesa' AND dre_group = 'deducoes' AND is_active ORDER BY (lower(name) = lower('Devoluções e cancelamentos de vendas')) DESC, created_at LIMIT 1`,
+      )).rows[0];
+      const byMethod = new Map<string, { name: string; cents: number }>();
+      for (const p of pays.filter((x) => !x.settled_title_id && x.method_code !== 'troca')) {
+        const m = byMethod.get(p.method_code) ?? { name: p.method_name, cents: 0 };
+        m.cents += toCents(p.amount); byMethod.set(p.method_code, m);
+      }
+      if (byMethod.size && !cat) throw Errors.businessRule('Cadastre no Financeiro uma categoria de despesa do grupo "Deduções" (ex.: Devoluções e cancelamentos de vendas).');
+      for (const [code, m] of byMethod) {
+        if (m.cents <= 0) continue;
+        const due = (await db.query<{ due: string | null; number: string | null }>(
+          `SELECT max(i.due_date)::text AS due, max(t.number)::text AS number FROM pdv_daily_consolidations c
+           JOIN financial_titles t ON t.id = c.title_id JOIN financial_installments i ON i.title_id = t.id
+           WHERE c.connector_id = $1 AND c.sale_date = $2::date AND c.method_code = $3`, [s.connector_id, s.sale_date, code],
+        )).rows[0];
+        const today = todaySP();
+        const t = await createTitleInDb(db as never, owner, {
+          direction: 'pagar',
+          description: `Devolução ao cliente — venda do caixa nº ${s.document_number} cancelada (${m.name})`,
+          categoryId: cat!.id,
+          counterparty: 'Clientes — PDV',
+          document: `PDV ${s.sale_date}`,
+          paymentMethodCode: code,
+          competenceDate: today,
+          issueDate: today,
+          totalAmount: fromCents(m.cents),
+          plan: { count: 1, firstDueDate: due?.due && due.due > today ? due.due : today },
+          idempotencyKey: `pos:cancel-refund:${saleId}:${code}`,
+          sourceType: 'pdv',
+          sourceId: `cancel:${saleId}:${code}`,
+          notes: `A venda já estava na consolidação de ${s.sale_date.split('-').reverse().join('/')} (conta a receber nº ${due?.number ?? '—'}). `
+            + `Estorne a transação na maquininha/Pix e dê baixa aqui quando a operadora abater do repasse ou o valor for devolvido ao cliente. Motivo: ${reason}`,
+        });
+        refunds.push({ method: m.name, amount: fromCents(m.cents), titleNumber: t.number });
+      }
+    }
     for (const p of pays.filter((x) => x.settled_title_id)) {
       const tx = (await db.query<{ transaction_id: string }>(
         `SELECT st.transaction_id FROM installment_settlements st JOIN financial_installments i ON i.id = st.installment_id
@@ -1008,8 +1047,8 @@ export async function cancelSale(actor: Actor, saleId: string, reason: string) {
     // NFC-e autorizada: cancela também na SEFAZ (por último, para não desfazer a venda se a SEFAZ recusar)
     const fiscal = await cancelDocumentInDb(db, saleId, reason, actor.userId);
     await writeAudit(db, actor.audit, { action: 'pos.sale_cancelled', entity: 'sale', entityId: saleId,
-      metadata: { number: s.document_number, total: s.net_amount, reason, fiscal, ...(requestedBy ? { authorizedByOwner: actor.userId, requestedBy, viaPassword: true } : {}) } });
-    return { cancelled: true };
+      metadata: { number: s.document_number, total: s.net_amount, reason, fiscal, ...(refunds.length ? { refundsAfterConsolidation: refunds } : {}), ...(requestedBy ? { authorizedByOwner: actor.userId, requestedBy, viaPassword: true } : {}) } });
+    return { cancelled: true, refunds };
   });
 }
 
