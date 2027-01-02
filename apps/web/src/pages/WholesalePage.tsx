@@ -372,6 +372,9 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
   });
   const [reason, setReason] = useState('');
   const o = opts.data;
+  // Pix/cartão nunca entram numa gaveta (conta do tipo caixa): ali só dinheiro — senão o fechamento do caixa acusa "falta"
+  const accFor = (method: string) => (o?.accounts ?? []).filter((a) => method === 'dinheiro' || a.kind !== 'caixa');
+  const okAcc = (method: string, id: string) => (accFor(method).some((a) => a.id === id) ? id : '');
   const prodById = useMemo(() => new Map((o?.products ?? []).map((p) => [p.id, p])), [o]);
   const loc = o?.locations.find((l) => l.id === (locationId || o?.locations[0]?.id));
   const client = clients.data?.find((c) => c.id === clientId);
@@ -400,7 +403,7 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
         idempotencyKey: key, clientId, delivered, notes: notes.trim() || null,
         stockLocationId: loc?.id ?? null, discount: discount.trim() ? toDecimal(discount) : null,
         items: lines.filter((l) => l.productId).map((l) => ({ productId: l.productId, quantity: toDecimal(l.quantity), unitPrice: l.unitPrice.trim() ? toDecimal(l.unitPrice) : null })),
-        payment: mode === 'avista' ? { mode, methodCode, accountId } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })), downPayment: entry ? { accountId: entryAccount, methodCode: entryMethod } : null },
+        payment: mode === 'avista' ? { mode, methodCode, accountId: okAcc(methodCode, accountId) } : { mode, methodCode, installments: parts.map((p) => ({ dueDate: p.dueDate, amount: toDecimal(p.amount) })), downPayment: entry ? { accountId: okAcc(entryMethod, entryAccount), methodCode: entryMethod } : null },
         freight: freight.trim() ? toDecimal(freight) : null,
         emitNfe: emitNow,
         buyerPresence: presence,
@@ -414,7 +417,7 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
   const entryOk = !entry || (!!entryAccount && parts.length >= 2 && parts[0]?.dueDate === todayYMD());
   const prazoOk = mode === 'avista' || (partsSum === toReceive && parts.every((p) => !!p.dueDate && p.dueDate >= todayYMD()) && entryOk);
   const rentOk = !rentOn || (!!rent.cartId && rent.amount.trim() !== '' && rentAll >= 0); // 0 = cortesia
-  const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || accountId) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
+  const canSave = clientId && lines.some((l) => l.productId && Number(toDecimal(l.quantity)) > 0) && net > 0 && (mode === 'prazo' || okAcc(methodCode, accountId)) && (!entry || okAcc(entryMethod, entryAccount)) && prazoOk && rentOk && !save.isPending && (!edit || reason.trim().length >= 5);
   const submit = (e: FormEvent) => { e.preventDefault(); if (canSave) save.mutate(); };
   return (
     <>
@@ -536,10 +539,11 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
           </Field>
           {mode === 'avista' ? (
             <Field label="Entra na conta">
-              <select className="input" value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+              <select className="input" value={okAcc(methodCode, accountId)} onChange={(e) => setAccountId(e.target.value)}>
                 <option value="">Selecione…</option>
-                {o.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                {accFor(methodCode).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
+              {methodCode !== 'dinheiro' && <span className="text-xs text-slate-500">Pix/cartão não entram na gaveta do caixa: escolha a conta bancária.</span>}
             </Field>
           ) : (
             <Field label="Parcelas">
@@ -562,7 +566,7 @@ export function SaleForm({ onDone, edit, prefill }: { onDone: (id: string) => vo
                 Entrada recebida em
                 <select className="input w-auto py-1" aria-label="Forma da entrada" value={entryMethod} onChange={(e) => setEntryMethod(e.target.value)}>{o.methods.map((m) => <option key={m.code} value={m.code}>{m.name}</option>)}</select>
                 na conta
-                <select className="input w-auto py-1" aria-label="Conta da entrada" value={entryAccount} onChange={(e) => setEntryAccount(e.target.value)}><option value="">Selecione…</option>{o.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
+                <select className="input w-auto py-1" aria-label="Conta da entrada" value={okAcc(entryMethod, entryAccount)} onChange={(e) => setEntryAccount(e.target.value)}><option value="">Selecione…</option>{accFor(entryMethod).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
                 {parts[0]?.dueDate !== todayYMD() && <span className="text-red-700">A 1ª parcela precisa vencer hoje.</span>}
                 {parts.length < 2 && <span className="text-red-700">Com entrada, use ao menos 2 parcelas.</span>}
               </div>

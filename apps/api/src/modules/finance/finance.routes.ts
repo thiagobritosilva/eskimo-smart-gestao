@@ -238,6 +238,12 @@ export async function financeRoutes(app: FastifyInstance) {
     const b = parse(z.object({ counted: money, reason: z.string().trim().min(10, 'Explique o motivo (mínimo 10 caracteres).').max(300) }), req.body);
     return svc.recountCashSession(actorOf(req), id, b.counted, b.reason);
   });
+  // Proprietário: Pix/cartão lançado na gaveta por engano vai para a conta certa (o fechamento mostra o esperado revisado)
+  app.post('/finance/cash-sessions/:id/move-receipt', { preHandler: requirePermission('finance.view') }, async (req) => {
+    const { id } = parse(z.object({ id: uuidSchema }), req.params);
+    const b = parse(z.object({ transactionId: uuidSchema, accountId: uuidSchema, reason: z.string().trim().min(5, 'Informe o motivo.').max(300) }), req.body);
+    return svc.moveCashReceipt(actorOf(req), id, b);
+  });
   app.post('/finance/cash-sessions/:id/close', { preHandler: requirePermission('finance.cash') }, async (req) => {
     const { id } = parse(idParams, req.params);
     const b = parse(z.object({ closingCounted: money, notes: text(300) }), req.body);

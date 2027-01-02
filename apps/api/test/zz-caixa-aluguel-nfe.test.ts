@@ -16,6 +16,7 @@ let operador: { id: string; cookie: string };
 let terminalId: string;
 let prod: string;
 let acc: string;
+let bank: string; // Pix/cartão entram no banco, nunca na gaveta do caixa
 let carts: string[] = [];
 const call = (cookie: string, method: 'GET' | 'POST', url: string, payload?: unknown) =>
   app.inject({ method, url: `/api${url}`, payload: payload as Record<string, unknown>, headers: { cookie } });
@@ -35,6 +36,9 @@ beforeAll(async () => {
   terminalId = t.json().id;
   expect((await call(operador.cookie, 'POST', `/pos/terminals/${terminalId}/open`, { counted: '0.00' })).statusCode).toBe(201);
   acc = (await getPool().query(`SELECT cash_account_id FROM pos_terminals WHERE id = $1`, [terminalId])).rows[0].cash_account_id;
+  const b = await call(owner.cookie, 'POST', '/finance/accounts', { kind: 'banco', name: `Banco Ficticio ${randomUUID().slice(0, 6)}`, bankName: 'Banco', openingBalance: '0.00', openingDate: '2026-01-01' });
+  expect(b.statusCode, b.body).toBe(201);
+  bank = b.json().id;
   carts = (await getPool().query(`SELECT c.location_id AS id FROM carts c JOIN locations l ON l.id = c.location_id WHERE c.status = 'operando' ORDER BY l.code`)).rows.map((r) => r.id);
 });
 afterAll(async () => { await app.close(); await closePool(); });
@@ -56,7 +60,7 @@ describe('caixa: aluguel de carrinho pela venda a cliente com NF-e', () => {
     const v = await call(operador.cookie, 'POST', '/wholesale/sales', {
       idempotencyKey: randomUUID(), clientId, items: [{ productId: prod, quantity: '20' }], delivered: false, emitNfe: false,
       cartRental: { cartId: carts[3], startedOn: '2035-05-10', expectedReturn: '2035-05-11', amount: '119.00', inNfe: true },
-      payment: { mode: 'prazo', methodCode: 'pix', installments: [{ dueDate: today(), amount: '99.50' }, { dueDate: '2035-05-10', amount: '99.50' }], downPayment: { accountId: acc, methodCode: 'pix' } },
+      payment: { mode: 'prazo', methodCode: 'pix', installments: [{ dueDate: today(), amount: '99.50' }, { dueDate: '2035-05-10', amount: '99.50' }], downPayment: { accountId: bank, methodCode: 'pix' } },
     });
     expect(v.statusCode, v.body).toBe(200);
     expect(v.json()).toMatchObject({ client_id: clientId, net_amount: '199.00' });
@@ -83,7 +87,7 @@ describe('caixa: aluguel de carrinho pela venda a cliente com NF-e', () => {
   it('entrada exige a 1ª parcela hoje e mais uma parcela', async () => {
     const v = await call(owner.cookie, 'POST', '/wholesale/sales', {
       idempotencyKey: randomUUID(), clientId, items: [{ productId: prod, quantity: '2' }], delivered: false, emitNfe: false,
-      payment: { mode: 'prazo', methodCode: 'pix', installments: [{ dueDate: '2035-06-01', amount: '8.00' }], downPayment: { accountId: acc, methodCode: 'pix' } },
+      payment: { mode: 'prazo', methodCode: 'pix', installments: [{ dueDate: '2035-06-01', amount: '8.00' }], downPayment: { accountId: bank, methodCode: 'pix' } },
     });
     expect(v.statusCode).toBe(400);
     expect(v.json().error.message).toMatch(/Entrada/);
@@ -156,7 +160,7 @@ describe('tela Carrinhos: venda ligada ao aluguel', () => {
     const before = (await call(owner.cookie, 'GET', `/pos/sales/${s.json().id}`)).json().cartRental.installments;
     expect(before).toHaveLength(1);
     expect(before[0]).toMatchObject({ amount: '119.00', settled: '0.00', paid_method: null, id: expect.any(String) });
-    const st = await call(owner.cookie, 'POST', `/finance/installments/${before[0].id}/settle`, { accountId: acc, principal: '119.00', paymentMethodCode: 'debito', idempotencyKey: randomUUID() });
+    const st = await call(owner.cookie, 'POST', `/finance/installments/${before[0].id}/settle`, { accountId: bank, principal: '119.00', paymentMethodCode: 'debito', idempotencyKey: randomUUID() });
     expect(st.statusCode, st.body).toBeLessThan(300);
     const after = (await call(owner.cookie, 'GET', `/pos/sales/${s.json().id}`)).json().cartRental.installments[0];
     expect(after).toMatchObject({ settled: '119.00', paid_method: expect.stringMatching(/d[ée]bito/i) });

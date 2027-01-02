@@ -22,9 +22,16 @@ export interface CashReport {
   external?: { cash: string; debit: string; credit: string; pix: string; other: string; total: string; sales_count: number | null; notes: string | null } | null;
   saleList?: SaleDetail[];
   methodNotes?: MethodNote[];
-  recount?: { previous_counted: string; new_counted: string; adjustment: string; reason: string; created_at: string; by_name: string } | null;
+  recount?: Recount | null;
+  recounts?: Recount[];
+  /** recebimentos de contas a receber que entraram nesta gaveta (aluguel, vendas a clientes…), fora as vendas do caixa */
+  receipts?: { id: string; number: string; amount: string; description: string; occurred_at: string; method_code: string | null; method_name: string | null; after_close: boolean; reversed: boolean; moved: { account: string; reason: string; by: string; at: string } | null }[];
+  /** esperado/contado/diferença depois das correções lançadas após o fechamento (o fechamento da hora não muda) */
+  revised?: { expected: string; counted: string; difference: string; changed: boolean; corrections: string } | null;
+  lateCorrections?: { number: string; from_name: string; to_name: string; amount: string; reason: string; created_at: string; by_name: string }[];
   handover?: { number: string; status: string; declared_amount: string; kept_amount: string; denominations: { value: string; qty: number }[] | null; received_amount: string | null; difference: string | null; reason: string | null; confirmed_by_name: string | null } | null;
 }
+type Recount = { previous_counted: string; new_counted: string; adjustment: string; reason: string; created_at: string; by_name: string };
 const KIND: Record<string, string> = { sangria: 'Sangria', suprimento: 'Suprimento', transferencia: 'Transferência', estorno: 'Estorno', ajuste_caixa: 'Ajuste (quebra/sobra)' };
 const num = (v: string | number) => Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
@@ -67,9 +74,11 @@ export function printCashReport(r: CashReport) {
     <div class="b">CONFERÊNCIA DO DINHEIRO</div>
     <table>${row('Fundo de troco (abertura)', `R$ ${num(s.opening_counted)}`)}${row('Vendas em dinheiro', `+ R$ ${num(r.methods.find((m) => m.code === 'dinheiro')?.amount ?? 0)}`)}${r.external && Number(r.external.cash) ? row('Dinheiro do outro sistema', `+ R$ ${num(r.external.cash)}`) : ''}
     ${r.movements.filter((m) => m.kind !== 'ajuste_caixa').map((m) => row(`${KIND[m.kind] ?? m.kind}`, `${m.direction === 'saida' ? '−' : '+'} R$ ${num(m.amount)}`)).join('')}
-    ${s.closing_expected != null ? row('Esperado na gaveta', `R$ ${num(s.closing_expected)}`) : ''}
-    ${s.closing_counted != null ? row('Contado', `R$ ${num(s.closing_counted)}`) : ''}</table>
-    ${s.difference != null ? `<div class="box">${Number(s.difference) === 0 ? 'CAIXA OK — SEM DIFERENÇA' : Number(s.difference) > 0 ? `SOBRA (ACRÉSCIMO): R$ ${num(s.difference)}` : `FALTA: R$ ${num(Math.abs(Number(s.difference)))}`}</div>` : ''}
+    ${(r.receipts ?? []).filter((x) => !x.reversed).map((x) => row(`Recebido: ${x.description.replace(/^Recebimento — /, '').slice(0, 40)}`, `+ R$ ${num(x.amount)}`)).join('')}
+    ${s.closing_expected != null ? row(r.revised?.changed ? 'Esperado (revisado)' : 'Esperado na gaveta', `R$ ${num(r.revised?.expected ?? s.closing_expected)}`) : ''}
+    ${s.closing_counted != null ? row(r.recount ? 'Contado (corrigido)' : 'Contado', `R$ ${num(r.revised?.counted ?? s.closing_counted)}`) : ''}</table>
+    ${r.revised?.changed ? `<div class="sm">No fechamento: esperado R$ ${num(s.closing_expected ?? 0)}, contado R$ ${num(s.closing_counted ?? 0)}, diferença R$ ${num(s.difference ?? 0)}. Revisado por correções lançadas depois.</div>` : ''}
+    ${s.difference != null ? (() => { const d = Number(r.revised?.difference ?? s.difference); return `<div class="box">${d === 0 ? 'CAIXA OK — SEM DIFERENÇA' : d > 0 ? `SOBRA (ACRÉSCIMO): R$ ${num(d)}` : `FALTA: R$ ${num(Math.abs(d))}`}</div>`; })() : ''}
     ${h?.denominations?.length ? `<div class="b">CONTAGEM POR CÉDULA/MOEDA</div><table>${h.denominations.map((d) => row(`${d.qty} x R$ ${num(d.value)}`, `R$ ${num(Number(d.value) * d.qty)}`)).join('')}</table>` : ''}
     <hr>
     <div class="b">ENTREGA AO FINANCEIRO</div>
@@ -91,7 +100,8 @@ export function CashReportView({ sessionId }: { sessionId: string }) {
   if (q.error) return <Alert>{errorMessage(q.error)}</Alert>;
   const r = q.data!;
   const s = r.session;
-  const diff = s.difference != null ? Number(s.difference) : null;
+  const diff = s.difference != null ? Number(r.revised?.difference ?? s.difference) : null;
+  const origDiff = s.difference != null ? Number(s.difference) : null;
   return (
     <div className="space-y-4 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -134,18 +144,30 @@ export function CashReportView({ sessionId }: { sessionId: string }) {
         <div className="flex justify-between text-slate-600"><span>Vendas em dinheiro</span><span className="tabular-nums">+{formatMoney(r.methods.find((m) => m.code === 'dinheiro')?.amount ?? '0')}</span></div>
         {r.external && Number(r.external.cash) > 0 && <div className="flex justify-between text-slate-600"><span>Dinheiro do outro sistema</span><span className="tabular-nums">+{formatMoney(r.external.cash)}</span></div>}
         {r.movements.filter((m) => m.kind !== 'ajuste_caixa').map((m, i) => <div key={i} className="flex justify-between text-slate-600"><span>{KIND[m.kind] ?? m.kind}</span><span className="tabular-nums">{m.direction === 'saida' ? '−' : '+'}{formatMoney(m.amount)}</span></div>)}
-        {s.closing_expected != null && <div className="flex justify-between"><span>Esperado na gaveta</span><span className="tabular-nums">{formatMoney(s.closing_expected)}</span></div>}
-        {s.closing_counted != null && <div className="flex justify-between"><span>Contado</span><span className="tabular-nums">{formatMoney(s.closing_counted)}</span></div>}
-        {diff != null && <div className={`flex justify-between font-semibold ${diff === 0 ? 'text-emerald-700' : 'text-red-600'}`}><span>{diff === 0 ? 'Sem diferença' : diff > 0 ? 'Sobra' : 'Falta'}</span><span className="tabular-nums">{formatMoney(Math.abs(diff).toFixed(2))}</span></div>}
-        {s.status === 'cancelada' && <div className="text-red-600">Abertura cancelada: {s.cancel_reason}</div>}
-        {r.recount && (
-          <div className="mt-2 rounded-lg bg-violet-50 p-2 text-xs text-violet-900">
-            <b>Contagem corrigida</b> por {r.recount.by_name} em {formatDateTime(r.recount.created_at)}: de {formatMoney(r.recount.previous_counted)} para {formatMoney(r.recount.new_counted)}
-            {' '}(ajuste {Number(r.recount.adjustment) > 0 ? '+' : '−'}{formatMoney(Math.abs(Number(r.recount.adjustment)).toFixed(2))}) — {r.recount.reason}
-            {s.closing_expected != null && <div className="font-semibold">Diferença final: {formatMoney((Number(r.recount.new_counted) - Number(s.closing_expected)).toFixed(2))}</div>}
+        {(r.receipts ?? []).map((x) => <CashReceiptRow key={x.id} x={x} sessionId={s.id} />)}
+        {s.closing_expected != null && <div className="flex justify-between" data-cash-expected><span>{r.revised?.changed ? 'Esperado na gaveta (revisado)' : 'Esperado na gaveta'}</span><span className="tabular-nums">{formatMoney(r.revised?.expected ?? s.closing_expected)}</span></div>}
+        {s.closing_counted != null && <div className="flex justify-between"><span>{r.recount ? 'Contado (corrigido)' : 'Contado'}</span><span className="tabular-nums">{formatMoney(r.revised?.counted ?? s.closing_counted)}</span></div>}
+        {diff != null && <div data-cash-diff className={`flex justify-between font-semibold ${diff === 0 ? 'text-emerald-700' : 'text-red-600'}`}><span>{diff === 0 ? 'Sem diferença' : diff > 0 ? 'Sobra' : 'Falta'}</span><span className="tabular-nums">{formatMoney(Math.abs(diff).toFixed(2))}</span></div>}
+        {r.revised?.changed && (
+          <div className="mt-1 text-xs text-slate-500" data-cash-original>
+            No fechamento ({s.closed_at ? formatDateTime(s.closed_at) : '—'}): esperado {formatMoney(s.closing_expected ?? '0')}, contado {formatMoney(s.closing_counted ?? '0')},
+            {' '}{origDiff === 0 ? 'sem diferença' : `${origDiff! > 0 ? 'sobra' : 'falta'} de ${formatMoney(Math.abs(origDiff!).toFixed(2))}`}.
+            {Number(r.revised.corrections) !== 0 && <> Correções lançadas depois: {Number(r.revised.corrections) > 0 ? '+' : '−'}{formatMoney(Math.abs(Number(r.revised.corrections)).toFixed(2))} no esperado.</>} O registro da hora fica guardado.
           </div>
         )}
-        {s.status === 'fechada' && !r.recount && <RecountButton sessionId={s.id} counted={s.closing_counted} />}
+        {s.status === 'cancelada' && <div className="text-red-600">Abertura cancelada: {s.cancel_reason}</div>}
+        {!!r.lateCorrections?.length && (
+          <div className="mt-2 rounded-lg bg-violet-50 p-2 text-xs text-violet-900">
+            {r.lateCorrections.map((c, i) => <div key={i}><b>Venda nº {c.number}</b>: {c.from_name} → {c.to_name} ({formatMoney(c.amount)}) por {c.by_name} em {formatDateTime(c.created_at)} — {c.reason}. O valor saiu do esperado na gaveta.</div>)}
+          </div>
+        )}
+        {(r.recounts ?? (r.recount ? [r.recount] : [])).map((rc, i) => (
+          <div key={i} className="mt-2 rounded-lg bg-violet-50 p-2 text-xs text-violet-900">
+            <b>Contagem corrigida</b> por {rc.by_name} em {formatDateTime(rc.created_at)}: de {formatMoney(rc.previous_counted)} para {formatMoney(rc.new_counted)}
+            {' '}(ajuste {Number(rc.adjustment) > 0 ? '+' : '−'}{formatMoney(Math.abs(Number(rc.adjustment)).toFixed(2))}) — {rc.reason}
+          </div>
+        ))}
+        {s.status === 'fechada' && <RecountButton sessionId={s.id} counted={r.revised?.counted ?? s.closing_counted} expected={r.revised?.expected ?? s.closing_expected} />}
       </div>
       {!!r.methodNotes?.length && <MethodNotesList notes={r.methodNotes} />}
       {r.saleList && <SessionSaleList sales={r.saleList} />}
@@ -166,8 +188,47 @@ export function CashReportView({ sessionId }: { sessionId: string }) {
   );
 }
 
+/** Recebimento (aluguel/venda a cliente) que entrou nesta gaveta. Proprietário: Pix/cartão lançado aqui por engano → conta certa. */
+function CashReceiptRow({ x, sessionId }: { x: NonNullable<CashReport['receipts']>[number]; sessionId: string }) {
+  const owner = useIsOwner();
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [accountId, setAccountId] = useState('');
+  const [reason, setReason] = useState('');
+  const accounts = useQuery({ queryKey: ['fin', 'accounts'], queryFn: () => api.get<{ id: string; name: string; kind: string; is_active: boolean }[]>('/finance/accounts'), enabled: open });
+  const m = useMutation({
+    mutationFn: () => api.post(`/finance/cash-sessions/${sessionId}/move-receipt`, { transactionId: x.id, accountId, reason: reason.trim() }),
+    onSuccess: () => { setOpen(false); void qc.invalidateQueries({ queryKey: ['cash-report', sessionId] }); void qc.invalidateQueries({ queryKey: ['fin'] }); },
+  });
+  const label = x.description.replace(/^Recebimento — /, '');
+  return (
+    <div className="text-slate-600" data-cash-receipt>
+      <div className={`flex justify-between gap-2 ${x.reversed ? 'text-slate-400 line-through' : ''}`}>
+        <span>Recebido na gaveta: {label}{x.method_name ? ` (${x.method_name.toLowerCase()})` : ''}</span><span className="tabular-nums">+{formatMoney(x.amount)}</span>
+      </div>
+      {x.moved && <div className="text-xs text-violet-800">Não entrou na gaveta: movido para "{x.moved.account}" por {x.moved.by} em {formatDateTime(x.moved.at)} — {x.moved.reason}</div>}
+      {owner && !x.reversed && (open ? (
+        <form className="mt-1 space-y-2 rounded border border-violet-200 bg-violet-50 p-2" data-move-receipt onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+          <div className="text-xs text-violet-900">Use quando o cliente pagou em <b>Pix/cartão</b> e o valor foi lançado na gaveta por engano. O valor sai do esperado deste caixa (o fechamento é revisado) e entra na conta escolhida, com a data original. Nada é apagado.</div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Field label="Entrou de verdade na conta *">
+              <select className="input" required value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+                <option value="">Selecione…</option>
+                {accounts.data?.filter((a) => a.kind !== 'caixa' && a.is_active !== false).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Motivo *"><input className="input" required minLength={5} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: entrada do aluguel foi no Pix" /></Field>
+          </div>
+          {m.error && <Alert>{errorMessage(m.error)}</Alert>}
+          <div className="flex justify-end gap-2"><button type="button" className="btn-secondary" onClick={() => setOpen(false)}>Voltar</button><button className="btn-primary" disabled={m.isPending || !accountId || reason.trim().length < 5}>Mover para a conta</button></div>
+        </form>
+      ) : <button className="text-xs text-violet-700 underline" onClick={() => setOpen(true)}>Não entrou na gaveta (foi Pix/cartão)? Mover para a conta</button>)}
+    </div>
+  );
+}
+
 /** Proprietário: corrige a contagem do fechamento (ex.: o operador não contou o troco da abertura). */
-function RecountButton({ sessionId, counted }: { sessionId: string; counted: string | null }) {
+function RecountButton({ sessionId, counted, expected }: { sessionId: string; counted: string | null; expected?: string | null }) {
   const owner = useIsOwner();
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -181,7 +242,7 @@ function RecountButton({ sessionId, counted }: { sessionId: string; counted: str
   if (!open) return <button className="mt-2 text-xs text-brand-700 underline" onClick={() => setOpen(true)}>Corrigir contagem do fechamento</button>;
   return (
     <form className="mt-2 space-y-2 rounded-lg border border-slate-200 p-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
-      <div className="text-xs text-slate-600">Contagem informada no fechamento: <b>{formatMoney(counted ?? '0')}</b>. Informe o valor que realmente estava na gaveta (ex.: o troco da abertura não foi contado). O fechamento original fica registrado; é lançado um ajuste pela diferença.</div>
+      <div className="text-xs text-slate-600">Contagem que vale hoje: <b>{formatMoney(counted ?? '0')}</b>{expected != null && <> · esperado: <b>{formatMoney(expected)}</b></>}. Informe o valor que realmente estava na gaveta (ex.: o troco da abertura não foi contado). Se uma correção anterior estava errada, corrija de novo. O fechamento original e as correções ficam registrados; é lançado um ajuste pela diferença. Pix/cartão lançado na gaveta não se corrige aqui: use "Mover para a conta" no recebimento.</div>
       <div className="grid gap-2 sm:grid-cols-2">
         <Field label="Valor correto na gaveta (R$) *"><input className="input" inputMode="decimal" required value={value} onChange={(e) => setValue(e.target.value)} /></Field>
         <Field label="Motivo *"><input className="input" required minLength={10} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: operador não contou o troco de R$ 100 da abertura" /></Field>

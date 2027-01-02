@@ -1552,3 +1552,23 @@ com impacto e estratégia de preservação de dados.
   registro foi gravado na mesma transação. Desfazer é recusado se o carrinho já foi alugado de novo no período.
   Tela: Carrinhos › Histórico de aluguéis (botões "Desfazer devolução" / "Cancelar aluguel" e a linha "Devolução … desfeita por …").
 - **Testes:** `zz-proprietario-corrige.test.ts` (3).
+
+## 0086_fechamento_revisado — fechamento do caixa revisado depois de correções (2027-01-02)
+- **Problema:** o esperado da gaveta ficava congelado no fechamento. Corrigir depois uma venda de Dinheiro para Cartão
+  não mudava a "Falta". E um Pix de aluguel de carrinho recebido na conta-gaveta do caixa (a tela de aluguel pelo caixa
+  sugeria essa conta) aumentava o esperado sem dinheiro físico. Isso levava a "corrigir a contagem" para zerar.
+- **O quê:**
+  - `cash_session_recounts` passa a aceitar mais de uma correção por sessão; vale a última. Todas ficam no histórico e a
+    correção é recusada enquanto o caixa estiver aberto de novo.
+  - Nova tabela `cash_session_receipt_moves`, imutável (trigger `forbid_mutation`): registra o recebimento lançado na
+    gaveta por engano e movido para a conta certa pelo Proprietário, com motivo.
+  - O relatório do caixa mostra o esperado, o contado e a diferença **revisados**: esperado do fechamento + estornos e
+    recebimentos da sessão lançados depois do fechamento; contado = última correção. Também mostra as correções de forma
+    de pagamento feitas depois do fechamento e os recebimentos que entraram na gaveta. O fechamento original continua
+    gravado e aparece ao lado.
+  - Regra nova: recebimento em Pix/cartão/boleto numa gaveta de caixa (conta ligada a um terminal) é recusado. Ali só
+    entra dinheiro. A tela de Vendas a clientes só oferece contas de caixa quando a forma é dinheiro.
+  - `POST /finance/cash-sessions/:id/move-receipt` (só Proprietário). Com a sessão fechada, a saída da gaveta é
+    compensada por um ajuste na mesma sessão, então o saldo de hoje não muda, e o recebimento é baixado na conta certa
+    com a data original. Com a sessão aberta, a baixa é estornada. Idempotente (`caixa:mover:<id>`) e auditado.
+- **Preservação:** nada é apagado nem editado. Estornos, ajustes e novas baixas ficam vinculados e auditados.

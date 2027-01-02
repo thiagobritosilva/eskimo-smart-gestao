@@ -8,7 +8,7 @@ import { verifyPassword } from '../../lib/crypto.js';
 import { addDays, fromCents, toCents, todaySP } from '../../lib/money.js';
 import { OWNER_ROLE } from '../auth/permissions.js';
 import {
-  cancelCashSessionInDb, cancelTitleInDb, cashHandoverInDb, closeCashSessionInDb, externalCashInDb, type Denomination, createAccount, createTitleInDb, openCashSession, retireCashAccountInDb, reverseTransactionInDb, settleInDb, undoCashSaleSettlementInDb,
+  cancelCashSessionInDb, cancelTitleInDb, cashHandoverInDb, toCentsSigned, closeCashSessionInDb, externalCashInDb, type Denomination, createAccount, createTitleInDb, openCashSession, retireCashAccountInDb, reverseTransactionInDb, settleInDb, undoCashSaleSettlementInDb,
 } from '../finance/finance.service.js';
 import { allocateSale } from '../pdv/pdv.service.js';
 import { createCostOut } from '../costout/costout.service.js';
@@ -343,12 +343,46 @@ export async function sessionReport(sessionId: string) {
      FROM cash_session_method_notes n JOIN users u ON u.id = n.created_by LEFT JOIN users ru ON ru.id = n.resolved_by
      WHERE n.session_id = $1 ORDER BY n.created_at`, [sessionId],
   )).rows;
-  const recount = (await db.query(
+  const recounts = (await db.query(
     `SELECT r.previous_counted::text, r.new_counted::text, r.adjustment::text, r.reason, r.created_at, u.name AS by_name
-     FROM cash_session_recounts r JOIN users u ON u.id = r.created_by WHERE r.session_id = $1`, [sessionId],
-  )).rows[0] ?? null;
+     FROM cash_session_recounts r JOIN users u ON u.id = r.created_by WHERE r.session_id = $1 ORDER BY r.created_at`, [sessionId],
+  )).rows;
+  const recount = recounts[recounts.length - 1] ?? null;
+  // recebimentos de contas a receber que entraram NESTA gaveta (aluguel de carrinho, vendas a clientes…), fora as vendas do caixa
+  const receipts = (await db.query(
+    `SELECT t.id, t.number::text, t.amount::text, t.description, t.occurred_at, t.payment_method_code AS method_code, pm.name AS method_name,
+            t.created_at > coalesce(cs.closed_at, 'infinity'::timestamptz) AS after_close,
+            EXISTS (SELECT 1 FROM financial_transactions r WHERE r.reverses_id = t.id) AS reversed,
+            (SELECT json_build_object('account', a.name, 'reason', m.reason, 'by', u.name, 'at', m.created_at)
+               FROM cash_session_receipt_moves m JOIN financial_accounts a ON a.id = m.to_account_id JOIN users u ON u.id = m.created_by WHERE m.transaction_id = t.id) AS moved
+     FROM financial_transactions t JOIN cash_sessions cs ON cs.id = t.cash_session_id LEFT JOIN payment_methods pm ON pm.code = t.payment_method_code
+     WHERE t.cash_session_id = $1 AND t.kind = 'liquidacao' AND t.direction = 'entrada'
+       -- fora o dinheiro das próprias vendas do caixa (título de origem 'pdv', mesmo depois de corrigido para cartão/Pix)
+       AND NOT EXISTS (SELECT 1 FROM installment_settlements st JOIN financial_installments i ON i.id = st.installment_id
+                       JOIN financial_titles ft ON ft.id = i.title_id
+                       WHERE st.transaction_id = t.id AND (ft.source_type = 'pdv' OR EXISTS (SELECT 1 FROM sale_payments p WHERE p.settled_title_id = ft.id)))
+     ORDER BY t.occurred_at`, [sessionId],
+  )).rows;
+  // depois do fechamento: correções que mudam o que devia estar na gaveta → esperado e diferença revisados
+  const corrections = toCentsSigned((await db.query<{ v: string }>(
+    `SELECT coalesce(sum(CASE t.direction WHEN 'entrada' THEN t.amount ELSE -t.amount END), 0)::text AS v
+     FROM financial_transactions t JOIN cash_sessions s ON s.id = t.cash_session_id
+     WHERE t.cash_session_id = $1 AND s.closed_at IS NOT NULL AND t.created_at > s.closed_at AND t.kind IN ('estorno', 'liquidacao')`, [sessionId],
+  )).rows[0]!.v);
+  const revised = s.closing_expected != null && s.closing_counted != null ? (() => {
+    const expected = toCents(s.closing_expected) + corrections;
+    const counted = toCents(recount?.new_counted ?? s.closing_counted);
+    return { expected: fromCents(expected), counted: fromCents(counted), difference: fromCents(counted - expected),
+      changed: corrections !== 0 || !!recount, corrections: fromCents(corrections) };
+  })() : null;
+  const lateCorrections = (await db.query(
+    `SELECT v.document_number AS number, fm.name AS from_name, tm.name AS to_name, c.amount::text, c.reason, c.created_at, u.name AS by_name
+     FROM sale_payment_corrections c JOIN sales v ON v.id = c.sale_id JOIN payment_methods fm ON fm.code = c.from_method JOIN payment_methods tm ON tm.code = c.to_method
+     JOIN users u ON u.id = c.created_by JOIN cash_sessions cs ON cs.id = v.cash_session_id
+     WHERE v.cash_session_id = $1 AND c.from_method = 'dinheiro' AND cs.closed_at IS NOT NULL AND c.created_at > cs.closed_at ORDER BY c.created_at`, [sessionId],
+  )).rows;
   return {
-    external: declared, methodNotes, recount,
+    external: declared, methodNotes, recount, recounts, receipts, revised, lateCorrections,
     session: s, methods, sales, movements: moves.filter((m) => !m.description.startsWith('Entrega ao financeiro')), handover,
     saleList: await sessionSaleDetails(sessionId),
     ifood: { count: ifoodOrders.filter((o) => !o.cancelled).length, amount: fromCents(ifoodTotal), orders: ifoodOrders },

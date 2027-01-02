@@ -195,7 +195,7 @@ function assertFunds(account: AccountRow, outCents: number) {
   }
 }
 
-function toCentsSigned(v: string): number {
+export function toCentsSigned(v: string): number {
   return v.startsWith('-') ? -toCents(v.slice(1)) : toCents(v);
 }
 
@@ -526,6 +526,12 @@ export async function settleInDb(db: Db, actor: Actor, installmentId: string, in
   assertDate(account, input.occurredAt);
   const direction = inst.direction === 'receber' ? 'entrada' : 'saida';
   if (direction === 'saida') assertFunds(account, cash);
+  // gaveta (conta do tipo caixa) só recebe DINHEIRO: Pix/cartão lançado nela vira "falta" no fechamento
+  const method = input.paymentMethodCode ?? inst.payment_method_code;
+  if (direction === 'entrada' && account.kind === 'caixa' && method && method !== 'dinheiro'
+      && (await db.query('SELECT 1 FROM pos_terminals WHERE cash_account_id = $1', [account.id])).rowCount) {
+    throw Errors.businessRule(`"${account.name}" é uma gaveta de dinheiro: recebimento em ${method === 'pix' ? 'Pix' : method === 'debito' ? 'cartão de débito' : method === 'credito' ? 'cartão de crédito' : method} entra na conta bancária (ou fica a receber da operadora), não no caixa.`);
+  }
 
   const tx = await insertTx(db, actor, {
     accountId: account.id,
@@ -716,6 +722,82 @@ async function storeAccountId(db: Db, actor: Actor): Promise<string> {
   return pick ? pick.id : resolveAccountId(db, actor, null);
 }
 
+/**
+ * Correções lançadas DEPOIS do fechamento na mesma sessão (estornos de dinheiro que não estava na gaveta, recebimentos
+ * movidos para a conta certa…): somadas ao esperado da hora do fechamento dão o esperado REVISADO. Ajustes de caixa
+ * (quebra/sobra) não entram — eles são a diferença.
+ */
+export async function postCloseCorrectionsCents(db: Db, sessionId: string): Promise<number> {
+  const r = (await db.query<{ v: string }>(
+    `SELECT coalesce(sum(CASE t.direction WHEN 'entrada' THEN t.amount ELSE -t.amount END), 0)::text AS v
+     FROM financial_transactions t JOIN cash_sessions s ON s.id = t.cash_session_id
+     WHERE t.cash_session_id = $1 AND s.closed_at IS NOT NULL AND t.created_at > s.closed_at AND t.kind IN ('estorno', 'liquidacao')`, [sessionId],
+  )).rows[0]!;
+  return toCentsSigned(r.v);
+}
+
+/**
+ * Proprietário: recebimento em Pix/cartão que entrou na GAVETA por engano (ex.: entrada do aluguel lançada no caixa)
+ * vai para a conta certa. Sessão fechada: o dinheiro nunca esteve na gaveta — compensa a quebra e estorna dentro da
+ * própria sessão (o saldo da gaveta de hoje não muda) e o fechamento passa a mostrar o esperado revisado. Depois,
+ * o recebimento é lançado de novo na conta escolhida, com a data e a forma originais.
+ */
+export async function moveCashReceipt(actor: Actor, sessionId: string, input: { transactionId: string; accountId: string; reason: string }) {
+  requireOwnerActor(actor, 'Somente o Proprietário pode mover um recebimento lançado no caixa.');
+  const reason = input.reason.trim();
+  if (reason.length < 5) throw Errors.badRequest('Informe o motivo (mínimo 5 caracteres).');
+  return withTransaction(async (db) => {
+    const tx = (await db.query<{ id: string; number: string; account_id: string; amount: string; direction: string; kind: string; cash_session_id: string | null; occurred_at: string; payment_method_code: string | null; session_status: string; session_number: string }>(
+      `SELECT t.id, t.number::text, t.account_id, t.amount::text, t.direction, t.kind, t.cash_session_id, t.occurred_at, t.payment_method_code,
+              s.status AS session_status, s.number::text AS session_number
+       FROM financial_transactions t JOIN cash_sessions s ON s.id = t.cash_session_id WHERE t.id = $1 FOR UPDATE OF t`, [input.transactionId],
+    )).rows[0];
+    if (!tx || tx.cash_session_id !== sessionId) throw Errors.notFound('Recebimento não encontrado neste caixa.');
+    if (tx.kind !== 'liquidacao' || tx.direction !== 'entrada') throw Errors.businessRule('Só recebimentos (entradas de contas a receber) podem ser movidos.');
+    if ((await db.query('SELECT 1 FROM financial_transactions WHERE reverses_id = $1', [tx.id])).rowCount) throw Errors.conflict('Este recebimento já foi estornado ou movido.');
+    const st = (await db.query<{ installment_id: string; principal: string; interest: string; discount: string; fee: string }>(
+      'SELECT installment_id, principal::text, interest::text, discount::text, fee::text FROM installment_settlements WHERE transaction_id = $1', [tx.id],
+    )).rows[0];
+    if (!st) throw Errors.businessRule('Este lançamento não é um recebimento de conta a receber.');
+    // venda do caixa em dinheiro: corrige pela venda ("Corrigir pagamento"), não por aqui
+    if ((await db.query(`SELECT 1 FROM financial_installments i JOIN financial_titles ft ON ft.id = i.title_id WHERE i.id = $1
+                         AND (ft.source_type = 'pdv' OR EXISTS (SELECT 1 FROM sale_payments p WHERE p.settled_title_id = ft.id))`, [st.installment_id])).rowCount) {
+      throw Errors.businessRule('Este é o dinheiro de uma venda do caixa: use "Corrigir pagamento" na venda.');
+    }
+    const target = await lockAccount(db, input.accountId);
+    if (target.kind === 'caixa') throw Errors.businessRule('Escolha a conta bancária (ou carteira digital) onde o valor entrou de verdade.');
+    if (!target.is_active) throw Errors.businessRule('Conta inativa.');
+    const why = `Recebimento lançado no caixa nº ${tx.session_number} por engano, movido para "${target.name}": ${reason}`.slice(0, 300);
+    const cents = toCents(tx.amount);
+    await lockAccount(db, tx.account_id);
+    if (tx.session_status === 'aberta') {
+      await reverseTransactionInDb(db, actor, tx.id, why);
+    } else {
+      // dentro da sessão fechada: compensa a quebra (ajuste) e estorna — o saldo da gaveta de hoje não muda
+      const cfg = (await db.query<{ value: { shortageCategoryId: string; surplusCategoryId: string } }>(`SELECT value FROM app_settings WHERE key = 'finance.cash_adjustment'`)).rows[0]?.value;
+      if (!cfg) throw Errors.businessRule('Categorias de quebra/sobra de caixa não configuradas.');
+      await insertTx(db, actor, { accountId: tx.account_id, direction: 'entrada', amountCents: cents, kind: 'ajuste_caixa', cashSessionId: sessionId,
+        categoryId: cfg.surplusCategoryId, description: `Compensa a quebra do fechamento do caixa nº ${tx.session_number}: ${why}`.slice(0, 300) });
+      await insertTx(db, actor, { accountId: tx.account_id, direction: 'saida', amountCents: cents, kind: 'estorno', reversesId: tx.id, cashSessionId: sessionId,
+        description: `Estorno da movimentação nº ${tx.number}: ${why}`.slice(0, 300), paymentMethodCode: tx.payment_method_code });
+      const inst = (await db.query<{ title_id: string }>('UPDATE financial_installments SET settled = settled - $2 WHERE id = $1 RETURNING title_id', [st.installment_id, st.principal])).rows[0]!;
+      await refreshTitleStatus(db, inst.title_id);
+    }
+    const moved = await settleInDb(db, actor, st.installment_id, {
+      accountId: target.id, occurredAt: new Date(tx.occurred_at).toISOString(), principal: st.principal,
+      interest: Number(st.interest) ? st.interest : null, discount: Number(st.discount) ? st.discount : null, fee: Number(st.fee) ? st.fee : null,
+      paymentMethodCode: tx.payment_method_code, idempotencyKey: `caixa:mover:${tx.id}`,
+    });
+    await db.query(
+      'INSERT INTO cash_session_receipt_moves (session_id, transaction_id, new_transaction_id, to_account_id, amount, reason, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      [sessionId, tx.id, moved.id, target.id, tx.amount, reason, actor.userId],
+    );
+    await writeAudit(db, actor.audit, { action: 'finance.cash_receipt_moved', entity: 'cash_session', entityId: sessionId,
+      metadata: { transactionId: tx.id, newTransactionId: moved.id, toAccount: target.name, amount: tx.amount, reason, closedSession: tx.session_status !== 'aberta' } });
+    return { moved: true, newTransactionId: moved.id, closedSession: tx.session_status !== 'aberta' };
+  });
+}
+
 export async function openCashSession(
   actor: Actor, accountId: string, openingCounted: string, notes: string | null,
   opts: { adoptCounted?: boolean } = {},
@@ -808,8 +890,10 @@ export async function recountCashSession(actor: Actor, sessionId: string, newCou
     const s = (await db.query(`SELECT id, number::text, account_id, status, closing_counted::text, closing_expected::text FROM cash_sessions WHERE id = $1 FOR UPDATE`, [sessionId])).rows[0];
     if (!s) throw Errors.notFound('Sessão de caixa não encontrada.');
     if (s.status !== 'fechada') throw Errors.businessRule('Só é possível corrigir a contagem de um caixa fechado.');
-    if ((await db.query('SELECT 1 FROM cash_session_recounts WHERE session_id = $1', [sessionId])).rowCount) throw Errors.conflict('A contagem deste fechamento já foi corrigida.');
-    const prev = toCents(s.closing_counted);
+    if (await openSessionId(db, s.account_id)) throw Errors.businessRule('Este caixa está aberto agora: feche-o antes de corrigir a contagem de um fechamento anterior (o ajuste mexeria no esperado do turno de hoje).');
+    // pode corrigir de novo (ex.: a correção anterior estava errada); vale a última contagem, todas ficam registradas
+    const last = (await db.query<{ c: string }>('SELECT new_counted::text AS c FROM cash_session_recounts WHERE session_id = $1 ORDER BY created_at DESC LIMIT 1', [sessionId])).rows[0];
+    const prev = toCents(last?.c ?? s.closing_counted);
     const next = toCents(newCounted, 'nova contagem');
     const diff = next - prev;
     if (diff === 0) throw Errors.badRequest('A nova contagem é igual à informada no fechamento.');
@@ -827,7 +911,7 @@ export async function recountCashSession(actor: Actor, sessionId: string, newCou
       [sessionId, fromCents(prev), fromCents(next), fromCents(diff), reason.trim(), tx!.id, actor.userId],
     );
     await writeAudit(db, actor.audit, { action: 'finance.cash_recount', entity: 'cash_session', entityId: sessionId, metadata: { number: s.number, previous: fromCents(prev), counted: fromCents(next), adjustment: fromCents(diff), reason: reason.trim() } });
-    const expected = toCents(s.closing_expected);
+    const expected = toCents(s.closing_expected) + await postCloseCorrectionsCents(db, sessionId);
     return { previousCounted: fromCents(prev), newCounted: fromCents(next), adjustment: fromCents(diff), finalDifference: fromCents(next - expected) };
   });
 }

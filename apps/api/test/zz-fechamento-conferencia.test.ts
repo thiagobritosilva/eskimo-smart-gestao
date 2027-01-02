@@ -90,7 +90,8 @@ describe('Fechamento com conferência automática', () => {
     const r = await call(owner.cookie, 'POST', `/finance/cash-sessions/${sid}/recount`, { counted: '110.00', reason: 'Troco da abertura não foi contado' });
     expect(r.statusCode, r.body).toBe(200);
     expect(r.json()).toMatchObject({ previousCounted: '10.00', newCounted: '110.00', adjustment: '100.00', finalDifference: '0.00' });
-    expect((await call(owner.cookie, 'POST', `/finance/cash-sessions/${sid}/recount`, { counted: '110.00', reason: 'Troco da abertura não foi contado' })).statusCode).toBe(409);
+    // a mesma contagem de novo não muda nada (pode corrigir de novo só com outro valor; vale a última)
+    expect((await call(owner.cookie, 'POST', `/finance/cash-sessions/${sid}/recount`, { counted: '110.00', reason: 'Troco da abertura não foi contado' })).statusCode).toBe(400);
     const rep = (await call(owner.cookie, 'GET', `/pos/sessions/${sid}/report`)).json();
     expect(rep.recount).toMatchObject({ previous_counted: '10.00', new_counted: '110.00', adjustment: '100.00' });
   });
